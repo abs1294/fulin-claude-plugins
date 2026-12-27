@@ -118,7 +118,20 @@ function interpolateHeaders(headers, allowedEnvVars, env) {
 // (PATHEXT on Windows), then the usual npm-global folders.
 const BIN_ENV = { codex: 'SESSION_BOARD_CODEX', copilot: 'SESSION_BOARD_COPILOT', gemini: 'SESSION_BOARD_GEMINI' };
 const BIN_NAME = { codex: 'codex', copilot: 'copilot', gemini: 'gemini' };
+// The providers a one-run headless judge is known for: each has its own argv and its own reply shape below, measured
+// on its CLI. Every branch names its provider - one not listed here is not run at all, never run as another
+// (2026-12-27: 'not codex, not gemini' had meant Copilot, so a fifth provider would have been started with
+// Copilot's flags and read as Copilot's JSON). Antigravity is not listed: a one-run `agy -p` was not measured.
+const JUDGE_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
+// -> '' (a one-run judge can be made on it) | why not, in the words shown
+function notSupported(provider) {
+  if (JUDGE_PROVIDERS.includes(provider)) return '';
+  if (provider === 'antigravity') return 'Antigravity 還不支援這個功能（看板還沒有接上 agy 的一次性執行）';
+  return '看板不認得「' + String(provider || '').slice(0, 40) + '」這一家，沒有拿別家代跑';
+}
 function findCli(provider, env) {
+  if (!JUDGE_PROVIDERS.includes(provider)) return '';
   const e = env || process.env;
   const wanted = e[BIN_ENV[provider]] || BIN_NAME[provider];
   if (!wanted) return '';
@@ -174,13 +187,17 @@ function judgeArgs(provider, spec) {
     if (model) args.push('-m', model);
     return args;
   }
-  // copilot: a prompt hook judges without tools; only an agent hook may read
-  if (spec && spec.type === 'agent') {
+  if (provider === 'copilot') {
+    // a prompt hook judges without tools; only an agent hook may read
+    if (spec && spec.type === 'agent') {
+      return ['--output-format=json', '--no-ask-user',
+        '--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+    }
     return ['--output-format=json', '--no-ask-user',
-      '--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+      '--deny-tool=read,write,shell,url,memory'];
   }
-  return ['--output-format=json', '--no-ask-user',
-    '--deny-tool=read,write,shell,url,memory'];
+  // no argv for it: nothing is started (the callers say why - notSupported above)
+  throw new Error(notSupported(provider));
 }
 // The judge's reply text out of each CLI's JSONL (defensive: plain text is
 // taken as-is, unknown event shapes are ignored, never thrown on).
@@ -194,7 +211,9 @@ function judgeText(provider, stdout) {
       if (j.type === 'item.completed' && j.item && j.item.type === 'agent_message' && typeof j.item.text === 'string') texts.push(j.item.text);
     } else if (provider === 'gemini') {
       if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') texts.push(j.content);
-    } else if (j.type === 'assistant.message' && j.data && typeof j.data.content === 'string') texts.push(j.data.content);
+    } else if (provider === 'copilot') {
+      if (j.type === 'assistant.message' && j.data && typeof j.data.content === 'string') texts.push(j.data.content);
+    }   // (any other provider: no reply shape is known, so no line of it is taken for a reply)
   }
   return texts.length ? texts.join('\n') : String(stdout || '');
 }
@@ -299,8 +318,11 @@ function hookOutput(text) {
 
 function runJudge(spec, payload, o) {
   const provider = o.provider || '';
+  const word = PROVIDER_WORD[provider] || provider;
+  // (looked at before the program is: a program handed in for a provider with no judge run is not started either)
+  const no = notSupported(provider);
+  if (no) return { error: spec.type + ' hook 沒有判斷：' + no + '。這次不擋' };
   const bin = o.bin || findCli(provider, o.env);
-  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || provider;
   if (!bin) return { error: spec.type + ' hook 要請 ' + word + ' 判斷，但找不到 ' + word + ' CLI，這次不擋' };
   const plan = spawnPlan(bin, judgeArgs(provider, spec), o.env);
   const env = Object.assign({}, o.env || process.env, {
@@ -345,5 +367,5 @@ function runHandlerSync(spec, payload, o = {}) {
 
 module.exports = {
   HANDLER_TYPES, timeoutOf, handlerError, httpUrlError, interpolateHeaders,
-  findCli, spawnPlan, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
+  JUDGE_PROVIDERS, notSupported, findCli, spawnPlan, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
 };

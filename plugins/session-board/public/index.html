@@ -1674,6 +1674,11 @@
 .auth-list { display: grid; gap: 8px; }
 /* the add flow sits in the list as one child (2026-12-13): its own rows keep the list's 8px between them, not stacked edge to edge */
 .acct-add, .acct-login { display: grid; gap: 8px; } .acct-add > h3 { margin-bottom: 0; } .acct-login > p { margin: 0; }
+/* Antigravity's sign-in (2026-12-27): its three steps as a numbered list; the plans to choose from, one button a line - a
+   plan's name is as long as agy gives it (80 characters at most), so it wraps inside the panel instead of running out of a phone */
+.acct-login > ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.acct-login .ag-plans { display: grid; gap: 8px; justify-items: start; } .acct-login .ag-plans .btn { white-space: normal; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
+.auth-row .hint a { overflow-wrap: anywhere; }   /* an address in a row's words (how to install) breaks inside the row */
 .acct-login .cx-code { font-family: var(--mono, monospace); font-size: var(--fs-xl); font-weight: 600; letter-spacing: .08em; background: var(--code); border-radius: var(--r-s); padding: 4px 12px; user-select: all; }   /* the one-time code to type: big enough to read off from a phone's distance (2026-12-14) */
   /* the account/queue editor on a phone: its rows wrap instead of squeezing the name and the buttons
      into one line - scoped to this block, the 記住的授權 rows above keep their shape (2026-12-11) */
@@ -3922,6 +3927,19 @@ const el = (tag, cls, text) => {
   }
   return e;
 };
+// Words put into a node with the web addresses in them as links, each opened in its own tab (the board's own install
+// hints: Antigravity's names two install scripts - 2026-12-27). The words read the same; with no address it is one text node.
+const linkedText = (node, text) => {
+  const t = String(text === undefined || text === null ? '' : text), re = /https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef]+/g; let at = 0, m;
+  while ((m = re.exec(t))) {
+    const url = m[0].replace(/[.,;:!?)\]]+$/, ''); if (!url) continue;
+    if (m.index > at) node.append(osWord(t.slice(at, m.index)));   // (osWord: worded as el() words them)
+    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = url; node.append(a);
+    at = m.index + url.length; re.lastIndex = at;
+  }
+  if (at < t.length) node.append(osWord(t.slice(at)));
+  return node;
+};
 // A box for a sentence you write (an answer, a note): one line to start, taller as it fills, never scrolled sideways
 // (asked 2026-11-22: "輸入框請自行長高，不要讓我左右滑"). oneLine: Enter does not start a new line (what is kept is one line).
 function growText(cls, placeholder, oneLine) {
@@ -4543,7 +4561,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : s.provider === 'gemini' ? ['Gemini', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : s.provider === 'gemini' ? ['Gemini', 'term'] : s.provider === 'antigravity' ? ['Antigravity', 'term'] : s.provider && s.provider !== 'claude' ? [String(s.provider), 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11). Each provider is named (Antigravity as Gemini's label is: the neutral grey, 2026-12-27); one this page does not know wears its own id, not the label of a Claude or terminal row
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 // The list's own filter (asked 2026-12-25: 97 conversations, the ones waiting found by eye): what is typed is looked for
 // in each one's name, folder and last words - what the list has; the hidden ones too, a search that left them out was
@@ -4717,10 +4735,13 @@ function tickList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
+let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' / 'antigravity' (2026-12-11; Antigravity 2026-12-27)
 let homeClaudeFallback = false;   // the page said 已改選 Claude after a hand-picked CLI turned out not installed: that promise stands even when Claude is not in the queue (2026-12-21 review: it opened Copilot)
 let homeBad = '';   // the line under the home box (已改選 Claude and the like), kept here so a redraw does not wash it away: picking Claude changed the home shape, the poll redrew the page ~0.3s after a mouse press on send and the explanation vanished (Enter kept it - the caret in the box held the redraw off) (review 2026-12-21)
-const homeProv = () => homeProvider !== null ? homeProvider : (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : '');   // gemini named too, as provWord/rowTag already are: a queue sitting on Gemini must not open the first page saying Claude (review 2026-12-20)
+// A provider other than Claude, whichever it is: what is not Claude's is asked by this, not by a list of the ones known when
+// the line was written - a list left a new provider (Antigravity, 2026-12-27) to be read as Claude, with Claude's words and buttons
+const otherProv = (p) => typeof p === 'string' && p !== '' && p !== 'claude';
+const homeProv = () => homeProvider !== null ? homeProvider : (otherProv(features.defaultProvider) ? features.defaultProvider : '');   // a queue sitting on another provider must not open the first page saying Claude (review 2026-12-20: Gemini was left out of a list here)
 // The queue as the page was told it (features.queue, 2026-12-21), enabled members only; null when an older
 // board did not send it - unknown is not empty, and must not be said as empty (red-blue review 2026-12-21)
 const homeQueue = () => Array.isArray(features.queue) ? features.queue.filter((i) => i.enabled !== false) : null;
@@ -4734,7 +4755,7 @@ const homeProvFix = () => { const q = homeQueue(); if (!q || homeProvider === nu
   if (q.some((i) => (i.provider === 'claude' ? '' : i.provider) === homeProvider)) return;
   const was = provWord(homeProvider); homeProvider = null; homeClaudeFallback = false; homeBad = '';   // a notice about the old pick no longer stands
   say('剛才選的 ' + was + ' 已經不在接力佇列裡，這次跟著佇列目前位置開新對話', false, 9000); };
-const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
+const provWord = (p) => !p || p === 'claude' ? 'Claude' : p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : p === 'antigravity' ? 'Antigravity' : String(p);   // each provider named; one this page does not know is said by its own id - never as Claude (it used to be), nor as another provider
 // Who runs a new conversation, as menu rows: the relay queue's members, and only them (2026-12-21:
 // 「只要顯示有接進佇列的，不應該是有存在系統的」 - a CLI merely installed on this machine is not
 // offered; joining the queue in settings is how it gets here). One row per provider, not per member:
@@ -4752,12 +4773,12 @@ function homeProvRows(done) {
   const known = homeQueue();
   let queued = known;
   if (!queued) {
-    const cur = ['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : null;
+    const cur = otherProv(features.defaultProvider) ? features.defaultProvider : null;
     queued = [homeQueueShape({ provider: 'claude', display: 'Claude', usable: true, signedIn: true, current: !cur, oldBoard: true })]
       .concat(cur ? [homeQueueShape({ provider: cur, display: provWord(cur), usable: true, current: true, oldBoard: true })] : []);
   }
   const groups = []; for (const i of queued) { const g = groups.find((x) => x[0].provider === i.provider); if (g) g.push(i); else groups.push([i]); }
-  const WHOSE = { claude: 'Anthropic 的 Claude Code', codex: 'OpenAI 的 Codex', copilot: 'GitHub 的 Copilot，免費版也可以', gemini: 'Google 的 Gemini，需要 Code Assist 或付費 API key' };
+  const WHOSE = { claude: 'Anthropic 的 Claude Code', codex: 'OpenAI 的 Codex', copilot: 'GitHub 的 Copilot，免費版也可以', gemini: 'Google 的 Gemini，需要 Code Assist 或付費 API key', antigravity: 'Google 的 Antigravity，用 Google 帳號登入' };
   const row = (g) => {
     const cur = g.find((i) => i.current), runs = g.find((i) => i.runs), p = g[0].provider, key = p === 'claude' ? '' : p;
     // The Claude row is judged by the account it names: cur, else the runs
@@ -5204,9 +5225,9 @@ const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStora
 const TOUR_LAYER1=[
 ["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
 ["term", "home", "", "終端機開的對話，也能搬進來看", "在終端機開的對話這裡看得到：可以先唯讀看它在做什麼、把它切到最前，或整段搬到看板接著聊；看板對話也能移回終端機。同一個對話不會兩邊同時跑。", "左欄 · 標著「終端機」的那列"],
-["folder", "home", "", "不只 Claude，四家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot 或 Gemini，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key。換家的時候，你的 agents、commands、hooks、MCP 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
+["folder", "home", "", "不只 Claude，五家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot、Gemini 或 Antigravity，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key，個人的 Google 帳號用 Antigravity。換家的時候，你的 agents、commands、hooks、MCP 和 CLAUDE.md 會轉成對方看得懂的格式（Antigravity 還不會轉）。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
 ["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／＋ 合作／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
-["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot、Gemini 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
+["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot、Gemini、Antigravity 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
 ["war-kpi", "war", "", "用量花在哪，戰情室一頁看清", "這個月用了多少、換算成 API 費用是多少、哪個專案和模型用最多，還有每個帳號各用了多少，都在戰情室。", "「戰情室」頁最上面 · 想深入看「戰情室」"],
 ["inbox-rows", "inbox", "", "信和訊息，先收進「收件」判讀", "Gmail、Slack、Teams 收到的訊息，看板先判讀哪些要你處理、分派標上資料夾；要處理時你自己按「帶整封信開新對話」，信引用在輸入框上方，不會自動送出。這個入口預設關，開啟後才出現在左欄。", "收件頁的訊息清單（入口開啟後才出現在左欄）· 想深入看「收件」"]];
 const TOUR_CHAPTERS=[
@@ -5254,16 +5275,16 @@ const TOUR_CHAPTERS=[
 ["sched-list", "sched", "", "排程：到點它自己做", "按右上「＋ 新增排程」把事情排好時間，到點看板會自動開對話去做，做完通知你。半夜跑、早上看結果也可以。", "排程頁的清單"],
 ["sched-row-quota", "sched", "", "額度用完，就排到重置後", "事情可以排到之後做：額度重置後、或每天固定時間，不用你守著等額度回來。", "排程頁裡那一筆"],
 ["coop-form", "coop", "", "合作：多個對話一起做一件事", "在「開一個合作」寫共同目標、選成員，大目標就拆給幾個對話同時進行，各做各的部份，最後彙整，不用一個對話慢慢啃。", "合作頁「開一個合作」"],
-["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，Claude、Codex、Copilot、Gemini 成員都傳得到；你在旁邊看得到誰（哪一家）跟誰說了什麼、送到了沒，隨時插手。", "合作頁「它們之間的訊息」"],
+["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，Claude、Codex、Copilot、Gemini 成員都傳得到（Antigravity 成員還沒實測過）；你在旁邊看得到誰（哪一家）跟誰說了什麼、送到了沒，隨時插手。", "合作頁「它們之間的訊息」"],
 ["list", "home", "", "誰在忙，一眼看清", "合作跑起來之後，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
 ["relay", "帳號與接力", "多帳號排成佇列，額度用完順順換下一個", "約 2 分鐘",[
 ["quota", "home", "", "先看現在用的是哪個帳號", "左下這張卡是目前帳號和額度。條子只看速度：用量超過時間比例變橘，超過 20 點變紅；期間前 10% 有寬限，用到 100% 一律紅。", "左下額度卡"],
-["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex、Copilot 和 Gemini 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
+["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex、Copilot、Gemini 和 Antigravity 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
 ["toast", "home", "", "快用完會先問你，不會偷偷換", "額度到門檻（預設 98%）時，畫面上方會跳出這個提醒。佇列後面沒有可用的來源，就不會跳，不吵你。", "額度到門檻時畫面上方的深色提醒"],
 ["toast", "home", "", "你點頭，才先壓縮或交接準備", "下一個是同家的帳號，按「確認，先壓縮」後看板趁舊帳號還有額度，先把進行中的對話壓縮好，換過去才接得順；下一個是另一家（Codex／Copilot／Gemini），按鈕會寫「確認，先交接」，先寫交接摘要、開接續對話，原對話保留並標記已交接。按「稍後」就這輪不再提醒；你沒確認，就算到 100% 也不會自動切。", "提醒裡的兩個按鈕（現在亮的是左下額度卡）"],
 ["input", "home", "", "下一句話，才真的換過去", "同家切換不用重開對話：你下一次送出訊息，就自動用新帳號送，沒在用的對話不會被白白重建。跨家交接的，接續對話已經開好，摘要在裡面，直接接著聊。", "首頁輸入框"]]],
 ["portable", "換一家也不丟東西", "切到 Codex／Copilot／Gemini，你的裝備跟著過去", "約 90 秒",[
-["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex、Copilot 或 Gemini。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上；Gemini 需要 Code Assist 或付費 API key。", "輸入框下方那顆"],
+["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex、Copilot、Gemini 或 Antigravity。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上；Gemini 需要 Code Assist 或付費 API key，個人的 Google 帳號用 Antigravity。", "輸入框下方那顆"],
 ["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks、MCP 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
 ["acct-hooks", "settings", "", "手寫的設定檔，交給 AI 自主整合", "如果你自己手寫過對方的設定檔，看板不會整份蓋掉或跳過，而是切換當下由 AI 把兩邊整合好。", "設定 →「帳號」的「轉過去的 hooks」"],
 ["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
@@ -7072,23 +7093,24 @@ async function drawSettings() {
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
     // One short line always shown, the rest behind one 「接力、換家和權限怎麼運作」 (asked 2026-12-13: three
     // paragraphs each folded behind its own 更多 - three cut-off sentences and three buttons for one block)
-    { const one = el('p', 'lead', '把 Claude 帳號、Codex、Copilot、Gemini 排成一條接力佇列：目前這個的額度快用完時，看板提醒你接到下一個。'); one.dataset.fold = '1'; pane.append(one); }   /* (never folded: the details below is this block's one way to more) */
+    { const one = el('p', 'lead', '把 Claude 帳號、Codex、Copilot、Gemini、Antigravity 排成一條接力佇列：目前這個的額度快用完時，看板提醒你接到下一個。'); one.dataset.fold = '1'; pane.append(one); }   /* (never folded: the details below is this block's one way to more) */
     {
       const more = el('details', 'acct-more'); more.append(el('summary', '', '接力、換家和權限怎麼運作'));
       const ul = el('ul');
       for (const [t, d] of [
-        ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot 或 Gemini 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
-        ['登入', '加帳號就是登入：登入成功才會進佇列。加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好。Codex、Copilot 和 Gemini 沒登入的方案按「登入並加入」：Codex 和 Copilot 各給一組代碼到登入頁輸入（Copilot 用 GitHub 帳號；這台電腦已經登入過 GitHub 的話，Copilot 多半直接沿用，不用再登入），Gemini 是在 Google 登入頁拿一段代碼貼回來（登入後這台電腦的 Gemini CLI 會改用那個 Google 帳號）。用 API key 的方案不走帳號登入，那一列會寫怎麼把金鑰交給它。用的都是各家自己的登入，看板不經手密碼、金鑰和憑證。'],
+        ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot、Gemini 或 Antigravity 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
+        ['登入', '加帳號就是登入：登入成功才會進佇列。加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好。Codex、Copilot、Gemini 和 Antigravity 沒登入的方案按「登入並加入」：Codex 和 Copilot 各給一組代碼到登入頁輸入（Copilot 用 GitHub 帳號；這台電腦已經登入過 GitHub 的話，Copilot 多半直接沿用，不用再登入），Gemini 是在 Google 登入頁拿一段代碼貼回來（登入後這台電腦的 Gemini CLI 會改用那個 Google 帳號），Antigravity 也是在 Google 登入頁拿一段代碼貼回來，個人的 Google 帳號也可以。用 API key 的方案不走帳號登入，那一列會寫怎麼把金鑰交給它。用的都是各家自己的登入，看板不經手密碼、金鑰和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，三家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini、Antigravity 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，Antigravity 照它自己的設定（它的授權卡只有「是」和「否」，沒有「之後不要再問」），四家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
     // Adding an account is one flow (asked 2026-12-13): 「＋ 加入帳號」, then which kind; a Claude account is
     // signed in by the board right there (lib/acctlogin.js) and joins the queue when the sign-in ends - no
-    // name to type, no command to copy. adding: null | 'pick' | 'claude' | 'codex' | 'copilot' | 'gemini'.
+    // name to type, no command to copy. adding: null | 'pick' | 'claude' | 'codex' | 'copilot' | 'gemini' | 'antigravity'
+    // (a kind whose plans are listed), or a sign-in panel: 'codexlogin' | 'copilotlogin' | 'geminilogin' | 'antigravitylogin'.
     // loginJob: the sign-in under way (the board's job view); codeDraft: the code being typed, kept
     // across redraws so a look coming back does not wipe it.
     let adding = null, loginJob = null, codeDraft = '', lastD = null, loginTimer = 0;
@@ -7104,14 +7126,21 @@ async function drawSettings() {
     // ...and one from before the Copilot sign-in does not name it in signIns: its Copilot plans are added the way that board knows
     const cpCan = () => !!(lastD && Array.isArray(lastD.signIns) && lastD.signIns.includes('copilot'));
     // a kind whose CLI this board asks whether it is signed in - and signs in before one of its plans is added
-    const asked = (item) => item.provider === 'codex' || (item.provider === 'gemini' && gmCan()) || (item.provider === 'copilot' && cpCan());
+    // ...nor does one from before the Antigravity sign-in (2026-12-27): then no button that would start that sign-in is drawn -
+    // that board does not know the provider, and what it would do with the request is not this page's to guess
+    const agCan = () => !!(lastD && Array.isArray(lastD.signIns) && lastD.signIns.includes('antigravity'));
+    // the kinds whose plans are listed to choose from (Claude's is signed in straight away)
+    const PLAN_KINDS = ['codex', 'copilot', 'gemini', 'antigravity'];
+    const asked = (item) => item.provider === 'codex' || (item.provider === 'gemini' && gmCan()) || (item.provider === 'copilot' && cpCan()) || (item.provider === 'antigravity' && agCan());
     const loginLook = async () => {
       loginTimer = 0;
       if (!loginJob || !box.isConnected) return;
       const x = await api('/api/accounts', Object.assign({ login: 'look', job: loginJob.id }, cxOf(loginJob))).catch(() => null);
       if (!x || !box.isConnected || !loginJob) { if (box.isConnected && loginJob) loginTimer = setTimeout(loginLook, 3000); return; }
       if (!x.ok) { loginJob = Object.assign({}, loginJob, { state: 'failed', error: (x.data && x.data.error) || '這個登入已經結束' }); draw(x.data && x.data.accounts ? x.data : lastD); return; }
-      const was = loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') + '|' + (loginJob.note || '');
+      // (the plans to choose from are part of what is drawn: Antigravity's job, state 'plan')
+      const jobKey = (j) => j.state + '|' + j.url + '|' + (j.code || '') + '|' + (j.note || '') + '|' + (Array.isArray(j.plans) ? j.plans.map((pl) => pl.n + ':' + pl.name).join('\n') : '');
+      const was = jobKey(loginJob);
       loginJob = x.data.job;
       if (loginJob.state === 'done' && loginJob.provider === 'gemini') {
         // Gemini signed in: the board asks its CLI again whether a conversation opens (a few seconds), so the row is drawn again once that is in
@@ -7119,12 +7148,13 @@ async function drawSettings() {
         loginJob = null; adding = null; codeDraft = ''; addAfter = null; whoTries = 0;
         draw(x.data); api('/api/accounts?who=1').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
       }
-      if (loginJob.state === 'done' && (loginJob.provider === 'codex' || loginJob.provider === 'copilot')) {
-        // Codex / Copilot signed in: the board asks its CLI again who it is (who was forgotten), so the row
-        // shows who once that answer is in - the GET waits for it (2026-12-14)
+      if (loginJob.state === 'done' && otherProv(loginJob.provider)) {
+        // Codex / Copilot / Antigravity signed in: the board asks its CLI again who it is (who was forgotten), so the row
+        // shows who once that answer is in - the GET waits for it (2026-12-14). Any provider but Claude ends here, said
+        // by its own name: what is left below is a Claude account's sign-in and nothing else
         const nm = provWord(loginJob.provider);
         if (loginJob.addError) say(nm + ' 已經登入，但沒有加進佇列：' + loginJob.addError, true); else say(loginJob.added ? '已登入，並加入「' + loginJob.added + '」，排在接力佇列最後' : nm + ' 已經登入');
-        loginJob = null; adding = null; addAfter = null; whoTries = 0;
+        loginJob = null; adding = null; codeDraft = ''; addAfter = null; whoTries = 0;
         draw(x.data); api('/api/accounts?who=1').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
       }
       if (loginJob.state === 'done') {
@@ -7133,12 +7163,13 @@ async function drawSettings() {
         loginJob = null; adding = null; codeDraft = '';
         draw(x.data); loadSideQuota(); return;
       }
-      if (loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') + '|' + (loginJob.note || '') !== was || loginJob.state !== 'waiting') draw(x.data);
-      if (loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting')) loginTimer = setTimeout(loginLook, loginJob.state === 'starting' ? 1000 : 2000);   /* (starting: Gemini's CLI takes seconds to give the link - looked at until it has) */
+      if (jobKey(loginJob) !== was || (loginJob.state !== 'waiting' && loginJob.state !== 'plan')) draw(x.data);   /* (plan, as waiting: the buttons to choose by are not drawn anew - and their focus lost - at every look) */
+      if (loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting' || loginJob.state === 'plan')) loginTimer = setTimeout(loginLook, loginJob.state === 'starting' ? 1000 : 2000);   /* (starting: Gemini's CLI takes seconds to give the link - looked at until it has) */
     };
     // Codex's own sign-in (lib/codexlogin.js, 2026-12-14): a link and a one-time code, typed on any device
-    const cxOf = (j) => (j && (j.provider === 'codex' || j.provider === 'gemini' || j.provider === 'copilot') ? { provider: j.provider } : {});
-    const loginBusy = () => !!(loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting'));
+    // (whose sign-in a request is about is the job's own provider, whichever it is: left out, the board takes it for a Claude account's)
+    const cxOf = (j) => (j && otherProv(j.provider) ? { provider: j.provider } : {});
+    const loginBusy = () => !!(loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting' || loginJob.state === 'plan'));
     // add: the plan to add once signed in (null: none; left out: the one the last start carried - a second try)
     // (Copilot's is the same kind - GitHub's device code, lib/copilotlogin.js, 2026-12-27 - so one panel serves both: provider 'codex' | 'copilot')
     const startDeviceLogin = async (provider, add) => {
@@ -7161,13 +7192,26 @@ async function drawSettings() {
       loginJob = x.data.job; draw(x.data);
       clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
     };
+    // Antigravity's sign-in (lib/antigravitylogin.js, 2026-12-27): the kind Gemini's is - Google's page gives a code, pasted
+    // here - so Gemini's panel serves it (adding 'antigravitylogin'). No Google Cloud project goes with it; once the code is
+    // taken agy may list more than one plan, and one is chosen on the panel (job.state 'plan').
+    const startAgLogin = async (add) => {
+      if (add !== undefined) addAfter = add;
+      adding = 'antigravitylogin'; loginJob = { state: 'starting', provider: 'antigravity' }; codeDraft = ''; const mine = loginJob; draw(lastD);
+      const x = await api('/api/accounts', Object.assign({ login: 'start', provider: 'antigravity' }, addOf('antigravity'))).catch(() => ({ ok: false, data: {} }));
+      if (loginJob !== mine) { if (x.ok && x.data.job && !x.data.already) api('/api/accounts', { login: 'cancel', job: x.data.job.id, provider: 'antigravity' }).catch(() => null); return; }   /* (取消 pressed before it had begun: not left running) */
+      if (!x.ok) { loginJob = { state: 'failed', provider: 'antigravity', error: (x.data && x.data.error) || 'Antigravity 登入開不起來' }; draw(lastD); return; }
+      loginJob = x.data.job; draw(x.data);
+      clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
+    };
     // An API key plan is not signed in by the Google / ChatGPT sign-in: no 登入 on it anywhere - the add list and the
     // lines of the queue alike (review 2026-12-27: the queue line still had it). How the key gets to the CLI is said
     // instead, with what to do next (tail): 重新檢查 on the add list; a line of the queue is looked at again by itself.
     const keyPlan = (item) => item.accountId === 'api-key';
     const keyHow = (provider, tail) => (provider === 'gemini'
       ? '這個方案用 API key，不經過 Google 帳號登入，看板也不經手金鑰。把金鑰交給 Gemini 的做法（擇一）：在你的使用者資料夾（家目錄）的 .env 檔加一行 GEMINI_API_KEY=你的金鑰；或設成環境變數 GEMINI_API_KEY，設完要把看板和開它的程式（例如 Claude Code）都關掉重開。只寫在某個專案資料夾 .env 裡的金鑰，看板看不到：它是在家目錄問 Gemini 的。'
-      : '這個方案用 API key，不經過 ChatGPT 登入，看板也不經手金鑰。在終端機用 Codex 自己的指令 codex login --with-api-key 登入（金鑰由它讀取）。') + tail;
+      : provider === 'codex' ? '這個方案用 API key，不經過 ChatGPT 登入，看板也不經手金鑰。在終端機用 Codex 自己的指令 codex login --with-api-key 登入（金鑰由它讀取）。'
+      : '這個方案用 API key，看板不經手金鑰，也不知道 ' + provWord(provider) + ' 的金鑰要怎麼交給它：照它自己的說明做。') + tail;   /* (each provider's own way, named: Codex's command is not said of another provider) */
     // the 登入 button on a Gemini line of the queue: there when its CLI says it is signed out - and when the CLI never
     // said (asked a few times over, whoTries), so that line is not left with nothing to press
     const gmGo = (item) => {
@@ -7176,6 +7220,23 @@ async function drawSettings() {
       go.disabled = loginBusy();
       go.addEventListener('click', () => startGeminiLogin(undefined, null));
       return go;
+    };
+    // 重新檢查 and 登入 on an Antigravity line of the queue (2026-12-27): there when agy says it is signed out - and when it
+    // never said (asked a few times over), so that line is not left with nothing to press. 重新檢查 first, as on the add
+    // list: for a sign-in made in a terminal (agy login), found without going through the board's own
+    const agGo = (item) => {
+      if (item.provider !== 'antigravity' || !agCan() || item.installed === false || (item.who ? item.who.loggedIn === true : whoWaiting())) return null;
+      const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.dataset.agrecheck = '1'; again.setAttribute('aria-label', '重新檢查登入了沒：' + item.display);
+      again.addEventListener('click', async () => {
+        again.disabled = true;
+        const x = await api('/api/accounts', { recheck: 'antigravity' }).catch(() => ({ ok: false, data: {} }));
+        if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
+        whoTries = 0; whoSay = 'antigravity'; whoSayKey = false; draw(x.data);
+      });
+      const go = el('button', 'btn', '登入'); go.type = 'button'; go.setAttribute('aria-label', '登入 Antigravity'); go.dataset.aglogin = '1';
+      go.disabled = loginBusy();
+      go.addEventListener('click', () => startAgLogin(null));
+      return [again, go];
     };
     // the 登入 button on a Codex / Copilot line of the queue that its CLI says is signed out
     const cxGo = (item) => {
@@ -7211,6 +7272,9 @@ async function drawSettings() {
           ['copilot', 'Copilot', 'Free、Pro'],
           ['gemini', 'Gemini', 'Code Assist、API key（沒有免費版）'],
         ];
+        // Antigravity (2026-12-27): listed when this board signs it in, or lists a plan of it. A board from before it does
+        // neither - the row would lead to a list with nothing in it
+        if (agCan() || (d.sources || []).some((i) => i.provider === 'antigravity')) kinds.push(['antigravity', 'Antigravity', '用 Google 帳號登入，個人的 Google 帳號也可以']);
         for (const [k, name, what] of kinds) {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
           t.append(el('div', 'ar-x', name), el('div', 'hint', what));
@@ -7222,7 +7286,7 @@ async function drawSettings() {
         const row = el('div', 'pathrow'); row.append(back('取消', null)); area.append(row);
         return area;
       }
-      if (adding === 'codex' || adding === 'copilot' || adding === 'gemini') {
+      if (PLAN_KINDS.includes(adding)) {
         const name = provWord(adding);
         head('加入 ' + name + ' 的方案');
         const addable = (d.sources || []).filter((i) => i.provider === adding && !i.inQueue);
@@ -7241,7 +7305,8 @@ async function drawSettings() {
         for (const item of addable) {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
           { const wl = whoLine(item.who, item.display, outWord(item), item.provider === 'gemini' && !keyPlan(item) && gmCan() ? '登入並加入' : ''); t.append(el('div', 'ar-x', item.display)); if (wl) t.append(wl); }
-          t.append(el('div', 'hint', stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));
+          // (how to install: the board's own words, an address in them a link - a line with a link in it is never folded behind 更多)
+          { const h = linkedText(el('div', 'hint'), stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')); if (item.installed === false) h.dataset.installhow = item.provider; t.append(h); }
           if (item.installed === false) {   /* not on this computer: not offered (asked 2026-12-23; the board refuses it too) - how to install is on the line above, and looking again is what is left to do */
             const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.setAttribute('aria-label', '重新檢查裝好了沒：' + item.display);
             again.addEventListener('click', async () => {
@@ -7289,7 +7354,8 @@ async function drawSettings() {
             go.setAttribute('aria-label', '登入並加入：' + item.display);
             go.disabled = loginBusy();
             const plan = { provider: item.provider, accountId: item.accountId, display: item.display };
-            go.addEventListener('click', () => (item.provider === 'gemini' ? startGeminiLogin(undefined, plan) : startDeviceLogin(item.provider, plan)));
+            // (each sign-in named: one this page has no panel for starts nothing - it is not sent through another provider's)
+            go.addEventListener('click', () => (item.provider === 'gemini' ? startGeminiLogin(undefined, plan) : item.provider === 'antigravity' ? startAgLogin(plan) : item.provider === 'codex' || item.provider === 'copilot' ? startDeviceLogin(item.provider, plan) : say('看板還不會替 ' + provWord(item.provider) + ' 登入', true)));
             row.append(t, again, go);   /* (重新檢查 on a row known to be signed out too: after a sign-in made in a terminal - review 2026-12-26) */
             area.append(row); continue;
           }
@@ -7298,28 +7364,44 @@ async function drawSettings() {
         const row = el('div', 'pathrow'); row.append(back('返回', 'pick')); area.append(row);
         return area;
       }
-      if (adding === 'geminilogin') {
-        const j = loginJob || { state: 'starting', provider: 'gemini' };
-        head('登入 Gemini');
+      // One panel for the two sign-ins that give a link and take a code pasted back (Gemini's; Antigravity's, 2026-12-27) -
+      // pv: whose. Antigravity's has no Google Cloud project and none of what is said of who may sign in to Gemini CLI;
+      // it has its own three steps, and one state more: 'plan', when agy lists more than one plan to choose from.
+      if (adding === 'geminilogin' || adding === 'antigravitylogin') {
+        const pv = adding === 'antigravitylogin' ? 'antigravity' : 'gemini', gm = pv === 'gemini', nm = provWord(pv);
+        const j = loginJob || { state: 'starting', provider: pv };
+        head('登入 ' + nm);
         const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
-        const kept = String((d && d.geminiProject) || '');
-        if (addAfter && addAfter.provider === 'gemini' && j.state !== 'cancelled') { const w = el('p', '', '登入成功後，「' + addAfter.display + '」會自動加入接力佇列；取消或沒登入成功就不會加入。'); w.dataset.addnote = '1'; live.append(w); }   /* (plain text, not .hint: what pressing this leads to is never folded) */
-        if (j.state === 'starting') live.append(el('p', 'hint', '正在向 Gemini 要登入連結…'));
+        const kept = gm ? String((d && d.geminiProject) || '') : '';
+        if (addAfter && addAfter.provider === pv && j.state !== 'cancelled') { const w = el('p', '', '登入成功後，「' + addAfter.display + '」會自動加入接力佇列；取消或沒登入成功就不會加入。'); w.dataset.addnote = '1'; live.append(w); }   /* (plain text, not .hint: what pressing this leads to is never folded) */
+        if (j.state === 'starting') live.append(el('p', 'hint', '正在向 ' + nm + ' 要登入連結…'));
         else if (j.state === 'waiting') {
           if (j.note) live.append(el('div', 'banner warn', '⚠ ' + j.note));
+          if (!gm) {
+            // Antigravity: the three steps, numbered (a list, not a .hint: the steps to take are never folded)
+            const ol = el('ol', ''); ol.dataset.agsteps = '1';
+            ol.append(el('li', '', '按下面的「打開 Google 登入頁」，用要給 Antigravity 用的 Google 帳號登入（在這台電腦或手機都可以）。'),
+              el('li', '', '登入完，那一頁會顯示一組代碼。'),
+              el('li', '', '把那組代碼整段複製，貼到下面的框，按「送出代碼」。'));
+            live.append(ol);
+          } else {
           // who can sign in here, before the trip to Google is made: a personal account is refused at the end of it, and the sign-in made stays Gemini's (lib/geminilogin.js whyNot)
-          { const w = el('p', '', '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。'); w.dataset.gmwho = '1'; live.append(w); }
+          // (...and where a personal account goes instead: Antigravity, when this board signs it in - 2026-12-27; a board from before it is not said to)
+          { const w = el('p', '', agCan()
+            ? '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人改加「Antigravity」方案（用 Google 帳號登入），或「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。'
+            : '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。'); w.dataset.gmwho = '1'; live.append(w); }
           live.append(el('p', '', '在這台電腦或手機打開 Google 登入頁，用要給 Gemini 用的 Google 帳號登入。登入完，頁面會給一段代碼，貼到下面送出。連結 5 分鐘內有效。'));   /* (plain text, not .hint: the steps to take are never folded) */
-          if (j.url) { const a = el('a', '', '打開 Google 登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.dataset.gmurl = '1'; const p = el('p', ''); p.append(a); live.append(p); }
-          const row = el('div', 'pathrow'), inp = noMic(el('input')), go = el('button', 'btn', '送出代碼');
+          }
+          if (j.url) { const a = el('a', '', '打開 Google 登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.dataset[gm ? 'gmurl' : 'agurl'] = '1'; const p = el('p', ''); p.append(a); live.append(p); }
+          const row = el('div', 'pathrow'), inp = noMic(el('input')), go = el('button', 'btn', '送出代碼');   /* (noMic: a code is pasted, not spoken) */
           inp.placeholder = '貼上 Google 頁面給的代碼'; inp.setAttribute('aria-label', 'Google 頁面給的代碼'); inp.autocomplete = 'off'; inp.spellcheck = false;
-          inp.value = codeDraft; inp.dataset.gmcode = '1';
+          inp.value = codeDraft; inp.dataset[gm ? 'gmcode' : 'agcode'] = '1';
           inp.addEventListener('input', () => { codeDraft = inp.value; });
           go.type = 'button';
           const send = async () => {
             if (!inp.value.trim()) return say('先把 Google 頁面給的代碼貼上', true);
             go.disabled = true;
-            const x = await api('/api/accounts', { login: 'code', job: j.id, code: inp.value, provider: 'gemini' }).catch(() => ({ ok: false, data: {} }));
+            const x = await api('/api/accounts', { login: 'code', job: j.id, code: inp.value, provider: pv }).catch(() => ({ ok: false, data: {} }));
             go.disabled = false;
             if (!x.ok) return say((x.data && x.data.error) || '代碼送不進去', true);
             codeDraft = ''; inp.value = ''; say('代碼送出了，正在跟 Google 確認');
@@ -7330,23 +7412,47 @@ async function drawSettings() {
           inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) send(); });
           row.append(inp, go); live.append(row);
           if (kept) live.append(el('p', 'hint', '會用的 Google Cloud 專案：' + kept));
-          { const sw = el('p', '', '登入完成後，這台電腦的 Gemini CLI 會改用這個 Google 帳號（原本設成用 API key 或 Vertex 的話，會被換成 Google 帳號登入）。'); sw.dataset.gmswitch = '1'; live.append(sw); }   /* (plain text, not .hint: it changes the user's own Gemini settings - lib/geminilogin.js) */
-        } else if (j.state === 'checking') live.append(el('p', 'hint', '正在跟 Google 確認代碼，再確認 Gemini 開不開得了對話（最多一分多鐘）…'));
-        else if (j.state === 'failed') live.append(el('div', 'banner warn', '⚠ ' + (j.error || 'Gemini 沒登入成功')));   /* (a banner: never folded) */
+          if (gm) { const sw = el('p', '', '登入完成後，這台電腦的 Gemini CLI 會改用這個 Google 帳號（原本設成用 API key 或 Vertex 的話，會被換成 Google 帳號登入）。'); sw.dataset.gmswitch = '1'; live.append(sw); }   /* (plain text, not .hint: it changes the user's own Gemini settings - lib/geminilogin.js) */
+        } else if (j.state === 'checking') live.append(el('p', 'hint', gm ? '正在跟 Google 確認代碼，再確認 Gemini 開不開得了對話（最多一分多鐘）…' : '正在跟 Google 確認，再確認 Antigravity 認不認得這個登入…'));
+        else if (j.state === 'plan') {
+          // Antigravity: the account has more than one plan - agy asks which, and the one pressed here is passed on by its
+          // number (lib/antigravitylogin.js plan). One button a plan, each the ordinary coloured button.
+          { const w = el('p', '', 'Google 那邊登入好了。這個帳號有不只一個 Antigravity 方案，選這台電腦要用哪一個：'); w.dataset.agplanask = '1'; live.append(w); }   /* (plain text: what to do is never folded) */
+          const list = el('div', 'ag-plans');
+          for (const pl of Array.isArray(j.plans) ? j.plans : []) {
+            const b = el('button', 'btn', String(pl.name || '方案 ' + pl.n)); b.type = 'button'; b.dataset.agplan = String(pl.n);
+            b.setAttribute('aria-label', '選這個方案：' + String(pl.name || pl.n));
+            b.addEventListener('click', async () => {
+              for (const o of list.querySelectorAll('button')) o.disabled = true;
+              const x = await api('/api/accounts', { login: 'plan', job: j.id, plan: pl.n, provider: pv }).catch(() => ({ ok: false, data: {} }));
+              if (!x.ok) { for (const o of list.querySelectorAll('button')) o.disabled = false; return say((x.data && x.data.error) || '選的方案送不進去', true); }
+              if (x.data.job) { loginJob = x.data.job; draw(x.data); }
+              clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 800);
+            });
+            list.append(b);
+          }
+          live.append(list);
+        }
+        else if (j.state === 'failed') live.append(el('div', 'banner warn', '⚠ ' + (j.error || nm + ' 沒登入成功')));   /* (a banner: never folded) */
         else if (j.state === 'cancelled') live.append(el('p', 'hint', '已取消這次登入。'));
         area.append(live);
         const row = el('div', 'pathrow');
-        if (j.state === 'waiting' || j.state === 'starting' || j.state === 'checking') {
+        if (j.state === 'waiting' || j.state === 'starting' || j.state === 'checking' || j.state === 'plan') {
           const c = el('button', 'btn', '取消'); c.type = 'button';
           c.addEventListener('click', async () => {
             clearTimeout(loginTimer);
-            if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id, provider: 'gemini' }).catch(() => null);
-            if (addAfter && addAfter.provider === 'gemini') say('已取消，沒有加入「' + addAfter.display + '」');
+            if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id, provider: pv }).catch(() => null);
+            if (addAfter && addAfter.provider === pv) say('已取消，沒有加入「' + addAfter.display + '」');
             loginJob = null; adding = null; codeDraft = ''; addAfter = null; draw(lastD);
           });
           row.append(c);
         } else {
-          if (j.state === 'failed') {
+          if (j.state === 'failed' && !gm) {
+            // Antigravity: nothing to fill in - the sign-in is started again, for a new link (one that came from 登入並加入 still adds the plan)
+            const again = el('button', 'btn', '再試一次'); again.type = 'button'; again.dataset.agagain = '1';
+            again.addEventListener('click', () => startAgLogin());
+            row.append(again);
+          } else if (j.state === 'failed') {
             // the Google Cloud project: what a company, school or Workspace account and a Code Assist licence need on top of the sign-in
             const prow = el('div', 'pathrow'), pin = noMic(el('input')), again = el('button', 'btn', j.kind === 'project' || j.kind === 'refused' ? '用這個專案再登入' : '再試一次');   /* (refused: Google will not serve the account - a company one may only lack the project, lib/geminilogin.js whyNot) */
             pin.placeholder = 'Google Cloud 專案 ID（例如 my-team-123；不需要就留空）'; pin.setAttribute('aria-label', 'Google Cloud 專案 ID'); pin.autocomplete = 'off'; pin.spellcheck = false;
@@ -7463,7 +7569,7 @@ async function drawSettings() {
       return area;
     };
     const whoUnsaid = (d) => whoRows(d).some((i) => !i.who);
-    const signing = () => loginBusy() || adding === 'geminilogin' || adding === 'codexlogin' || adding === 'copilotlogin' || adding === 'claude';   /* (a sign-in panel is up - what is typed in it is not drawn over; one that failed and was closed is over) */
+    const signing = () => loginBusy() || adding === 'geminilogin' || adding === 'antigravitylogin' || adding === 'codexlogin' || adding === 'copilotlogin' || adding === 'claude';   /* (a sign-in panel is up - what is typed in it is not drawn over; one that failed and was closed is over) */
     // A row that reads signed out (or not known) is looked at again by itself, slowly (review 2026-12-26: with the settings left open
     // nothing asked again, so a sign-in made in a terminal never showed). The board asks the CLI again only every few
     // minutes (server.js geminiWho); a look in between costs nothing, and the page is drawn again only when what a
@@ -7472,7 +7578,7 @@ async function drawSettings() {
     // (the rows on the page only - the queue, and the add list of the kind being picked; and a look taken with no
     // Gemini row among them says so (only=codex below): a Gemini that is merely installed, with no row drawn, is not
     // kept being asked by a settings page left open on a signed-out Codex)
-    const whoRows = (d) => (d.queue || []).concat(adding === 'codex' || adding === 'gemini' || adding === 'copilot' ? (d.sources || []).filter((i) => i.provider === adding && !i.inQueue) : []).filter((i) => (i.provider === 'codex' || (i.provider === 'gemini' && typeof d.geminiProject === 'string') || (i.provider === 'copilot' && Array.isArray(d.signIns) && d.signIns.includes('copilot'))) && i.installed !== false);   /* (a board from before the Gemini sign-in never says: gmCan above) */
+    const whoRows = (d) => (d.queue || []).concat(PLAN_KINDS.includes(adding) ? (d.sources || []).filter((i) => i.provider === adding && !i.inQueue) : []).filter((i) => (i.provider === 'codex' || (i.provider === 'gemini' && typeof d.geminiProject === 'string') || ((i.provider === 'copilot' || i.provider === 'antigravity') && Array.isArray(d.signIns) && d.signIns.includes(i.provider))) && i.installed !== false);   /* (a board from before the Gemini sign-in never says: gmCan above) */
     const whoOut = (d) => whoRows(d).some((i) => !i.who || i.who.loggedIn === false);   /* signed out, or its CLI gave no answer: either may have changed since */
     const whoKey = (d) => JSON.stringify(whoRows(d).map((i) => [i.id, i.inQueue === false ? 0 : 1, i.who ? i.who.loggedIn : null, i.who ? i.who.needs || '' : '']));
     const whoLook = (d) => {
@@ -7605,7 +7711,7 @@ async function drawSettings() {
           const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
-            el('div', 'hint', stat(item) + (item.provider !== 'claude' && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11) */
+            linkedText(el('div', 'hint'), stat(item) + (item.provider !== 'claude' && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11) */
           { const wl = whoLine(item.who, item.display, outWord(item), item.provider === 'gemini' && !keyPlan(item) && gmCan() && item.installed !== false ? '登入' : ''); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this item runs as (2026-12-14) */
           if ((item.provider === 'codex' || (item.provider === 'gemini' && gmCan())) && keyPlan(item) && item.installed !== false && item.who && item.who.loggedIn === false) {
             const how = el('p', '', keyHow(item.provider, '弄好後，這一列幾分鐘內會自己變成已登入。')); how.dataset.keyhow = item.provider; t.append(how);   /* (plain text: what to do is never folded) */
@@ -7642,7 +7748,7 @@ async function drawSettings() {
             onAlt: (dir) => saveQueue(queueMoved(d.queue, item.id, dir), [item.id, 'grip']),
           });
           row.append(hg, t);
-          { const cg = cxGo(item) || gmGo(item); if (cg) row.append(cg); }   /* Codex signed out, a Gemini not known to be signed in: 登入 before the order buttons (2026-12-14, 2026-12-26) */
+          { const cg = cxGo(item) || gmGo(item) || agGo(item); if (cg) row.append(...[].concat(cg)); }   /* Codex signed out, a Gemini not known to be signed in: 登入 before the order buttons (2026-12-14, 2026-12-26); Antigravity: 重新檢查 and 登入 (2026-12-27) */
           const mk = (label, title, fn, off, act) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up']), at === 0, 'up');
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1), [item.id, 'down']), at === d.queue.length - 1, 'down');
@@ -7752,7 +7858,7 @@ async function drawSettings() {
             let r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
             if (!r.ok && !(r.data && r.data.job)) { vb.disabled = false; return say((r.data && r.data.error) || '實測沒跑完', true); }
             let job = r.data.job;
-            if (job && job.provider !== p) { vb.disabled = false; return say('實測 ' + WORD[job.provider] + ' 進行中，等它跑完再測 ' + WORD[p], true); }
+            if (job && job.provider !== p) { vb.disabled = false; return say('實測 ' + (WORD[job.provider] || provWord(job.provider)) + ' 進行中，等它跑完再測 ' + WORD[p], true); }
             const jobId = job && job.id; let misses = 0;
             while (job && job.phase === 'running' && misses < 15) {
               const bad = Object.values(job.checks || {}).filter((c) => c.status !== 'pass').length;
@@ -8486,7 +8592,7 @@ function openHarness(folder, cwd, hs) {
     if (!r.ok) { say((r.data && r.data.error) || '送不出去', true); return false; }
     // who answers there: the relay queue's item when it was opened, so not always Claude. One just opened is not in the
     // list until the next poll: what /api/new said then
-    const sw = sessions.find((s) => s.sessionId === sid), said = sw ? sw.provider : approveProvs.get(sid), prov = ['codex', 'copilot', 'gemini'].includes(said) ? said : 'claude';
+    const sw = sessions.find((s) => s.sessionId === sid), said = sw ? sw.provider : approveProvs.get(sid), prov = otherProv(said) ? said : 'claude';
     const see = () => { const b = el('button', 'btn small', '看那個對話'); b.type = 'button'; b.addEventListener('click', async () => { closePeek(); await poll(); openChat(sid); }); return b; };
     for (const { x, card } of list) {
       card.classList.add('done'); card.classList.remove('on'); picked.delete(x.id); const cb = card.querySelector('.hp-h input'); if (cb) cb.remove();
@@ -9554,7 +9660,7 @@ function schedWhen(s) {
 // The list, with a form to start one; preselect: a session to tick (the 「＋ 合作」 of a conversation).
 async function drawCollab(preselect, fresh) {   // fresh: the form asked for (＋ 新增合作)
   view = 'collab'; active = null; closeStream(); setPlace('collab');
-  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex、Copilot、Gemini 都收得到），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
+  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex、Copilot、Gemini 都收得到；Antigravity 成員帶得上這個工具，但還沒實測過它傳不傳得出去），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
   pageTitleA(head, pane.parentElement);
   const wait = ldBox(); pane.append(wait);
   let r; try { r = await api('/api/collabs'); } catch (e) { r = { ok: false, data: {} }; }
@@ -9645,7 +9751,7 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   const go = el('button', 'btn primary', '開始合作'); go.type = 'button';
   // 開始合作 in the page's own head, as every page's main button (2026-11-24: 別人的按鈕都在 fixed header): the form is under the list
   const byLine = el('div', 'cp-line'); byLine.append(by, byl); head.append(go);
-  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '成員的權限模式要一樣，訊息才送得到：模式不同時，收到的一方會把訊息扣住等它的使用者核可，看板對話沒有人能核可，就永遠送不到（實測）。終端機 session 的模式看板改不了，模式不一致時下面會警告。勾著「全部不問」時，成員裡的 Codex／Copilot／Gemini 對話也連帶全部不問、整台電腦放行（連網、資料夾外都不擋），跟 Claude 成員一樣；不想放行就把勾拿掉。'));
+  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '成員的權限模式要一樣，訊息才送得到：模式不同時，收到的一方會把訊息扣住等它的使用者核可，看板對話沒有人能核可，就永遠送不到（實測）。終端機 session 的模式看板改不了，模式不一致時下面會警告。勾著「全部不問」時，成員裡的 Codex／Copilot／Gemini／Antigravity 對話也連帶全部不問、整台電腦放行（連網、資料夾外都不擋），跟 Claude 成員一樣；不想放行就把勾拿掉。（Antigravity 用的是它自己的啟動參數，帶著它跑一整輪還沒實測過。）'));
   form.append(byRow);
   const msg = el('div', 'hint');
   go.addEventListener('click', async () => {
@@ -11615,10 +11721,10 @@ function drawHeadNow() {
   const st = liveOrListed();
   const sub = el('div', 's');
   const b = el('b', ...headState());
-  sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' || s.provider === 'gemini' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  sub.append(b, ' · ' + (otherProv(s.provider) ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
-  if (s.owner === 'board' && ['codex', 'copilot', 'gemini'].includes(s.provider)) {
+  if (s.owner === 'board' && otherProv(s.provider)) {   // (any provider but Claude: Claude's own modes are never said of another's conversation)
     // Codex/Copilot/Gemini have no approval cards, so what each mode may do is said in plain words, by mode -
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
@@ -11682,7 +11788,7 @@ function drawHeadNow() {
   // not a link of the chain above, which shows one way back for a hidden one (review 2026-12-01). A hidden one: only the way off.
   if (!s.hidden || s.pinned) add(s.pinned ? '取消釘選' : '釘選', '', () => pinIt(s, !s.pinned)).title = s.pinned ? '不再排在左邊清單的最上面' : '排在左邊清單的最上面（手機與電腦一樣）';
   // (off unless switched on in the settings: then there is no button)
-  (features.fork && !['codex', 'copilot', 'gemini'].includes(s.provider) ? add : () => ({}))('開分身', '', async () => {
+  (features.fork && !otherProv(s.provider) ? add : () => ({}))('開分身', '', async () => {   // (Claude's alone: not offered on another provider's conversation, whichever it is)
     const r = await api('/api/fork', { sessionId: s.sessionId });
     if (!r.ok) return say(r.data.error || '開不了分身', true);
     say('已開一個分身：從「' + s.title + '」現在的內容接下去，原本的不受影響'); await poll(); openChat(r.data.sessionId);
@@ -11726,7 +11832,7 @@ function drawHeadNow() {
     });
     endC.title = '結束這個對話：停止它的程序，並從看板拿掉。對話紀錄保留，之後可以從辦公室開回來。跟「隱藏」不同：隱藏只是不列在清單上，它還開著';
     // (opens a window on the board's own screen: not from another device - what the board refuses there is not offered, asked 2026-11-23)
-    if (!REMOTE && !['codex', 'copilot', 'gemini'].includes(s.provider)) add('移到終端機', '', async () => {
+    if (!REMOTE && !otherProv(s.provider)) add('移到終端機', '', async () => {
       await tellHeld(s.sessionId);
       const r = await api('/api/to-terminal', { sessionId: s.sessionId });
       if (!r.ok) return say(r.data.error || '移不過去', true);
@@ -12986,9 +13092,12 @@ function provModeText(provider, access, source, detail) {
   // when the queue is on Codex; Copilot/Gemini remaining quota cannot be
   // looked up and the card says why. Moving to a terminal is Claude-only.
   const name = provWord(provider);
-  const tail = provider === 'codex'
-    ? '左下額度卡顯示佇列目前帳號的額度，佇列切到 Codex 時才會顯示 Codex 的。這個對話不能移到終端機。'
-    : '左下額度卡顯示佇列目前帳號的額度；' + name + ' 查不到剩餘額度，佇列切到 ' + name + ' 時，額度卡上會寫查不到的原因。這個對話不能移到終端機。';
+  // (each provider named, 2026-12-27: Antigravity's figures can be looked up, as Codex's - it is not told they cannot;
+  // one this page does not know is told neither)
+  const tail = provider === 'codex' || provider === 'antigravity'
+    ? '左下額度卡顯示佇列目前帳號的額度，佇列切到 ' + name + ' 時才會顯示 ' + name + ' 的。這個對話不能移到終端機。'
+    : provider === 'copilot' || provider === 'gemini' ? '左下額度卡顯示佇列目前帳號的額度；' + name + ' 查不到剩餘額度，佇列切到 ' + name + ' 時，額度卡上會寫查不到的原因。這個對話不能移到終端機。'
+    : '左下額度卡顯示佇列目前帳號的額度。這個對話不能移到終端機。';
   if (access === 'read-only') return ['看板唯讀：' + name + ' 只能看，不能改檔、不能跑會改東西的指令，也不會跳授權卡',
     '這是看板自己的整合對話，只負責回答文字，所以看板讓它唯讀。' + tail];
   if (access === 'full' && source === 'verify') return [name + ' 冒煙驗證中：整台電腦放行，不跳授權卡',
@@ -13025,6 +13134,13 @@ function provModeText(provider, access, source, detail) {
     '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定，要核准時會在這裡跳授權卡',
     '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。' + tail];
+  // Antigravity (2026-12-27, lib/antigravity.js): an ordinary turn is sent no mode, so agy's own settings decide; when it
+  // asks, its two options are allow once and deny - the card has no wider choice
+  if (provider === 'antigravity') return ['Antigravity 授權照它自己的設定，要核准時會在這裡跳授權卡',
+    '看板不另外卡：Antigravity 照它自己的設定決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，只能選「是」（只放行這一步）或「否」，沒有「之後不要再問」，按了當場繼續。模型用 Antigravity 自己的預設，看板不在這裡換。' + tail];
+  // one this page does not know: nothing is promised in another provider's words (this line used to end in Copilot's for anything not named above)
+  if (provider !== 'copilot') return [name + ' 授權照它自己的設定',
+    '看板不另外卡，也不知道 ' + name + ' 什麼時候會先問你、在哪裡改：照它自己的設定。' + tail];
   return ['Copilot 在專案資料夾內讀檔、跑唯讀指令、寫檔由看板自動核可，其他動作會在這裡跳授權卡',
     '看板替你核可三種動作，每次只放行那一步：讀這個對話資料夾裡的檔案、單一一個、唯讀且路徑都在資料夾裡的指令（照 Copilot 自己的判斷；同一行串好幾個指令、這一輪殼層跑過可能換資料夾的步驟（你核可的、正在等你核可的、Copilot 授權或 hook 放行的，或不在讀檔、列目錄、git、搜尋這類清單上的指令）之後的相對路徑、重新導向寫檔、連網、用變數或 ~ 寫的路徑都不算）、寫到這個對話資料夾裡面的檔案；路徑有 ..、名稱以點開頭的資料夾或檔案（.git、.claude、.vscode、.github、.env 等）、Windows 裝置名稱（CON、NUL 等）、網路路徑、Mac／Linux 上含反斜線的路徑一律除外；這幾步在步驟列上標「看板自動核可」。其他的——會改東西的指令、讀寫資料夾外、連網、MCP 工具、看板判斷不了的——照舊跳授權卡，按了當場繼續。Copilot 自己儲存的授權（終端機打 /permissions 能改）放行過的不會再問。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
 }
@@ -13313,7 +13429,7 @@ function drawFoot() {
     const caret = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
     const m = ta.selectionStart === ta.selectionEnd ? cmdAt(ta.value, caret) : null, mid = !!m && m.at > 0;
     const info = cmdCache.get(s.sessionId);   // undefined while the list is still being asked for
-    shown = m ? matchCommands(m.q, info ? info.commands : [], info && info.usage, mid) : [];
+    shown = m ? matchCommands(m.q, info ? info.commands : [], info && info.usage, mid, otherProv(s.provider)) : [];   // (another provider's conversation: none of Claude Code's own commands are listed in it)
     pop.textContent = '';
     pop.hidden = !m || (mid && !shown.length);   // within a sentence a "/" is mostly just that: nothing is said when nothing fits
     if (pop.hidden) return;
@@ -13609,11 +13725,15 @@ function cmdAt(text, caret) {
   const m = /(^|[\s（(「『【，、。：；！？,;!?])\/([A-Za-z][\w:-]*)$/.exec(s);
   return m ? { at: m.index + m[1].length, q: m[2] } : null;
 }
-function matchCommands(q, live, usage, mid) {
+// others: the conversation is another provider's (Codex, Copilot, Gemini, Antigravity, one this page does not know) - then
+// only what the board listed for it. The screens that exist in Claude Code's terminal alone, and the commands that do not
+// work on the board, are Claude Code's: listed in another provider's conversation they offered /login, /mcp, /vim of a
+// program that does not run it, and sent the reader to 「移到終端機」, which that conversation does not have (2026-12-27).
+function matchCommands(q, live, usage, mid, others) {
   const used = usedTimes(usage);
-  live = live.map((c) => (NOT_ON_BOARD.has(c.name) ? Object.assign({}, c, { terminalOnly: true }) : c));
+  if (!others) live = live.map((c) => (NOT_ON_BOARD.has(c.name) ? Object.assign({}, c, { terminalOnly: true }) : c));
   const have = new Set(live.map((c) => c.name));
-  const all = live.concat(TERMINAL_ONLY.filter((n) => !have.has(n)).map((name) => ({ name, terminalOnly: true })));
+  const all = others ? live : live.concat(TERMINAL_ONLY.filter((n) => !have.has(n)).map((name) => ({ name, terminalOnly: true })));
   const k = q.toLowerCase();
   const rank = (n) => { const x = n.toLowerCase(); return x.startsWith(k) ? 0 : x.split(/[:\-_]/).some((p) => p.startsWith(k)) ? 1 : x.includes(k) ? 2 : 9; };
   // (within a sentence: only what begins so, and only what Claude can be asked to use)
@@ -14242,7 +14362,7 @@ function addEdit(m, it, pics) {
   if (!s || s.owner !== 'board' || !it.id) return;
   // Codex/Copilot/Gemini: only where that provider can go back to the message (Codex, a turn the board knows - the server
   // says canEdit); Copilot and Gemini have no way back, so nothing is offered that would only fail (2026-12-22)
-  if (['codex', 'copilot', 'gemini'].includes(s.provider) && !it.canEdit) return;
+  if (otherProv(s.provider) && !it.canEdit) return;   // (Antigravity too, and any other: only where the server says it can go back)
   if ((pics || it.images || it.imgAt) && !(features.editPics && Array.isArray(it.imgAt) && it.imgAt.length)) return;
   const b = el('button', 'edit-msg', '編輯'); b.type = 'button';
   b.title = s.provider === 'codex'
@@ -16646,7 +16766,8 @@ async function loadStats(sid) {
         b.setAttribute('aria-label', '複製這個對話的 ID');
         b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(pid); say('已複製 ID'); } catch (e) { say('複製不了，請自己選取：' + pid, true); } });
         chips.append(b); }
-      const u = s1.codexUsage || s1.copilotUsage || s1.geminiUsage;
+      // (each provider's own record, by name: Antigravity's is agyUsage, in Gemini's shape - 2026-12-27; another's is never read in its place)
+      const u = s1.provider === 'codex' ? s1.codexUsage : s1.provider === 'copilot' ? s1.copilotUsage : s1.provider === 'gemini' ? s1.geminiUsage : s1.provider === 'antigravity' ? s1.agyUsage : null;
       // 花費: only Gemini's ACP reports a money amount; Copilot counts
       // credits, Codex reports no price at all - said, not converted
       const cost = s1.provider === 'gemini' && s1.ctxInfo && s1.ctxInfo.cost;
@@ -16663,10 +16784,11 @@ async function loadStats(sid) {
       if (s1.provider === 'codex') {
         if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳');
         else chip('用量', '未知', 'Codex 還沒回報這個對話用了多少，看板不估計');
-      } else if (s1.provider === 'gemini') {
-        if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳');
-        else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計');
-      } else {
+      } else if (s1.provider === 'gemini' || s1.provider === 'antigravity') {
+        if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。' + word + ' 回報的數字，不進戰情室的 Claude 帳');
+        else chip('用量', '未知', word + ' 還沒回報這個對話用了多少，看板不估計');
+      } else if (s1.provider !== 'copilot') chip('用量', '未知', '看板不知道 ' + word + ' 怎麼回報用量，不估計');   /* (one this page does not know: not counted in Copilot's units) */
+      else {
         if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '，輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳');
         else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳');
         else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 tokens 或 credits，看板不估計');
@@ -16677,12 +16799,13 @@ async function loadStats(sid) {
             : '這個對話由 ' + word + ' 執行，它還沒回報實際用的模型（' + (s1.provider === 'copilot' ? 'Copilot 自己選，免費版只能自動選' : '照它自己的設定') + '，看板不在這裡換）'); }
       const cx = s1.ctxInfo, cxUsed = cx && Number.isFinite(cx.used) ? cx.used : null, cxSize = cx && Number.isFinite(cx.size) && cx.size > 0 ? cx.size : null;
       if (cxUsed != null && cxSize) gauge('context', Math.round(cxUsed / cxSize * 100), big(cxUsed) + ' / ' + big(cxSize),
-        '最近一次 ' + word + ' 回報的 context 用量，除以這個模型的上限。快滿時它會自己壓縮');
+        '最近一次 ' + word + ' 回報的 context 用量，除以這個模型的上限。' + (s1.provider === 'antigravity' ? '' : '快滿時它會自己壓縮'));   /* (Antigravity: what it does when full was not seen - not promised) */
       else if (cxUsed != null) chip('context', big(cxUsed) + ' tokens', word + ' 回報了目前的 context 量，但沒說上限，算不出百分比');
       else chip('context', '未知', word + ' 還沒回報這個對話的 context 用量（回覆一輪後通常就會有），看板不估計');
       // 壓縮: Codex/Copilot report compaction events the board counts;
       // Gemini's ACP has no such event, so its count is honestly unknown
-      if (s1.provider === 'gemini') chip('壓縮', '未知', 'Gemini 沒有回報壓縮次數，看板數不到，不假裝是 0 次', 'cmp');
+      // (...nor has Antigravity's: none was seen from agy - lib/chat.js)
+      if (s1.provider === 'gemini' || s1.provider === 'antigravity') chip('壓縮', '未知', word + ' 沒有回報壓縮次數，看板數不到，不假裝是 0 次', 'cmp');
       else if (typeof s1.compactCount !== 'number') chip('壓縮', '未知', '這個對話在看板開始數壓縮之前就有了，之前的次數看板不知道，不假裝是 0 次', 'cmp');
       else chip('壓縮', (s1.compactPartial ? '至少 ' : '') + sep(s1.compactCount) + ' 次', '看板在這個對話裡數到的 ' + word + ' 壓縮次數（在看板外跑的輪次不算' + (s1.compactPartial ? '；開始數之前的也不算，所以是至少' : '') + '）', 'cmp');
       if (s1.msgCount != null) chip('訊息', (s1.msgPartial ? '至少 ' : '') + sep(s1.msgCount) + ' 則', '你和 ' + word + ' 在這個對話裡的訊息數（看板自己的紀錄' + (s1.msgPartial ? '；太早的紀錄已經不在了，所以是至少' : '') + '）', 'msg');
@@ -16992,7 +17115,7 @@ function acctTable(d, cur, mo) {
 // ride along with /api/usage). Unknown is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0, and not
 // left out as 0 either.
 let warProv = 'claude';   // the one picked
-const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 const provUsed = (r) => ['tokens', 'credits', 'premiumRequests', 'turns', 'calls', 'conversations', 'legacy'].some((k) => r[k] > 0)
   || r.tokens === null || (r.provider !== 'claude' && r.turns === null);   // (unknown is not 0; a null in the others can just mean this provider has no such figure)
 const provFig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + (fmt || sep)(v));
@@ -18113,9 +18236,9 @@ const whoText = (w) => !w ? '' : !w.loggedIn ? '還沒登入' : w.kind !== undef
 // the 登入 line under a row's name: its own line (.ar-who, not a .hint - never folded behind 更多), and left out
 // when the name already says it (an account named after its email, with its plan)
 // a row's status words; a Codex its who line already says is signed out does not say 未登入 twice (2026-12-14)
-const stat = (item) => ((item.provider === 'codex' || item.provider === 'gemini' || item.provider === 'copilot') && item.who && item.who.loggedIn === false && item.status === '未登入' ? '' : item.status);
+const stat = (item) => (otherProv(item.provider) && item.who && item.who.loggedIn === false && item.status === '未登入' ? '' : item.status);
 // the provider whose CLI was asked whether it is signed in, by name ('' : a Claude account - its row says so itself)
-const outWord = (item) => (item.provider === 'codex' ? 'Codex' : item.provider === 'gemini' ? 'Gemini' : item.provider === 'copilot' ? 'Copilot' : '');
+const outWord = (item) => (otherProv(item.provider) ? provWord(item.provider) : '');   // (any provider but Claude, by its own name: Antigravity since 2026-12-27)
 // out: that name, for the line said when it is signed out. Gemini's CLI does not say who is signed in: 已登入, no address
 const whoLine = (w, name, out, go) => { if (!w) return null; const t = w.loggedIn ? (w.kind !== undefined && !w.email && !w.kind ? '已登入' : '登入：' + whoText(w)) : out ? (w.needs === 'project' && go ? out + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案。按「' + go + '」，照畫面填專案 ID' : w.needs === 'refused' && go ? out + ' 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）。按「' + go + '」，畫面會寫兩種帳號各自怎麼辦' : out + ' 還沒登入') : '';   /* (needs 'project': lib/whoami.js; 'refused': Google will not serve the account - a personal one or a company one with no project, so not told to fill in an ID; go: the button on that row to give the project by - a row without one, an API key plan's, is not told to press it - review 2026-12-27) */ if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
 function queueMoved(list, id, dir) {
@@ -18451,8 +18574,8 @@ function drawSideQuota() {
   // its logs the fallback) -- the title says so either way
   const age = () => { const a = ago(Date.now() - seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t);
     e.title = pq ? (pq.source === 'log'
-      ? 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '那次 Codex 回覆帶回來的數字，按 ↻ 現在主動查一次'
-      : 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字，按 ↻ 現在再查一次')
+      ? provWord(pq.provider) + ' 額度是' + (a === '剛剛' ? '' : ' ') + t + '那次 ' + provWord(pq.provider) + ' 回覆帶回來的數字，按 ↻ 現在主動查一次'
+      : provWord(pq.provider) + ' 額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字，按 ↻ 現在再查一次')   /* (whose figures they are, by name: it said Codex of any provider's - Antigravity's are drawn here too, 2026-12-27) */
       : '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
   const quotaLines = [...box.querySelectorAll('.sq .sr')];
   if (!unknown && quotaLines.length && seenAt) {

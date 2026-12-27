@@ -44,8 +44,8 @@ const CX_CODE = 'AB12-CD3EF';
 // Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1); what the board says
 // for it; and what the panel says, with the link, of who can sign in here
 const GOOGLE = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
-const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用這台電腦上次登入的那個帳號。';
-const WHO = '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。';
+const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板也接得上：關掉這裡，在「＋ 加入帳號」改加「Antigravity」方案，用同一個 Google 帳號登入；要繼續用 Gemini CLI 就改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用這台電腦上次登入的那個帳號。';
+const WHO = '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人改加「Antigravity」方案（用 Google 帳號登入），或「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。';
 function stand(st) {
   const is = (v) => (v === null ? null : { loggedIn: v, kind: '', email: '', plan: '' });
   const view = (j) => (j ? { id: j.id, provider: 'gemini', state: j.state, url: j.url, note: '', error: j.error, kind: j.kind } : null);

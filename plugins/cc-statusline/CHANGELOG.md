@@ -2,6 +2,14 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.21.0] - 2026-12-27
+### Added
+- **查得到 Antigravity（Google 的 `agy`）的剩餘額度。** 有人請它查時（看板額度卡的 ↻、看板上 Antigravity 對話每一輪結束），它跑 Antigravity 自己的 `agy usage`，把「每週額度剩多少、什麼時候重置」寫進 `antigravity-limits.json`，格式跟 Codex 那份相同。
+  - 不跑對話、不讀 Antigravity 的登入檔；是 Antigravity 自己的程式回答自己帳號的數字。約 1.5 秒。
+  - 沒有背景排程：沒人請它查就不會啟動 `agy`。30 秒內查過不再查。
+  - 沒裝或沒登入時寫的是原因（「Antigravity 沒有回報額度：可能還沒安裝或還沒登入…」），不是 0。
+  - 在 agy 1.6.4、Windows、已登入的帳號上實測過，只看過「每週」這一種額度。沒登入時、額度用完時它印什麼，以及別種方案有沒有別的額度，沒有實測到；看不懂的行會跳過，不會寫出錯的數字。macOS 沒有實跑。
+
 ## [1.20.0] - 2026-12-24
 ### Added
 - **蒐集這台電腦上所有 Gemini CLI 的用量。** `scripts/gemini-usage.js --refresh` 讀 Gemini 自己的紀錄，每月一份 token 與回合數，子代理的也算。Gemini 預設 30 天清掉自己的紀錄，算過的會留著。不含對話文字。

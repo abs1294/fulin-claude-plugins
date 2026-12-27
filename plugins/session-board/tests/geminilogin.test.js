@@ -14,7 +14,7 @@ const URL2 = URL1.replace('state=one', 'state=two');
 const ask = (url) => '\u001b[?25l\u001b[2K\nPlease visit the following URL to authorize the application:\n\n' + url + '\n\n\u001b[?25hEnter the authorization code: ';
 // Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1), and what the board says for it
 const GOOGLE = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
-const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用這台電腦上次登入的那個帳號。';
+const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板也接得上：關掉這裡，在「＋ 加入帳號」改加「Antigravity」方案，用同一個 Google 帳號登入；要繼續用 Gemini CLI 就改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用這台電腦上次登入的那個帳號。';
 const INIT = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }, { id: 'gemini-api-key' }, { id: 'vertex-ai' }, { id: 'gateway' }] } }) + '\n';
 
 function fakeProc() {
@@ -118,7 +118,7 @@ test('why a sign-in did not hold: the project a company or Code Assist account n
   assert.deepStrictEqual(whyNot('To continue using Gemini, please migrate to the Antigravity suite of products'), refused, 'the second sentence alone is known too');
   // ...whatever else the same answer carries: the words of the lines below do not take it
   for (const more of ['IneligibleTierError: ', 'Your account is not eligible. ', 'Failed to authenticate with user code. ', 'Authentication timed out. ']) assert.deepStrictEqual(whyNot(more + GOOGLE), refused, more);
-  assert.match(whyNot('Your account is not eligible for this tier').text, /個人的 Google 帳號，不管免費、Google AI Pro 還是 Ultra，都已經不能用.*個人的帳號改加「Gemini · API key」方案$/, 'the older answer says the same of personal accounts');
+  assert.match(whyNot('Your account is not eligible for this tier').text, /個人的 Google 帳號，不管免費、Google AI Pro 還是 Ultra，都已經不能用.*再按「用這個專案再登入」；個人的帳號改加「Antigravity」方案，或「Gemini · API key」方案$/, 'the older answer says the same of personal accounts');
   assert.deepStrictEqual(whyNot('quota backend exploded'), { kind: '', text: 'Gemini 沒登入成功：quota backend exploded' });
   assert.deepStrictEqual(whyNot(''), { kind: '', text: 'Gemini 沒登入成功' });
   const { L, procs } = make();

@@ -41,12 +41,13 @@ const Locate = require('./lib/locate');
 const { sessionStats } = require('./lib/stats');
 const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
-const { readQuota, readProviderQuota, waitFor, refreshQuota, refreshProviderQuota, fileFor: quotaFileFor } = require('./lib/quota');
+const { readQuota, readProviderQuota, waitFor, refreshQuota, refreshProviderQuota, NOT_GATHERED, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts, planMismatchOf } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const { AccountLogin } = require('./lib/acctlogin');   // signing an account in from the board (2026-12-13)
 const { CodexLogin } = require('./lib/codexlogin');   // signing Codex in from the board (2026-12-14)
 const { GeminiLogin } = require('./lib/geminilogin');   // and Gemini (2026-12-26)
 const { CopilotLogin } = require('./lib/copilotlogin');   // and Copilot (2026-12-27)
+const { AntigravityLogin } = require('./lib/antigravitylogin');   // and Antigravity, the fifth provider (2026-12-27)
 // a Google Cloud project ID (not its number): 6-30 of a-z, 0-9 and -, a letter first; an older one may carry its domain first
 const GEMINI_PROJECT = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const Portability = require('./lib/portability');   // the env of the Claude settings, for the CLIs asked and signed in outside a conversation (cliEnv below)
@@ -56,13 +57,21 @@ const Handoff = require('./lib/handoff');   // cross-provider relay: summary + c
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
 const Copilot = require('./lib/copilot');   // the third provider: Copilot conversations, free plan first (2026-12-11)
 const Gemini = require('./lib/gemini');   // the fourth provider: Gemini conversations (2026-12-18)
+const Antigravity = require('./lib/antigravity');   // the fifth: Antigravity, Google's CLI `agy` (2026-12-27)
 const Assets = require('./lib/assets');   // asset ledger + conversion smoke verification (2026-12-18)
 // The one-run-per-turn providers (lib/chat.js TURN_PROVIDERS) and their names:
 // every branch that treats them alike asks here, so none falls through a
 // ternary into another provider's handling (2026-12-18).
-const TURN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const TURN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
-const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
+// The providers the board can run once, headless, outside a conversation (/btw, a prompt hook's judge:
+// lib/hookhandlers.js JUDGE_PROVIDERS) and convert Claude's setup for (lib/assets.js PROVIDERS). Antigravity is a
+// turn provider that is neither yet (2026-12-27): asked for one of these it is told so, never run as another.
+const ONE_RUN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const NOT_YET = (provider, what) => PROVIDER_WORD[provider] + ' 還不支援' + what;
+// (lib/antigravity.js gives no install wording of its own yet: said without a command the board has not checked)
+const AGY_INSTALL_HINT = Antigravity.INSTALL_HINT || '這台電腦還沒裝 Antigravity CLI（指令是 agy）。照 Google Antigravity 官方的安裝說明裝好後回看板，到 設定 →「帳號」登入 Antigravity';
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -660,14 +669,21 @@ function createServer(token, port, deps = {}) {
   const codexBin = deps.codexBin || (() => Codex.findCodex());
   const copilotBin = deps.copilotBin || (() => Copilot.findCopilot());
   const geminiBin = deps.geminiBin || (() => Gemini.findGemini());
+  const agyBin = deps.agyBin || (() => Antigravity.findAgy());
+  // Where a turn provider's CLI is ('' / null: not on this computer), each provider named: one not named here has
+  // no CLI - it is never looked for under another provider's name (2026-12-27: 'not codex, not copilot' meant Gemini's)
+  const binFor = (provider) => (provider === 'codex' ? codexBin() : provider === 'copilot' ? copilotBin() : provider === 'gemini' ? geminiBin() : provider === 'antigravity' ? agyBin() : '');
+  const installHintFor = (provider) => (provider === 'codex' ? Codex.INSTALL_HINT : provider === 'copilot' ? Copilot.INSTALL_HINT : provider === 'gemini' ? Gemini.INSTALL_HINT : provider === 'antigravity' ? AGY_INSTALL_HINT : '');
   // Who a new conversation with nothing to follow runs on: the relay queue's current item (2026-12-11). One sitting on a
   // CLI that is not installed falls back to Claude, and says which it fell back from. Shared by /api/new and the ones the
   // board opens by itself - a schedule on a folder, the inbox, the automatic health check (2026-12-22: those three were
   // always Claude while the page's own entries followed the queue). -> {provider: '' (Claude) | 'codex' | ..., fallbackFrom}
   const queueProvider = () => {
     const q = accounts.defaultProvider(), provider = isTurnProvider(q) ? q : '';
-    const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
-    return provider && !(binOf && binOf()) ? { provider: '', fallbackFrom: provider } : { provider, fallbackFrom: '' };
+    // a queue sitting on a provider this build does not know (its file is cleaned of those when read, so only a queue
+    // changed under a running board gets here): Claude opens, and it is said - as for a CLI that is not installed
+    if (!provider && q && q !== 'claude') return { provider: '', fallbackFrom: q };
+    return provider && !binFor(provider) ? { provider: '', fallbackFrom: provider } : { provider, fallbackFrom: '' };
   };
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
@@ -677,11 +693,13 @@ function createServer(token, port, deps = {}) {
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
     copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise
     geminiInstalled: () => !!geminiBin(),   // and a Gemini item likewise (2026-12-18)
+    agyInstalled: () => !!agyBin(),   // and Antigravity's (2026-12-27)
     providerQuotaOf: (id) => readProviderQuota(id),   // gathered by cc-statusline's provider modules (2026-12-19)
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     geminiSignedIn: () => { const w = geminiWho(); return w ? !!w.loggedIn : null; },   // and Gemini (2026-12-26; geminiWho below: not asked on every look)
     copilotSignedIn: () => { const w = copilotWho(); return w ? !!w.loggedIn : null; },   // and Copilot (2026-12-27; copilotWho below: not asked on every look either)
+    antigravitySignedIn: () => { const w = antigravityWho(); return w ? !!w.loggedIn : null; },   // and Antigravity (2026-12-27; antigravityWho below, as Copilot's)
     // (and the conversations kept running for a schedule are taken over now, not at the next look a minute later - lib/chat.js _reap)
     onSwitch: (e) => { useAccount(e); try { channels._reap(); } catch (x) {} },
   });
@@ -707,15 +725,17 @@ function createServer(token, port, deps = {}) {
   // who is signed in: each Claude account's email and plan, and Codex's (lib/whoami.js) - asked of the CLIs
   // themselves, kept a few minutes. The default account is asked in the env the board started with ('').
   // What Codex / Copilot / Gemini are asked in, and signed in from the board in: what their conversations start with
+  // (Antigravity likewise - and its conversations start with the board's own environment alone, so that is what it gets)
   // (the board's environment and the env of the personal Claude settings - lib/portability.js cliEnv), so the answer
   // is about the CLI the conversations will run. (channels is made further down: only read when a CLI is started.)
   const cliEnv = (provider) => { let home = os.homedir(); try { home = channels.homeDir || home; } catch (e) {} return Portability.cliEnv(home, provider); };
   // (tests, noTimers: nothing is asked of the CLIs of the machine running them unless a who is handed in)
-  const who = deps.who || (deps.noTimers ? { claude: () => null, codex: () => null, gemini: () => null, copilot: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} } : null) || new WhoAmI({
+  const who = deps.who || (deps.noTimers ? { claude: () => null, codex: () => null, gemini: () => null, copilot: () => null, antigravity: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} } : null) || new WhoAmI({
     claudeStatus: (dir) => acctLogin.status(dir),
     codexBin: () => codexBin(), codexEnv: () => cliEnv('codex'), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
     geminiBin: () => geminiBin(), geminiEnv: () => geminiEnv(),
     copilotBin: () => copilotBin(), copilotEnv: () => cliEnv('copilot'),
+    agyBin: () => agyBin(), antigravityEnv: () => process.env,   // (its conversations get no Claude settings env - lib/chat.js - so neither does the asking)
   });
   // signing Codex in from the board (lib/codexlogin.js, 2026-12-14): Codex's device code, typed on any device
   const cxLogin = deps.cxLogin || new CodexLogin({
@@ -732,8 +752,13 @@ function createServer(token, port, deps = {}) {
   const cpLogin = deps.cpLogin || new CopilotLogin({
     copilotBin: () => copilotBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('copilot'),
   });
-  // Adding a Codex / Copilot / Gemini plan is signing it in (asked 2026-12-13 for every kind; Codex and Gemini caught up
-  // 2026-12-26, Copilot 2026-12-27):
+  // signing Antigravity in from the board (lib/antigravitylogin.js, 2026-12-27): `agy login --no-browser` - Google's page
+  // gives a code, pasted on any device; agy may then ask which plan (one: answered there; more: chosen on the page)
+  const agLogin = deps.agLogin || new AntigravityLogin({
+    agyBin: () => agyBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => process.env, cwd: () => os.homedir(),   // (the board's own environment, as its conversations: lib/chat.js)
+  });
+  // Adding a Codex / Copilot / Gemini / Antigravity plan is signing it in (asked 2026-12-13 for every kind; Codex and Gemini caught up
+  // 2026-12-26, Copilot and Antigravity 2026-12-27):
   // login 'start' may carry add {accountId} - the plan to put at the end of the queue once that sign-in has ended
   // well. Cancelled or failed: nothing is added. What came of it rides on the job's view (added / addError). For
   // Gemini so does whether a conversation really opens now: Google can be signed in and Gemini still refuse (a
@@ -741,9 +766,11 @@ function createServer(token, port, deps = {}) {
   // and nothing is added; the same when its CLI gives no answer in time. Until that is known the job reads checking.
   const pendingAdd = {}, loginAfter = new Map();   // provider -> {job, accountId}; 'provider:job' -> laid over the done job's view
   // the job whose sign-in has ended and is now being checked, by provider ('' = none) - Gemini: signed in at Google,
-  // asked whether a conversation opens; Copilot: signed in at GitHub, asked whether its CLI says so
-  const checking = { gemini: '', copilot: '' };
+  // asked whether a conversation opens; Copilot: signed in at GitHub, asked whether its CLI says so; Antigravity: the
+  // same, of `agy login --status`
+  const checking = { gemini: '', copilot: '', antigravity: '' };
   const COPILOT_ANSWER_MS = 20000;
+  const ANTIGRAVITY_ANSWER_MS = 20000;
   const GEMINI_ANSWER_MS = 75000;   // how long the look after a sign-in waits (whoami.js geminiAnswer gives Gemini nearly all of it)
   const setAfter = (provider, id, a) => { const k = provider + ':' + id; loginAfter.delete(k); loginAfter.set(k, a); while (loginAfter.size > 20) loginAfter.delete(loginAfter.keys().next().value); };
   const loginView = (L, provider, id) => { const v = L.view(id), a = v && v.state === 'done' ? loginAfter.get(provider + ':' + id) : null; return a ? Object.assign({}, v, a) : v; };
@@ -801,6 +828,22 @@ function createServer(token, port, deps = {}) {
         .then(() => { if (checking.copilot === id) checking.copilot = ''; });
       return;
     }
+    if (provider === 'antigravity') {
+      // `agy login --no-browser` ending 0 once Google took a real code was not seen (lib/antigravitylogin.js): what
+      // counts is what agy says right after - only an Antigravity that says it is signed in is done, and added
+      setAfter('antigravity', id, { state: 'checking' }); checking.antigravity = id;
+      Promise.resolve().then(() => (who.antigravityAnswer ? who.antigravityAnswer(ANTIGRAVITY_ANSWER_MS) : who.antigravity ? who.antigravity() : null)).catch(() => null).then((w) => {
+        if (w && w.loggedIn === true) return setAfter('antigravity', id, Object.assign({ state: 'done' }, addSignedIn('antigravity', id)));
+        dropAdd('antigravity', id);
+        setAfter('antigravity', id, { state: 'failed', error: w && w.loggedIn === false
+          ? 'Google 那邊登入完成了，但 Antigravity 還是說沒登入，看板沒有當成登入完成。按「再試一次」；還是一樣的話，在終端機跑 agy login 看它怎麼說'
+          : 'Google 那邊登入完成了，但問不到 Antigravity 認不認得這個登入，看板不能確定它能用，所以沒有當成登入完成。回到方案清單按「重新檢查」，或按「再試一次」重新登入' });
+      }).catch(() => { dropAdd('antigravity', id); setAfter('antigravity', id, { state: 'failed', error: '登入後確認 Antigravity 能不能用的時候出了錯，按「再試一次」' }); })
+        .then(() => { if (checking.antigravity === id) checking.antigravity = ''; });
+      return;
+    }
+    // (each provider named: a sign-in said to be of one this board does not know is not checked as Gemini's)
+    if (provider !== 'gemini') { dropAdd(provider, id); return; }
     setAfter('gemini', id, { state: 'checking' }); checking.gemini = id;
     Promise.resolve().then(() => (who.geminiAnswer ? who.geminiAnswer(GEMINI_ANSWER_MS) : who.gemini ? who.gemini() : null)).catch(() => null).then((w) => {
       // Only a Gemini that says a conversation opens is done, and added (review 2026-12-26: no answer in time, or one
@@ -822,10 +865,11 @@ function createServer(token, port, deps = {}) {
   cxLogin.onSignedIn = (id) => signedInFrom('codex', id);   // (set here, so a stand-in handed in by a test is told the same way)
   gmLogin.onSignedIn = (id) => signedInFrom('gemini', id);
   cpLogin.onSignedIn = (id) => signedInFrom('copilot', id);
+  agLogin.onSignedIn = (id) => signedInFrom('antigravity', id);
   // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
   // ...and so does an app-server still up from asking who is signed in (whoami.js stop)
   const { together: endTogether } = require('./lib/endtree');   // both in one go, as the board exits
-  const stopSignIns = () => { for (const L of [acctLogin, cxLogin, gmLogin, cpLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
+  const stopSignIns = () => { for (const L of [acctLogin, cxLogin, gmLogin, cpLogin, agLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
   // Whether Gemini is signed in is asked by starting its whole CLI (seconds, and its MCP servers with it), so not on
   // every look (review 2026-12-26: the quota poll asked every few minutes for a Gemini that was merely installed).
   // While the account settings are open - they say so: GET /api/accounts?who=1 (sent again every little while as long
@@ -845,6 +889,13 @@ function createServer(token, port, deps = {}) {
     if (Date.now() - acctLooked < GM_LOOK_MS || accounts.state.queue.some((i) => i.provider === 'copilot')) return who.copilot();
     return who.copilotKept ? who.copilotKept() : null;
   };
+  // Antigravity: `agy login --status` is a short run that opens no conversation - asked as Copilot is, only while it is
+  // in the queue or the account settings are being looked at; otherwise what was last heard
+  const antigravityWho = () => {
+    if (!who.antigravity) return null;
+    if (Date.now() - acctLooked < GM_LOOK_MS || accounts.state.queue.some((i) => i.provider === 'antigravity')) return who.antigravity();
+    return who.antigravityKept ? who.antigravityKept() : null;
+  };
   const geminiWho = () => {
     if (!who.gemini) return null;
     if (Date.now() - gmLooked < GM_LOOK_MS) return who.gemini({ soon: true });
@@ -852,7 +903,7 @@ function createServer(token, port, deps = {}) {
     return who.geminiKept ? who.geminiKept() : null;
   };
   const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
-  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'gemini' ? geminiWho() : x.provider === 'copilot' ? copilotWho() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot: copilotWho above (2026-12-27); Gemini: geminiWho above (2026-12-26); no provider = a Claude account row
+  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'gemini' ? geminiWho() : x.provider === 'copilot' ? copilotWho() : x.provider === 'antigravity' ? antigravityWho() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot: copilotWho above (2026-12-27); Gemini: geminiWho above (2026-12-26); no provider = a Claude account row
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
   // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
   let relayJob = null;
@@ -864,7 +915,7 @@ function createServer(token, port, deps = {}) {
   // take channels.effectiveMode; a provider turn's access is channels.accessFor (2026-12-21:
   // each provider's own authorization, no flag for an ordinary conversation).
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, defaultMode: () => defaultMode(),
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, agyBin, defaultMode: () => defaultMode(),
       // converted hooks on/off (the portabilityHooks pref below; the closure
       // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
       portabilityHooks: () => pref('portabilityHooks'),
@@ -918,29 +969,38 @@ function createServer(token, port, deps = {}) {
   const kickProviderQuota = deps.refreshProviderQuota || (deps.noTimers ? null : refreshProviderQuota);
   const quotaKickMs = deps.codexQuotaKickMs || 30000;
   const quotaRetryMs = deps.codexQuotaRetryMs || quotaKickMs;
-  let lastCodexQuotaKick = 0, quotaKickTimer = null, quotaKickInFlight = false;
-  const scheduleQuotaKick = (delay, retries) => {
-    if (quotaKickTimer) return;   // one trailing/retry asking already owed
-    quotaKickTimer = setTimeout(() => { quotaKickTimer = null; doQuotaKick(retries); }, Math.max(0, delay));
-    if (quotaKickTimer.unref) quotaKickTimer.unref();
+  // One asker per provider whose own program answers on asking - Codex's app-server, Antigravity's `agy usage`
+  // (2026-12-27; cc-statusline's module starts it, the board never does) - each with its own throttle, trailing
+  // asking and retries, so a turn of one never eats the other's slot.
+  const quotaKicker = (provider) => {
+    let last = 0, timer = null, inFlight = false;
+    const schedule = (delay, retries) => {
+      if (timer) return;   // one trailing/retry asking already owed
+      timer = setTimeout(() => { timer = null; run(retries); }, Math.max(0, delay));
+      if (timer.unref) timer.unref();
+    };
+    const run = (retries) => {
+      if (inFlight) { schedule(1000, retries); return; }   // one gathering at a time; the owed one follows it
+      inFlight = true;
+      last = Date.now();
+      Promise.resolve().then(() => kickProviderQuota(provider))
+        .then((r) => {
+          inFlight = false;
+          try { accounts.clearRecoveredSnoozes(); relayNoticeCheck(); fresh(); } catch (e) {}   // figures just gathered: the write path that ends a recovered snooze episode
+          if (r && r.ok === false && retries > 0) schedule(quotaRetryMs, retries - 1);
+        })
+        .catch(() => { inFlight = false; if (retries > 0) schedule(quotaRetryMs, retries - 1); });
+    };
+    return () => {
+      const wait = quotaKickMs - (Date.now() - last);
+      if (wait > 0) { schedule(wait, 2); return; }
+      run(2);
+    };
   };
-  const doQuotaKick = (retries) => {
-    if (quotaKickInFlight) { scheduleQuotaKick(1000, retries); return; }   // one gathering at a time; the owed one follows it
-    quotaKickInFlight = true;
-    lastCodexQuotaKick = Date.now();
-    Promise.resolve().then(() => kickProviderQuota('codex'))
-      .then((r) => {
-        quotaKickInFlight = false;
-        try { accounts.clearRecoveredSnoozes(); relayNoticeCheck(); fresh(); } catch (e) {}   // figures just gathered: the write path that ends a recovered snooze episode
-        if (r && r.ok === false && retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1);
-      })
-      .catch(() => { quotaKickInFlight = false; if (retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1); });
-  };
+  const quotaKick = { codex: quotaKicker('codex'), antigravity: quotaKicker('antigravity') };
   channels.onTurnEnd = (conv) => {
-    if (!conv || conv.provider !== 'codex' || conv.boardInternal || !kickProviderQuota) return;
-    const wait = quotaKickMs - (Date.now() - lastCodexQuotaKick);
-    if (wait > 0) { scheduleQuotaKick(wait, 2); return; }
-    doQuotaKick(2);
+    if (!conv || conv.boardInternal || !kickProviderQuota || !Object.prototype.hasOwnProperty.call(quotaKick, conv.provider)) return;
+    quotaKick[conv.provider]();
   };
   // Switch-time AI integration of hand-written hooks.json/AGENTS.md (2026-12-12):
   // a failure needs the user (the converted settings did not land), so it goes
@@ -1618,7 +1678,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.resultAt = c.lastResultAt || 0; s.seenAt = c.lastSeenAt || 0; } }   // its newest reply, and when you last read it: the page tells by it whether that reply is on it
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && isTurnProvider(c.provider)) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; s.geminiUsage = c.geminiUsage || null; s.modelSeen = c.modelSeen || s.modelSeen || ''; s.ctxInfo = c.ctxInfo || null; s.compactCount = typeof c.compactCount === 'number' ? c.compactCount : null; s.compactPartial = !!c.compactPartial; s.providerId = c.threadId || c.copilotSessionId || c.geminiSessionId || ''; s.msgCount = typeof c.msgCount === 'number' ? c.msgCount : (c.log || []).filter((x) => x.role === 'user' || x.role === 'assistant').length; s.msgPartial = !!c.msgPartial || (typeof c.msgCount !== 'number' && (c.log || []).length >= LOG_MAX_ITEMS); const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && isTurnProvider(c.provider)) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; s.geminiUsage = c.geminiUsage || null; s.agyUsage = c.agyUsage || null; s.modelSeen = c.modelSeen || s.modelSeen || ''; s.ctxInfo = c.ctxInfo || null; s.compactCount = typeof c.compactCount === 'number' ? c.compactCount : null; s.compactPartial = !!c.compactPartial; s.providerId = (c.provider === 'codex' ? c.threadId : c.provider === 'copilot' ? c.copilotSessionId : c.provider === 'gemini' ? c.geminiSessionId : c.provider === 'antigravity' ? c.agySessionId : '') || ''; s.msgCount = typeof c.msgCount === 'number' ? c.msgCount : (c.log || []).filter((x) => x.role === 'user' || x.role === 'assistant').length; s.msgPartial = !!c.msgPartial || (typeof c.msgCount !== 'number' && (c.log || []).length >= LOG_MAX_ITEMS); const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -1841,7 +1901,7 @@ function createServer(token, port, deps = {}) {
     // (2026-12-21 review)
     providerQuota: quota().providerQuota,
     geminiProject: pref('geminiProject'),   // what the Gemini sign-in form starts with
-    signIns: ['codex', 'gemini', 'copilot'],   // whose sign-in this board asks about and can do (the page is the newest on disk; a board from before one of them does not name it)
+    signIns: ['codex', 'gemini', 'copilot', 'antigravity'],   // whose sign-in this board asks about and can do (the page is the newest on disk; a board from before one of them does not name it)
     sharedSync: accounts.sharedSync || [], assetSummary: assetSummary() };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
   };
 
@@ -2733,7 +2793,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
+        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, antigravity: { installed: !!agyBin(), installHint: AGY_INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -3019,6 +3079,8 @@ function createServer(token, port, deps = {}) {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
           // Claude slash commands do not exist there; the board's own /btw does (2026-12-22, answered by that provider)
+          // (...where the board can run that provider once: not Antigravity yet - no command is offered that would be refused)
+          if (isTurnProvider(c.provider) && !ONE_RUN_PROVIDERS.includes(c.provider)) return send(res, 200, { commands: [], usage: {} });
           if (isTurnProvider(c.provider)) return send(res, 200, { commands: [{ name: 'btw', description: '順便問一句：用這個對話的內容回答，但不記進對話（由看板提供，' + PROVIDER_WORD[c.provider] + ' 回答）', argumentHint: '<要問的話>' }], usage: {} });
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
@@ -3116,6 +3178,8 @@ function createServer(token, port, deps = {}) {
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
           // row is this month's total above, Codex's, Copilot's and Gemini's every run on this computer (cc-statusline's
           // files; the board's own conversations only where it is too old for them) - added beside the cached month, never into it.
+          // Antigravity has no row (2026-12-27): lib/provider-usage.js counts each provider's own conversations by name, so
+          // its conversations are in nobody's figures - not gathered yet, and not lent to another's row.
           if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll) }));
           return send(res, 400, r);
         }
@@ -3146,8 +3210,9 @@ function createServer(token, port, deps = {}) {
       // the 額度 card's ↻: cc-statusline asks Claude Code now (lib/quota.js); the figures as they are afterwards come back with it
       if (p === '/api/quota/refresh') {
         const cur = accounts.currentItem();
+        // (a provider nothing gathers figures for is not asked about - lib/quota.js NOT_GATHERED: none in this version)
         const r = cur && cur.provider !== 'claude'
-          ? await (deps.refreshProviderQuota || refreshProviderQuota)(cur.provider)
+          ? (NOT_GATHERED[cur.provider] ? { ok: false, asked: false, error: NOT_GATHERED[cur.provider] } : await (deps.refreshProviderQuota || refreshProviderQuota)(cur.provider))
           : await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
         accounts.clearRecoveredSnoozes();   // figures just gathered: a recovered episode ends on this write path, not on a GET
         return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
@@ -3547,6 +3612,8 @@ function createServer(token, port, deps = {}) {
         // a Codex/Copilot/Gemini conversation has no Claude transcript: the board's log of it is what it holds, and the same
         // provider answers (2026-12-22: it was refused as empty)
         const ch = channels.get(sid), byLog = !!(ch && isTurnProvider(ch.provider));
+        // (a provider the board cannot run once is told so - it is not answered by another provider's CLI)
+        if (byLog && !ONE_RUN_PROVIDERS.includes(ch.provider)) return send(res, 400, { ok: false, error: NOT_YET(ch.provider, '「順便問」：看板還沒有接上它的一次性執行。要問的話直接在對話裡問') });
         if (byLog ? !(ch.log || []).some((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : !S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '這個對話還沒有內容，沒有東西可以拿來回答' });
         if (!isDir(s.cwd)) return send(res, 400, { ok: false, error: '這個 session 的資料夾已經不存在：' + s.cwd });
         if (asideBusy.has(sid)) return send(res, 409, { ok: false, error: '上一個順便問的還在回答，等它回來再問' });
@@ -3755,7 +3822,22 @@ function createServer(token, port, deps = {}) {
         // provider 'codex' | 'copilot' | 'gemini', start with add {accountId}: that plan joins the queue when the sign-in ends well
         // provider 'gemini': Google's sign-in through Gemini's own CLI (lib/geminilogin.js) - start (project: the Google
         // Cloud project to use from now on, '' to use none; left out = unchanged) / look / code / cancel
-        if (typeof body.login === 'string' && body.provider === 'gemini') {
+        // provider 'antigravity': Google's sign-in through `agy login --no-browser` (lib/antigravitylogin.js, 2026-12-27) -
+        // start / look / code / plan (plan: the number of one of job.plans, when the job reads state 'plan') / cancel
+        // Every provider is named: one this board does not know is refused - it used to fall through to Claude's sign-in.
+        if (typeof body.login === 'string' && body.provider !== undefined && body.provider !== null && body.provider !== '' && !['claude', 'codex', 'copilot', 'gemini', 'antigravity'].includes(body.provider)) {
+          r = { ok: false, error: '不認得「' + String(body.provider).slice(0, 40) + '」這一家，看板不能替它登入' };
+        }
+        else if (typeof body.login === 'string' && body.provider === 'antigravity') {
+          const lj = typeof body.job === 'string' ? body.job : '';
+          r = body.login === 'start' ? startWith(agLogin, 'antigravity', body.add)
+            : body.login === 'look' ? (agLogin.view(lj) ? { ok: true, job: loginView(agLogin, 'antigravity', lj) } : { ok: false, error: '這個登入已經結束，請重新按登入' })
+            : body.login === 'code' ? agLogin.code(lj, body.code)
+            : body.login === 'plan' ? agLogin.plan(lj, body.plan)
+            : body.login === 'cancel' ? (dropAdd('antigravity', lj), checking.antigravity === lj && (checking.antigravity = ''), agLogin.cancel(lj))   // (cancelled while being checked: the next start is a new sign-in)
+            : { ok: false, error: '不認得的登入動作' };
+        }
+        else if (typeof body.login === 'string' && body.provider === 'gemini') {
           const lj = typeof body.job === 'string' ? body.job : '';
           if (body.login === 'start') {
             const proj = typeof body.project === 'string' ? body.project.trim() : null;
@@ -3768,10 +3850,10 @@ function createServer(token, port, deps = {}) {
             : body.login === 'cancel' ? (dropAdd('gemini', lj), checking.gemini === lj && (checking.gemini = ''), gmLogin.cancel(lj))   // (cancelled while being checked: the next start is a new sign-in)
             : { ok: false, error: '不認得的登入動作' };
         }
-        // recheck 'codex' | 'copilot' | 'gemini': ask its CLI again, now, whether it is signed in - for a sign-in made outside the
+        // recheck 'codex' | 'copilot' | 'gemini' | 'antigravity': ask its CLI again, now, whether it is signed in - for a sign-in made outside the
         // board (an API key, a terminal) and for a CLI that gave no answer; the answer comes with the next looks
         else if (typeof body.recheck === 'string') {
-          if (!['codex', 'copilot', 'gemini'].includes(body.recheck)) r = { ok: false, error: '只能重新檢查 Codex、Copilot 或 Gemini' };
+          if (!['codex', 'copilot', 'gemini', 'antigravity'].includes(body.recheck)) r = { ok: false, error: '只能重新檢查 Codex、Copilot、Gemini 或 Antigravity' };
           else { who.forget(body.recheck); r = { ok: true }; }
         }
         // provider 'copilot': GitHub's device code through Copilot's own CLI (lib/copilotlogin.js) - start / look / cancel
@@ -3814,7 +3896,8 @@ function createServer(token, port, deps = {}) {
             // Same provider, another account/plan (2026-12-20): no asset
             // conversion at all - conversion is only for crossing providers.
             const landed = accounts.currentItem && accounts.currentItem();
-            if (landed && (!beforeItem || beforeItem.provider !== landed.provider) && channels.integratePortability) channels.integratePortability(landed.provider, '').catch(() => {});
+            // (...and only onto a provider the conversion writes for: nothing is integrated on Antigravity's behalf - lib/portability.js noSyncFor)
+            if (landed && (!beforeItem || beforeItem.provider !== landed.provider) && channels.integratePortability && !Portability.noSyncFor(landed.provider)) channels.integratePortability(landed.provider, '').catch(() => {});
           }
         }
         else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
@@ -3865,7 +3948,7 @@ function createServer(token, port, deps = {}) {
               // each active conversation's folder for its project AGENTS.md.
               // A failure keeps the hand-written file, lands in the bell
               // (onPortabilityMerge), and never blocks the relay.
-              if (channels.integratePortability) {
+              if (channels.integratePortability && !Portability.noSyncFor(due.to.provider)) {   // (not for Antigravity: nothing is converted for it)
                 const folders = [...new Set([''].concat(Handoff.activeConversations(channels, { fromProvider: due.from.provider }).map((c) => c.cwd || '')))];
                 for (const folder of folders) await channels.integratePortability(due.to.provider, folder);
               }
@@ -3907,8 +3990,10 @@ function createServer(token, port, deps = {}) {
       // up, records the result in the manifest. Costs one short conversation.
       if (p === '/api/assets/verify') {
         const provider = String(body.provider || '');
-        if (!isTurnProvider(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
-        const bin = provider === 'codex' ? codexBin() : provider === 'copilot' ? copilotBin() : geminiBin();
+        // (the providers the conversion writes for, each named: Antigravity has no conversion to verify, and is not verified as Gemini)
+        if (provider === 'antigravity') return send(res, 400, { ok: false, error: NOT_YET(provider, '資產轉換：這一版沒有替它轉換設定和 skill，沒有東西可以驗證') });
+        if (!Assets.PROVIDERS.includes(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
+        const bin = binFor(provider);
         if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });
         if (verifyJob && verifyJob.phase === 'running') return send(res, 409, { ok: false, error: '驗證進行中（' + (verifyJob.check || '準備中') + '），等它跑完再驗', job: verifyJob });
         const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : os.homedir();
@@ -4544,15 +4629,17 @@ function createServer(token, port, deps = {}) {
         // LINE; and a queue sitting on a CLI that is not installed must not make every new
         // conversation fail - an unnamed provider falls back to Claude and says so, while a
         // hand-picked uninstalled one is refused with a code the page can act on.
+        // (a provider named that this board does not know is refused: it used to be read as "none named" and opened on
+        // whoever the queue sat on - 2026-12-27)
+        if (typeof body.provider === 'string' && body.provider && body.provider !== 'claude' && !isTurnProvider(body.provider)) return send(res, 400, { ok: false, code: 'provider-unknown', error: '不認得「' + body.provider.slice(0, 40) + '」這一家，沒有開新對話' });
         const named = isTurnProvider(body.provider) ? body.provider : body.provider === 'claude' ? '' : null;
         let provider = '', fallbackFrom = '';
         if (body.by === 'line') provider = '';
         else if (named === null) ({ provider, fallbackFrom } = queueProvider());
         else {
           provider = named;
-          const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
-          if (provider && !(binOf && binOf())) {
-            const hint = { codex: Codex.INSTALL_HINT, copilot: Copilot.INSTALL_HINT, gemini: Gemini.INSTALL_HINT }[provider];
+          if (provider && !binFor(provider)) {
+            const hint = installHintFor(provider);
             return send(res, 400, { ok: false, code: 'provider-not-installed', provider, fallback: 'claude', installHint: hint, error: hint });
           }
         }
@@ -4560,7 +4647,9 @@ function createServer(token, port, deps = {}) {
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId, provider: provider || 'claude',
-          ...(fallbackFrom ? { fallbackFrom, notice: '接力佇列目前停在還沒安裝的 ' + PROVIDER_WORD[fallbackFrom] + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。' } : {}) });
+          ...(fallbackFrom ? { fallbackFrom, notice: isTurnProvider(fallbackFrom)
+            ? '接力佇列目前停在還沒安裝的 ' + PROVIDER_WORD[fallbackFrom] + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。'
+            : '接力佇列目前停在這一版看板不認得的一家（' + String(fallbackFrom).slice(0, 40) + '），這次先用 Claude 開新對話；更新看板，或在設定 →「接力佇列」切到別的項目。' } : {}) });
       }
       // Terminal -> board: end the terminal's process, then run the same session here.
       if (p === '/api/takeover') {

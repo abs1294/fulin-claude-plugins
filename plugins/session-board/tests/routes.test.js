@@ -4021,7 +4021,7 @@ test('Gemini is asked whether it is signed in only while the account settings ar
     r = await on({ recheck: 'copilot' });
     assert.deepStrictEqual([r.status, forgot], [200, ['gemini', 'codex', 'copilot']]);
     r = await on({ recheck: 'claude' });
-    assert.ok(r.status === 400 && /只能重新檢查 Codex、Copilot 或 Gemini/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    assert.ok(r.status === 400 && /只能重新檢查 Codex、Copilot、Gemini 或 Antigravity/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
     assert.deepStrictEqual(forgot, ['gemini', 'codex', 'copilot'], 'nothing dropped for anything else');
     // ── one sign-in adds one plan: a second page asking the sign-in under way to add another is told ──
     kept = is(false);
@@ -4190,6 +4190,277 @@ test('adding a Copilot plan is signing it in: added only once its CLI says it is
     assert.ok(r.status === 400 && /這個登入已經結束/.test(r.json.error));
   } finally {
     await on({ queue: before }).catch(() => null);
+    await new Promise((res) => s.close(res));
+  }
+});
+
+// ── Antigravity, the fifth provider (2026-12-27) ──
+// The sign-in is lib/antigravitylogin.js itself, on a made-up process that prints what agy 1.6.4 printed (the address
+// made up); who says it is signed in is stood in for, held until let go.
+function agyServer(o = {}) {
+  const { AntigravityLogin } = require('../lib/antigravitylogin');
+  const acctCalls = [];
+  const acctLogin = { start: (x) => { acctCalls.push(x); return { ok: true, job: { id: 'claude-job', state: 'starting' } }; }, view: () => null, code: () => ({ ok: true }), cancel: () => ({ ok: true }) };
+  const agys = [];   // every `agy login --no-browser` "started"
+  const spawn = (file, args) => {
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+    p.file = file; p.args = args; p.wrote = []; p.killed = 0;
+    p.stdin = { write: (s) => { p.wrote.push(String(s)); }, end() {}, on() {} };
+    p.kill = () => { p.killed++; };
+    p.say = (s) => p.stdout.emit('data', Buffer.from(s));
+    agys.push(p);
+    return p;
+  };
+  const agLogin = new AntigravityLogin({ agyBin: () => (o.noAgy ? '' : '/made-up/agy'), spawn, platform: 'linux', env: () => ({ PATH: 'p' }), cwd: () => WORK });
+  const is = (loggedIn) => (loggedIn === null ? null : { loggedIn, kind: '', email: loggedIn ? 'someone@example.com' : '', plan: '' });
+  const st = { said: false, asked: [], forgot: [], answers: [] };
+  const who = { claude: () => null, codex: () => null, gemini: () => null, copilot: () => null,
+    antigravity: () => { st.asked.push('ask'); return is(st.said); }, antigravityKept: () => { st.asked.push('kept'); return is(st.said); },
+    antigravityAnswer: () => new Promise((res) => { st.answers.push(res); }), settle: () => Promise.resolve(), forget: (k) => { st.forgot.push(k); }, forgetClaude() {} };
+  return { acctLogin, acctCalls, agLogin, agys, who, is, st };
+}
+const AGY_URL = 'https://accounts.google.com/o/oauth2/auth?client_id=x.apps.googleusercontent.com&response_type=code&state=one';
+const AGY_ASK = 'Open this URL in a browser to sign in with Google:\n\n  ' + AGY_URL + '\n\nPaste the authorization code (or full callback URL) and press Enter:\n';
+const agyPlans = (names) => 'Select a plan for someone@example.com:\n' + names.map((s, i) => '  ' + (i + 1) + '. ' + s + '\n').join('') + 'Enter plan number (1-' + names.length + ', or q to cancel): ';
+
+test('adding Antigravity is signing it in: the link, the code, the plan when there are several - added only once agy says it is signed in (2026-12-27)', async () => {
+  const { acctLogin, acctCalls, agLogin, agys, who, is, st } = agyServer();
+  const refreshed = [];   // what cc-statusline would be asked to gather
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, agLogin, who, agyBin: () => '/made-up/agy', codexBin: () => '', copilotBin: () => '', geminiBin: () => '',
+    refreshProviderQuota: async (id) => { refreshed.push(id); return { ok: true, asked: true }; } });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, body, path) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path: path || '/api/accounts', method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json, text: t }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const on = (body) => call('POST', body);
+  const flat = (q) => q.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled }));
+  const ids = async () => (await call('GET')).json.queue.map((i) => i.id);
+  const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+  const look = async (id) => (await on({ login: 'look', job: id, provider: 'antigravity' })).json.job;
+  const first = await call('GET');
+  const before = flat(first.json.queue.filter((i) => i.provider === 'claude'));   // (this file's servers share one home: left as found)
+  const ag = (r) => r.json.sources.find((x) => x.id === 'antigravity:google');
+  let closed = false;
+  try {
+    // ── what the page is told: this board signs Antigravity in, its one plan, its CLI is there ──
+    assert.ok(first.json.signIns.includes('antigravity'), 'the page is told this board asks about Antigravity and can sign it in');
+    assert.deepStrictEqual(first.json.sources.filter((x) => x.provider === 'antigravity').map((x) => [x.id, x.accountId, x.label, x.display, x.installed, x.planLabelOnly, x.inQueue]),
+      [['antigravity:google', 'google', 'Antigravity', 'Antigravity', true, false, false]], 'one plan, named with no plan word');
+    assert.ok(st.asked.length > 0 && st.asked.every((a) => a === 'kept'), 'a look from elsewhere: only what is kept - ' + JSON.stringify(st.asked));
+    const feat = (await call('GET', null, '/api/sessions')).json.features;
+    assert.deepStrictEqual([feat.antigravity.installed, typeof feat.antigravity.installHint, /Antigravity/.test(feat.antigravity.installHint)], [true, 'string', true]);
+    // the account settings say they are open: asked - signed out is said on its row, and it is not usable
+    st.asked.length = 0;
+    let r = await call('GET', null, '/api/accounts?who=1');
+    assert.ok(st.asked.includes('ask'), JSON.stringify(st.asked));
+    assert.deepStrictEqual([ag(r).who.loggedIn, ag(r).status, ag(r).usable, ag(r).signedIn], [false, '未登入', false, false]);
+    // by hand, signed out: refused, and where to do it is said
+    r = await on({ queue: before.concat([{ provider: 'antigravity', accountId: 'google', enabled: true }]) });
+    assert.ok(r.status === 400 && /^Antigravity 還沒登入：.*選 Antigravity，再按「登入並加入」/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    r = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'no-such-plan' } });
+    assert.ok(r.status === 400 && /找不到要加入的這個 Antigravity 方案/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    assert.strictEqual(agys.length, 0, 'no sign-in was started for it');
+
+    // ── start: agy is started with no browser; the link is shown once agy asks for the code ──
+    let stt = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    assert.deepStrictEqual([stt.status, stt.json.job.state, stt.json.job.provider, stt.json.job.url], [200, 'starting', 'antigravity', ''], JSON.stringify(stt.json.job));
+    const j1 = stt.json.job.id;
+    assert.deepStrictEqual([agys.length, agys[0].file, agys[0].args], [1, '/made-up/agy', ['login', '--no-browser']]);
+    r = await on({ login: 'code', job: j1, provider: 'antigravity', code: '4/0AbCd' });
+    assert.ok(r.status === 400 && /登入連結還沒準備好/.test(r.json.error), 'no code before the link is there');
+    agys[0].say(AGY_ASK);
+    let lk = await look(j1);
+    assert.deepStrictEqual([lk.state, lk.url, lk.error, lk.kind, lk.plans], ['waiting', AGY_URL, '', '', undefined]);
+    assert.ok(!(await ids()).includes('antigravity:google'), 'not added while the sign-in waits');
+    // pressed again while it waits: the same sign-in, no second agy
+    r = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    assert.deepStrictEqual([r.json.job.id, r.json.already, agys.length], [j1, true, 1]);
+    // ── the code: passed to agy as one line ──
+    r = await on({ login: 'code', job: j1, provider: 'antigravity', code: 'ab cd' });
+    assert.ok(r.status === 400 && /整段貼上/.test(r.json.error));
+    r = await on({ login: 'plan', job: j1, provider: 'antigravity', plan: 1 });
+    assert.ok(r.status === 400 && /現在沒有要選的方案/.test(r.json.error), 'no plan is chosen before agy asks');
+    r = await on({ login: 'code', job: j1, provider: 'antigravity', code: '4/0AbCd-efg' });
+    assert.deepStrictEqual([r.status, r.json.job.state, agys[0].wrote], [200, 'checking', ['4/0AbCd-efg\n']]);
+    // ── agy lists two plans: the page chooses, and only a number on the list is passed on ──
+    agys[0].say(agyPlans(['Antigravity Starter Quota', 'Google AI Pro']));
+    lk = await look(j1);
+    assert.deepStrictEqual([lk.state, lk.plans], ['plan', [{ n: 1, name: 'Antigravity Starter Quota' }, { n: 2, name: 'Google AI Pro' }]]);
+    assert.ok(!JSON.stringify(lk).includes('example.com'), 'the address agy named is not sent to the page');
+    for (const bad of [3, 0, 'q', '', null]) {
+      r = await on({ login: 'plan', job: j1, provider: 'antigravity', plan: bad });
+      assert.ok(r.status === 400 && /沒有這個方案/.test(r.json.error), JSON.stringify(bad) + ' ' + JSON.stringify(r.json).slice(0, 120));
+    }
+    r = await on({ login: 'plan', job: j1, provider: 'antigravity' });
+    assert.ok(r.status === 400 && /沒有這個方案/.test(r.json.error), 'no number given');
+    assert.deepStrictEqual(agys[0].wrote, ['4/0AbCd-efg\n'], 'nothing reached agy');
+    r = await on({ login: 'plan', job: j1, provider: 'antigravity', plan: 2 });
+    assert.deepStrictEqual([r.status, r.json.job.state, r.json.job.plans, agys[0].wrote], [200, 'checking', undefined, ['4/0AbCd-efg\n', '2\n']]);
+    assert.ok(!(await ids()).includes('antigravity:google'), 'not added before agy has ended');
+    // ── agy ends 0: not done yet - it is asked whether it is signed in, and until it says, nothing is added ──
+    st.forgot.length = 0;
+    agys[0].say('Signed in as someone@example.com (Google AI Pro).\n'); agys[0].emit('exit', 0); await tick();
+    assert.deepStrictEqual(st.forgot, ['antigravity'], 'what was kept is dropped: asked afresh');
+    lk = await look(j1);
+    assert.strictEqual(lk.state, 'checking', JSON.stringify(lk));
+    assert.ok(!(await ids()).includes('antigravity:google'), 'being checked: not added yet');
+    r = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    assert.ok(r.status === 200 && r.json.job.id === j1 && r.json.already === true && r.json.job.state === 'checking' && agys.length === 1, 'still the same sign-in: ' + JSON.stringify(r.json).slice(0, 200));
+    st.said = true; st.answers.shift()(is(true)); await tick();
+    lk = await look(j1);
+    assert.deepStrictEqual([lk.state, lk.added, lk.addError, lk.error], ['done', 'Antigravity', undefined, '']);
+    assert.ok(!JSON.stringify(lk).includes('example.com'), 'the job carries no address');
+    let q = (await call('GET')).json.queue;
+    assert.deepStrictEqual([q[q.length - 1].id, q[q.length - 1].display, q[q.length - 1].enabled, q[q.length - 1].status, q[q.length - 1].who.loggedIn, q[q.length - 1].who.email],
+      ['antigravity:google', 'Antigravity', true, '已安裝，額度未知', true, 'someone@example.com'], 'at the end of the queue, on, quota unknown, and as whom (the row, not the job)');
+    // in the queue: asked on any look, the settings open or not
+    st.asked.length = 0; await call('GET', null, '/api/quota');
+    assert.ok(st.asked.includes('ask'), JSON.stringify(st.asked));
+    // its quota: never asked yet, said with what to do - nobody else's figures; and ↻ asks cc-statusline for it by its own id
+    r = await on({ switchItem: 'antigravity:google' });
+    assert.deepStrictEqual([r.status, r.json.defaultProvider, r.json.providerQuota.provider, r.json.providerQuota.unknown, r.json.providerQuota.windows],
+      [200, 'antigravity', 'antigravity', 'Antigravity 的額度還沒查過，按 ↻ 查一次', []]);
+    r = await call('POST', {}, '/api/quota/refresh');
+    assert.deepStrictEqual([r.status, r.json.ok, r.json.asked, r.json.error, refreshed], [200, true, true, undefined, ['antigravity']]);
+    await on({ switchItem: 'claude:default' });
+    // a sign-in that was not an add (登入 on its line of the queue) adds nothing, and a sign-in with one plan asks the page nothing
+    stt = await on({ login: 'start', provider: 'antigravity' });
+    agys[1].say(AGY_ASK); await on({ login: 'code', job: stt.json.job.id, provider: 'antigravity', code: 'abc' });
+    agys[1].say(agyPlans(['Antigravity Starter Quota']));
+    assert.deepStrictEqual([(await look(stt.json.job.id)).state, agys[1].wrote], ['checking', ['abc\n', '1\n']], 'the one plan: answered by the board');
+    agys[1].emit('exit', 0); await tick(); st.answers.shift()(is(true)); await tick();
+    lk = await look(stt.json.job.id);
+    assert.deepStrictEqual([lk.state, lk.added, lk.addError], ['done', undefined, undefined]);
+    await on({ queue: before });
+    assert.ok(!(await ids()).includes('antigravity:google'));
+
+    // ── agy ended 0, yet says it is not signed in: failed, said, and nothing added ──
+    st.said = false;
+    stt = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    agys[2].say(AGY_ASK); await on({ login: 'code', job: stt.json.job.id, provider: 'antigravity', code: 'abc' });
+    agys[2].emit('exit', 0); await tick(); st.answers.shift()(is(false)); await tick();
+    lk = await look(stt.json.job.id);
+    assert.ok(lk.state === 'failed' && /^Google 那邊登入完成了，但 Antigravity 還是說沒登入/.test(lk.error) && lk.added === undefined, JSON.stringify(lk));
+    assert.ok(!(await ids()).includes('antigravity:google'), 'not added');
+    // ...or gives no answer: not taken for signed in either
+    stt = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    agys[3].say(AGY_ASK); await on({ login: 'code', job: stt.json.job.id, provider: 'antigravity', code: 'abc' });
+    agys[3].emit('exit', 0); await tick(); st.answers.shift()(null); await tick();
+    lk = await look(stt.json.job.id);
+    assert.ok(lk.state === 'failed' && /^Google 那邊登入完成了，但問不到 Antigravity 認不認得這個登入/.test(lk.error), JSON.stringify(lk));
+    assert.ok(!(await ids()).includes('antigravity:google'));
+    // a code Google refuses: agy ends 1 - failed with what to do, nobody is asked, nothing added
+    stt = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    agys[4].say(AGY_ASK); await on({ login: 'code', job: stt.json.job.id, provider: 'antigravity', code: 'bad' });
+    agys[4].stderr.emit('data', Buffer.from('Error: token exchange failed: oauth2: "invalid_grant" "Malformed auth code."\n')); agys[4].emit('exit', 1); await tick();
+    lk = await look(stt.json.job.id);
+    assert.deepStrictEqual([lk.state, lk.kind, /Google 不接受這組代碼/.test(lk.error), st.answers.length], ['failed', 'code', true, 0]);
+    // cancelled while it is being checked: whatever agy says then, nothing is added - and the next start is a new sign-in
+    stt = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    const j5 = stt.json.job.id;
+    agys[5].say(AGY_ASK); await on({ login: 'code', job: j5, provider: 'antigravity', code: 'abc' });
+    agys[5].emit('exit', 0); await tick();
+    await on({ login: 'cancel', job: j5, provider: 'antigravity' });
+    r = await on({ login: 'start', provider: 'antigravity', add: { accountId: 'google' } });
+    assert.ok(r.status === 200 && r.json.job.id !== j5 && r.json.job.state === 'starting' && agys.length === 7, 'a new sign-in: ' + JSON.stringify(r.json.job));
+    st.said = true; st.answers.shift()(is(true)); await tick();   // (signed in for real: only the cancel keeps it out)
+    assert.ok(!(await ids()).includes('antigravity:google'), 'the one given up adds nothing, to the new one either');
+    // cancelled while it waits: agy is stopped
+    r = await on({ login: 'cancel', job: r.json.job.id, provider: 'antigravity' });
+    assert.deepStrictEqual([r.json.job.state, agys[6].killed], ['cancelled', 1]);
+    st.said = false;
+
+    // ── 重新檢查, and what is not a sign-in action ──
+    st.forgot.length = 0;
+    r = await on({ recheck: 'antigravity' });
+    assert.deepStrictEqual([r.status, r.json.ok, st.forgot], [200, true, ['antigravity']]);
+    r = await on({ login: 'nonsense', provider: 'antigravity' });
+    assert.ok(r.status === 400 && /不認得的登入動作/.test(r.json.error));
+    r = await on({ login: 'look', job: 'gone', provider: 'antigravity' });
+    assert.ok(r.status === 400 && /這個登入已經結束/.test(r.json.error));
+    // ── a provider this board does not know: refused in words - it used to start Claude's sign-in ──
+    for (const provider of ['newcomer', 'Antigravity', 'gemini ', 7]) {
+      for (const login of ['start', 'look', 'code', 'cancel']) {
+        r = await on({ login, provider, job: 'x', code: 'y' });
+        assert.ok(r.status === 400 && /^不認得「.*」這一家，看板不能替它登入$/.test(r.json.error), JSON.stringify([login, provider, r.json.error]));
+      }
+    }
+    assert.deepStrictEqual(acctCalls, [], 'Claude\'s sign-in was not started for any of them');
+    r = await on({ login: 'start', provider: 'claude' });
+    assert.deepStrictEqual([r.status, acctCalls.length], [200, 1], 'Claude named, or no provider at all, is still Claude\'s');
+    r = await on({ login: 'start' });
+    assert.deepStrictEqual([r.status, acctCalls.length], [200, 2]);
+    r = await on({ recheck: 'newcomer' });
+    assert.ok(r.status === 400 && /只能重新檢查 Codex、Copilot、Gemini 或 Antigravity/.test(r.json.error));
+
+    // ── the board closing ends a sign-in still waiting ──
+    stt = await on({ login: 'start', provider: 'antigravity' });
+    agys[7].say(AGY_ASK);
+    assert.deepStrictEqual([(await look(stt.json.job.id)).state, agys[7].killed], ['waiting', 0]);
+    await on({ queue: before }).catch(() => null);
+    await new Promise((res) => s.close(res)); closed = true;
+    assert.deepStrictEqual([agLogin.view(stt.json.job.id).state, agys[7].killed, agLogin.active()], ['cancelled', 1, null], 'stopped with the board');
+  } finally {
+    if (!closed) { await on({ queue: before }).catch(() => null); await new Promise((res) => s.close(res)); }
+  }
+});
+
+test('Antigravity is never opened, asked or verified as another provider; one nobody knows is refused (2026-12-27)', async () => {
+  const { acctLogin, agLogin, who } = agyServer();
+  let agy = '/made-up/agy';
+  const btw = [];
+  const out2 = Object.assign({}, out, { btw: async (sid, cwd, question, by) => { btw.push(by && by.provider); return { ok: true, answer: 'x', cost: 0, ms: 1 }; } });
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out: out2, acctLogin, agLogin, who, agyBin: () => agy, codexBin: () => '/made-up/codex', copilotBin: () => '/made-up/copilot', geminiBin: () => '/made-up/gemini' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, path, body) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path, method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json, text: t }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const opened = [];
+  try {
+    // a provider nobody knows: no conversation is opened on whoever the queue sits on
+    let r = await call('POST', '/api/new', { cwd: WORK, provider: 'newcomer' });
+    assert.deepStrictEqual([r.status, r.json.code, r.json.error], [400, 'provider-unknown', '不認得「newcomer」這一家，沒有開新對話']);
+    // Antigravity named, its CLI not there: refused as not installed - with its own words, not another CLI's
+    agy = '';
+    r = await call('POST', '/api/new', { cwd: WORK, provider: 'antigravity' });
+    assert.deepStrictEqual([r.status, r.json.code, r.json.provider, r.json.fallback], [400, 'provider-not-installed', 'antigravity', 'claude']);
+    assert.ok(/Antigravity/.test(r.json.installHint) && !/Gemini CLI|Copilot CLI|Codex CLI/.test(r.json.installHint), r.json.installHint);
+    assert.strictEqual((await call('GET', '/api/sessions')).json.features.antigravity.installed, false);
+    agy = '/made-up/agy';
+    r = await call('POST', '/api/new', { cwd: WORK, provider: 'antigravity' });
+    assert.deepStrictEqual([r.status, r.json.provider], [200, 'antigravity'], r.text.slice(0, 200));
+    const sid = r.json.sessionId; opened.push(sid);
+    assert.strictEqual(channels.get(sid).provider, 'antigravity');
+    const row = (await call('GET', '/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
+    assert.deepStrictEqual([row.provider, row.providerId, row.agyUsage, row.geminiUsage, row.copilotUsage, row.codexUsage], ['antigravity', '', null, null, null, null], 'listed as itself, with nobody else\'s figures');
+    // the board's /btw is not offered there, and asked anyway it is told so - no provider is run for it
+    r = await call('GET', '/api/commands?sid=' + sid);
+    assert.deepStrictEqual([r.status, r.json.commands], [200, []]);
+    r = await call('POST', '/api/btw', { sessionId: sid, question: '剛剛說了什麼' });
+    assert.deepStrictEqual([r.status, r.json.error, btw], [400, 'Antigravity 還不支援「順便問」：看板還沒有接上它的一次性執行。要問的話直接在對話裡問', []]);
+    // (a Gemini conversation beside it still has its /btw)
+    r = await call('POST', '/api/new', { cwd: WORK, provider: 'gemini' });
+    opened.push(r.json.sessionId);
+    r = await call('GET', '/api/commands?sid=' + r.json.sessionId);
+    assert.deepStrictEqual(r.json.commands.map((c) => c.name), ['btw']);
+    // nothing is converted for it: there is nothing to verify, and it is not verified as Gemini
+    r = await call('POST', '/api/assets/verify', { provider: 'antigravity' });
+    assert.deepStrictEqual([r.status, r.json.error], [400, 'Antigravity 還不支援資產轉換：這一版沒有替它轉換設定和 skill，沒有東西可以驗證']);
+    r = await call('POST', '/api/assets/verify', { provider: 'newcomer' });
+    assert.deepStrictEqual([r.status, r.json.error], [400, '要給 provider：codex、copilot 或 gemini']);
+    // its model is its own to choose, as every turn provider's
+    r = await call('POST', '/api/model', { sessionId: sid, model: 'opus' });
+    assert.deepStrictEqual([r.status, r.json.error], [409, 'Antigravity 對話的模型由它自己決定，看板這裡不能換']);
+  } finally {
+    for (const id of opened) { try { await call('POST', '/api/end', { sessionId: id }); } catch (e) {} }
     await new Promise((res) => s.close(res));
   }
 });

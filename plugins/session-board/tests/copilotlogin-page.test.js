@@ -274,7 +274,8 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // ── what 「接力、換家和權限怎麼運作」 says about signing in is what the page does (review 2026-12-27: it still said
     //    a Copilot plan is added without one) ──
     const help = await p.evaluate(() => (document.querySelector('details.acct-more') || {}).textContent || '');
-    assert.match(help, /Codex、Copilot 和 Gemini 沒登入的方案按「登入並加入」/, 'the three of them, said as one rule');
+    assert.match(help, /Codex、Copilot、Gemini 和 Antigravity 沒登入的方案按「登入並加入」/, 'the four of them, said as one rule');
+    assert.match(help, /Antigravity 也是在 Google 登入頁拿一段代碼貼回來/, 'and how the fourth one signs in');
     assert.doesNotMatch(help, /Copilot 目前還是直接加入|Codex 和 Gemini 沒登入的方案/, 'nothing left of the time Copilot was added as it was');
     // ── and the ⇄ menu: a Copilot known to be signed out cannot be pressed there either (the board would refuse it) ──
     await p.evaluate(() => loadSideQuota());

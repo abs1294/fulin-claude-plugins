@@ -150,16 +150,24 @@ function cleanCredits(c, resetWindows) {
 // gatherer's reason in words when there are no figures. Figures stamped in
 // the future are not believed, and an unknown reason is only carried from a
 // file that holds no figures -- never pasted over real ones.
+// A provider nothing gathers figures for in this version, and why, in the words shown: its quota is unknown, said
+// with this reason - no file is read for it (a file of that name could only be something else's) and nothing is
+// asked of cc-statusline (which has no module for it). None in this version: Antigravity's are gathered by
+// cc-statusline (hooks/limits/antigravity.js asks `agy usage`, 1.21.0 on) and read here as every other provider's.
+const NOT_GATHERED = {};
 function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // Copilot before cc-statusline ever gathered: no file yet, but the reason
   // there are no figures is already known and said from the first look, not
   // only after a ↻ writes it (2026-12-19 second review). The gatherer's own
   // unknown, once written, is the one carried.
   // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
+  const notGathered = Object.prototype.hasOwnProperty.call(NOT_GATHERED, id) ? NOT_GATHERED[id] : '';
   const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
-    : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
+    : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證'
+    // (Antigravity's are asked for, not gathered in the background: until the first asking there is no file)
+    : id === 'antigravity' ? 'Antigravity 的額度還沒查過，按 ↻ 查一次' : notGathered;
   const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', fiveHourSeenAt: 0, sevenDaySeenAt: 0, windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
-  if (!file) return none;
+  if (!file || notGathered) return none;
   const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
   if (!Number.isFinite(a.at) || a.at <= 0) {
@@ -262,6 +270,8 @@ function refreshQuota(o = {}) {
 // time.
 function refreshProviderQuota(id, o = {}) {
   if (!PROVIDER_ID_OK.test(String(id || ''))) return Promise.resolve({ ok: false, asked: false, error: '不認得的 provider：' + String(id).slice(0, 40) });
+  // nothing gathers it (NOT_GATHERED above): said, and cc-statusline is not started to be asked what it cannot answer
+  if (Object.prototype.hasOwnProperty.call(NOT_GATHERED, id)) return Promise.resolve({ ok: false, asked: false, error: NOT_GATHERED[id] });
   const key = 'provider:' + id;
   if (busy.has(key)) return busy.get(key);
   const tool = o.tool !== undefined ? o.tool : findTool(PROVIDER_TOOL, o);
@@ -273,6 +283,9 @@ function refreshProviderQuota(id, o = {}) {
     // (docs/data-boundary.md says so plainly)
     try { (o.run || execFile)(process.execPath, [tool, '--refresh', id], { windowsHide: true, timeout: 70000, encoding: 'utf8', env: o.env || process.env }, (err, stdout) => {
       let j = null; try { j = JSON.parse(String(stdout || '').trim().split(/\r?\n/).pop()); } catch (e) {}
+      // a cc-statusline older than this provider's module answers that it does not know the id (its own words,
+      // hooks/provider-limits.js): said as what to do about it, not as a provider the board made up
+      if (j && j.ok === false && /^不認得的 provider/.test(String(j.error || ''))) j = Object.assign({}, j, { error: '這台電腦的 cc-statusline 還不會查 ' + id + ' 的額度，更新 cc-statusline 後再按一次' });
       resolve(j && typeof j === 'object' && typeof j.ok === 'boolean' ? j : { ok: false, asked: false, error: 'cc-statusline 沒有回應' });
     }); } catch (e) { resolve({ ok: false, asked: false, error: 'cc-statusline 沒有啟動：' + String((e && e.message) || e).slice(0, 160) }); }
   }).finally(() => { busy.delete(key); });
@@ -280,4 +293,4 @@ function refreshProviderQuota(id, o = {}) {
   return job;
 }
 
-module.exports = { readQuota, readProviderQuota, providerFile, providerStateOf, waitFor, stateOf, refreshQuota, refreshProviderQuota, findLimits, findTool, FILE, fileFor };
+module.exports = { NOT_GATHERED, readQuota, readProviderQuota, providerFile, providerStateOf, waitFor, stateOf, refreshQuota, refreshProviderQuota, findLimits, findTool, FILE, fileFor };

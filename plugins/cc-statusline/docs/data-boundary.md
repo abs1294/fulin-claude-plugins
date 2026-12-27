@@ -85,6 +85,8 @@ session-board 自己啟動的 Codex／Copilot／Gemini 回合（`lib/codex.js`�
 - **戰情室的來源卡片與各對話清單**（2026-12-17，使用者同意的擴大）：分家列改用卡片呈現，有用量的各一張，用量是 0 的不出現，只剩一家有用量時整排不出現；未知不當 0，照樣出現。按 Codex／Copilot／Gemini 的卡片時，可以逐筆列出那個月**看板上開的各對話**用了多少：對話名稱、token、回合數，Copilot 另有 credits／premium requests。數字全部取自上面同一份 `months`，不新增來源、不讀對話內容、不計價、不估計；沒回報的寫未知（premium requests 沒回報就不寫那一行），分不出月份的舊累計不列進清單。清單是 `lib/provider-usage.js` 回傳的 `list` 欄，只給看板自己的畫面用，其他限制（不加總四家、不寫公開介面、從看板刪掉的對話不再出現）照分家列。
 - **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot／Gemini 用量，先來這份提需求，不讀看板的累計或 `months`。
 
+**Antigravity（2026-12-27）**：看板多了第五家 Antigravity（指令 `agy`；使用者當天決定看板要支援這一家）。用量比照 Gemini 2026-12-18 的界線，但這一版只做到**該對話自己的累計顯示**：`lib/antigravity.js` 讀看板自己啟動的那一回合回報的 token（回合結束時回覆裡的 `usage`），`lib/provider-usage.js` 用 Gemini 的同一種形狀記進 `channels.json` 的 `agyUsage`（含 `months`），`lib/chat.js` 在回合結束時呼叫。每一回合回報的是那一回合自己的，不是整個對話到目前為止的（2026-12-27 用真的 agy 1.6.4 在同一個對話連量三輪：第一輪合計 24,535、第三輪合計 25,144＝輸入 2,288＋快取 22,835＋輸出 21，跟那一輪最後一則 `usage_update` 裡的 `turnUsage` 完全相同），所以**逐輪加總**，跟 Codex／Gemini 的「取代不加總」不同；一輪只有一份回報，不會重複算。**還沒有進戰情室分家列**，也沒有來源卡片與各對話清單：那是另一次擴大，要先經使用者同意、改這份，再做。cc-statusline 目前不蒐集 Antigravity 的用量，所以沒有全機數字。其餘限制照上面各條：不計價、不估計、不寫公開介面、不作其他 plugin 的來源、不讀 Antigravity 自己的紀錄、看板不自己向它查額度（額度由 cc-statusline 的 `hooks/limits/antigravity.js` 問，見下一節）。
+
 **2026-12-24 起 Codex 例外**（使用者指出戰情室只算到 5 回合，實際 1,485）：戰情室的 Codex 改讀 cc-statusline 的「Codex 全機用量」（見公開介面），看板、Claude Code 裡叫的、codex exec、終端機都算；讀不到那份（cc-statusline 舊於 1.18.0）才退回只算看板上開的。同日 Copilot 也照辦（使用者同意）：改讀「Copilot 全機用量」（1.19.0 起），讀不到才退回。Gemini 也在同一天照辦（使用者要求）：改讀「Gemini 全機用量」（1.20.0 起），讀不到才退回。三家的退場條件都已滿足；看板自己的累計只剩兩個用途：該對話自己的顯示、以及 cc-statusline 太舊時的退路。以下是當時的理由：
 
 理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot／Gemini 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
@@ -148,6 +150,17 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
   在 Copilot 登入檔裡的 OAuth token——不讀別人的憑證，所以不做，`unknownReason` 明說。
 - **Gemini**：查不到。它的 `/stats` 向 Google Code Assist 端點查，要用使用者的
   OAuth access token——同上不做，`unknownReason` 明說。
+- **Antigravity**（2026-12-27，1.21.0 起；使用者當天決定看板要支援這一家）：
+  provider 模組（`hooks/limits/antigravity.js`）跑 Antigravity CLI 自己的 `agy usage`：
+  不跑回合、不讀 Antigravity 的登入檔，是它自己的程序回答自己帳號的數字（跟 Codex 的
+  app-server 同一分工）。實測 agy 1.6.4（Windows、已登入）約 1.5 秒、結束碼 0，一行一個
+  額度、tab 分隔：`Gemini Models`、`Weekly Limit Remaining`、`97%`、重置時間（ISO）。
+  「剩餘」換成「已用」寫進視窗；額度名稱看不出視窗長度、或既不是剩餘也不是已用的行
+  跳過，不給錯數字。兩個模型群組同長度的額度，照 runner 的規則取讀數最高的。
+  只在有人請它查時才啟動（看板按 ↻、看板上 Antigravity 回合結束；30 秒內查過不再查），
+  沒有背景排程。
+  沒量到的：沒登入、額度用完時印什麼，別種方案有沒有別的額度；查不到就寫
+  `unknownReason`。介面檔 `S/antigravity-limits.json`。
 
 哪天 Copilot/Gemini 出了不用憑證的本機來源，就在它們的模組裡實作 `collect`，
 其他都不用改。（session-board 的接力佇列有 Gemini 項目，看板照這裡的 `unknownReason`
@@ -186,7 +199,7 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 
 | 入口 | 指令 | 做什麼 | 限制 | 版本 |
 | --- | --- | --- | --- | --- |
-| 立即重查 provider 額度 | `node <cc-statusline>/hooks/provider-limits.js --refresh <provider-id>` | 馬上蒐集那一家的額度、寫進 `S/<id>-limits.json`，印一行 `{ok, asked, at, tried, error?, note?}`（契約與下面 Claude 的一樣）。Codex 先向它自己的 app-server 主動查（`account/rateLimits/read`，1.17.0 起；多桶取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成 `reached`），查不到才退回重讀 session log；查不到的家回 `ok:false` 加原因（沒裝／版本太舊／未登入都在原因裡）。Claude 不走這條：它分 profile 查（下面那條），在這裡問只回報現有數字（`asked:false`）、不寫檔 | 30 秒內蒐集過就不再蒐集（每一家各自算，`tried` 在未來也算剛蒐集過，不繞節流）。不花 token | 1.16.0 起 |
+| 立即重查 provider 額度 | `node <cc-statusline>/hooks/provider-limits.js --refresh <provider-id>` | 馬上蒐集那一家的額度、寫進 `S/<id>-limits.json`，印一行 `{ok, asked, at, tried, error?, note?}`（契約與下面 Claude 的一樣）。Codex 先向它自己的 app-server 主動查（`account/rateLimits/read`，1.17.0 起；多桶取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成 `reached`），查不到才退回重讀 session log；Antigravity 跑它自己的 `agy usage`（1.21.0 起，約 1.5 秒）；查不到的家回 `ok:false` 加原因（沒裝／版本太舊／未登入都在原因裡）。Claude 不走這條：它分 profile 查（下面那條），在這裡問只回報現有數字（`asked:false`）、不寫檔 | 30 秒內蒐集過就不再蒐集（每一家各自算，`tried` 在未來也算剛蒐集過，不繞節流）。不花 token | 1.16.0 起 |
 | 立即蒐集 Codex 用量 | `node <cc-statusline>/scripts/codex-usage.js --refresh` | 把新的 Codex 執行紀錄算進 `U/codex/<yyyy-mm>.json`，印一行 `{ok, at, files, read, failed?, error?}`。只讀有變的檔 | 不問網路 | 1.18.0 |
 | 立即蒐集 Copilot 用量 | `node <cc-statusline>/scripts/copilot-usage.js --refresh` | 把新的 Copilot 對話紀錄算進 `U/copilot/<yyyy-mm>.json`，印的跟上一條同形狀 | 不問網路 | 1.19.0 |
 | 立即蒐集 Gemini 用量 | `node <cc-statusline>/scripts/gemini-usage.js --refresh` | 把新的 Gemini CLI 對話紀錄算進 `U/gemini/<yyyy-mm>.json`，印的跟上面同形狀 | 不問網路 | 1.20.0 |
@@ -216,6 +229,7 @@ session-board/lib/inbox/triage.js | own-run | 單次執行的花費
 session-board/lib/codex.js | own-run | 看板自己啟動的 Codex 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/copilot.js | own-run | 看板自己啟動的 Copilot 回合回報的 AI Credits／premium requests，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/gemini.js | own-run | 看板自己啟動的 Gemini 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
+session-board/lib/antigravity.js | own-run | 看板自己啟動的 Antigravity 回合回報的 token，只做該對話累計顯示，還沒有進戰情室分家列（見「非 Claude provider 的用量」）
 session-board/lib/provider-usage.js | own-run | 自己啟動回合回報的累計形狀、按月分桶與戰情室分家匯總（lib/chat.js 只呼叫它，2026-12-12 起不再自己碰用量欄位），不讀 rollout（見「非 Claude provider 的用量」）
 session-board/lib/line.js | own-run | 單次執行的 token
 harness/hooks/templates/compact-handoff.js | own-run | 單次執行的花費

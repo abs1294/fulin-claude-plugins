@@ -5754,8 +5754,23 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
 // writing a third provider's setup by itself, 2026-12-18). o.hooks: false
 // switches converted hooks off for the target provider (default on). See the
 // header for why both exist (2026-12-12).
+// A provider named that has no conversion here is not synced at all (noSyncFor below): it used to be read as ''
+// and so wrote Codex's and Copilot's setup on its behalf.
+const SYNC_PROVIDERS = ['codex', 'copilot', 'gemini', 'claude'];
+// -> '' (synced: one of the four, or no provider named - the old codex+copilot) | why nothing is synced for it
+function noSyncFor(provider) {
+  if (!provider || SYNC_PROVIDERS.includes(provider)) return '';
+  // Antigravity (2026-12-27, the fifth provider): its conversations run with what agy itself has - no settings,
+  // hooks, MCP or skills are converted for it in this version
+  if (provider === 'antigravity') return 'Antigravity 這一版不同步設定和 skill';
+  return '不認得「' + String(provider).slice(0, 40) + '」這一家，沒有替它同步任何設定';
+}
+// the report of a sync that did nothing, in syncPortability's shape (unsupported: why)
+const emptySyncReport = (provider, why) => ({ synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], provider: String(provider).slice(0, 40), hooksOff: false, unsupported: why, mcp: { converted: [], native: [] } });
 function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
-  const provider = ['codex', 'copilot', 'gemini', 'claude'].includes(o.provider) ? o.provider : '';
+  const noSync = noSyncFor(o.provider);
+  if (noSync) return emptySyncReport(o.provider, noSync);   // before anything is read or written
+  const provider = SYNC_PROVIDERS.includes(o.provider) ? o.provider : '';
   const wantCodex = !provider || provider === 'codex';
   const wantCopilot = !provider || provider === 'copilot';
   const wantGemini = provider === 'gemini';
@@ -7232,6 +7247,9 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
 // sync itself stays in lib/codex.js (all three read ~/.agents/skills);
 // o.skills substitutes it in tests.
 function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
+  // (the skills half too: ~/.agents/skills is what Codex, Copilot and Gemini read - not written on Antigravity's behalf)
+  const noSync = noSyncFor(o.provider);
+  if (noSync) return emptySyncReport(o.provider, noSync);
   const half = (fn) => {
     try { return fn() || {}; }
     catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
@@ -7248,7 +7266,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 }
 
 module.exports = {
-  syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
+  syncPortability, syncAll, noSyncFor, SYNC_PROVIDERS, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, copilotTrusts, copilotOwnRun, COPILOT_OWN_WORDS, copilotOwnUnwritten, copilotOwnSay, boardFires, copilotMcpTrust, copilotMcpTrustLine, underFolder, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,

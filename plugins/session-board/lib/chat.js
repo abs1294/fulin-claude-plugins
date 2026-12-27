@@ -270,6 +270,7 @@ const { DENIED } = require('./history');
 const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
 const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
+const Antigravity = require('./antigravity');   // the fifth provider (2026-12-27): Google's agy, speaking the ACP wire Gemini does
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
 const Delivered = require('./delivered');   // which files a conversation hands over, said by itself (2026-12-27)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
@@ -278,9 +279,45 @@ const CollabRelay = require('./collabrelay');   // the board's collaboration mes
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
-const TURN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const TURN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
-const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
+// A conversation's provider is none (Claude), 'claude', or one of the turn providers above. Any other value - a
+// channels.json written by a newer board, or by hand - is a provider this version does not know: its message is not run
+// as some other provider's (not as Claude's in send/_start, not as Codex's in _adapter); it is not sent, and says so.
+const knownProvider = (provider) => !provider || provider === 'claude' || isTurnProvider(provider);
+const unknownProviderHint = (provider) => '看板不認得「' + String(provider || '').slice(0, 40) + '」這一家，這一輪沒有送出';
+// What each list below is for is said by the list, so a new provider is put on it or left off it - never read as
+// "not Codex, so the other kind" (2026-12-27, Antigravity: every branch that used to say "not gemini" names its providers).
+// The providers the board converts the Claude setup for and proxies hooks around (lib/portability.js, lib/boardhooks.js):
+// skills/agents/commands/hooks/CLAUDE.md sync and its AI integration, CLAUDE.local.md and settings env put into a turn,
+// plugin bin on PATH, plugin monitors, the Claude-shaped transcript copy hooks read, board-fired hooks, the unknown-tool
+// ledger. Antigravity is not one in this version: none of that is done for it (lib/portability.js asked about a
+// provider it does not know converts for Codex and Copilot - which is why it is never asked about one).
+const CONVERTED_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const isConverted = (provider) => CONVERTED_PROVIDERS.includes(provider);
+// ... whose compactions the board can count (they say when one happens). Gemini and Antigravity say nothing of the
+// kind (none was seen from agy), so their count is unknown - not a 0.
+const COUNTS_COMPACTIONS = ['codex', 'copilot'];
+// ... that have no developer-instructions slot: the conversation's role rides in the first prompt a session gets.
+const ROLE_IN_PROMPT = ['copilot', 'gemini', 'antigravity'];
+// The ACP wire (Gemini CLI, Antigravity's agy): one path in _turnRunBody (onAcp), asking the provider's half by these
+// names. Gemini's half is its module's functions and the words its turns have always said; Antigravity's is its
+// module, which has the same names (lib/antigravity.js).
+const GEMINI_ACP = {
+  initializeParams: Gemini.initializeParams, sessionParams: Gemini.sessionParams, setModeParams: Gemini.setModeParams, promptParams: Gemini.promptParams,
+  approvalCard: Gemini.approvalCard, approvalDecision: Gemini.approvalDecision, boardTool: (params) => CollabRelay.geminiBoardTool(params),
+  normalizeAcp: Gemini.normalizeAcp, flushPending: Gemini.flushPending, isQuotaError: Gemini.isQuotaError,
+  signedOutError: Gemini.signedOutError, SIGN_IN_HINT: Gemini.SIGN_IN_HINT, asksSignIn: Gemini.asksSignIn,
+  refusedAccount: Gemini.refusedAccount, REFUSED_HINT: Gemini.REFUSED_HINT,
+  // what a failed session/prompt is told as (an account Google will not serve, in the reader's words; else what Gemini said)
+  promptFailText: (why) => (Gemini.refusedAccount(why) ? Gemini.REFUSED_HINT : String(why).slice(0, 500)),
+  // full takes once only: a session/saved-rule grant would outlive 全部不問 (lib/gemini.js) - a step it cancels for that is said
+  FULL_CANCELLED: 'Gemini 這一步只給「是，這次對話都不要再問」或「是，之後不要再問」，沒有只放行這一步的「是」；看板不替你留下會延續到之後的授權，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。',
+  imageRefusal: (caps) => (caps && caps.promptCapabilities && caps.promptCapabilities.image === false ? '這個 Gemini 版本說它不支援圖片輸入，這一輪先不送，免得它沒看到圖卻照做。請更新 Gemini CLI，或先用文字說明。' : ''),
+  usageOf: (usage) => Gemini.normalize({ type: 'result', status: 'success', stats: usage }, new Map()).find((e) => e.type === 'result')?.usage,
+};
+const ACP_OF = { gemini: GEMINI_ACP, antigravity: Antigravity };
 const { endNow, noted } = require('./endtree');
 const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
 const ProviderUsage = require('./provider-usage');   // each turn's share by month, for the war room's per-provider rows (2026-12-11)
@@ -405,6 +442,9 @@ class Channels {
     // death is an error event too (lib/gemini.js isQuotaError), nothing to poll.
     this.geminiBin = opts.geminiBin || (() => Gemini.findGemini());
     this.geminiSync = opts.geminiSync || syncFor('gemini');
+    // Antigravity conversations (provider: 'antigravity', 2026-12-27): where agy is, asked at every send as the others.
+    // No sync of its own: the board converts nothing for it in this version (CONVERTED_PROVIDERS).
+    this.agyBin = opts.agyBin || (() => Antigravity.findAgy());
     this.claudeSync = opts.claudeSync || syncFor('claude');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     this.onTurnDone = opts.onTurnDone || null;   // (conv) a turn of any provider ended well and nothing has followed it a moment later (_turnDone)
@@ -472,6 +512,7 @@ class Channels {
       msgCount: typeof c.msgCount === 'number' ? c.msgCount : undefined, msgPartial: c.msgPartial || undefined,
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage (credits unknown unless reported), and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage as reported, and the same unstick marker
+      agySessionId: c.agySessionId || undefined, agyUsage: c.agyUsage || undefined, agyAccess: c.agyAccess || undefined,   // an Antigravity conversation's: the same three
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
       // kept across a restart so a handed-off conversation is not handed off again
@@ -520,7 +561,7 @@ class Channels {
 
   create(cwd, sessionId, opts = {}) {
     const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: isTurnProvider(opts.provider) ? opts.provider : undefined,
-      compactCount: isTurnProvider(opts.provider) && opts.provider !== 'gemini' ? 0 : undefined, msgCount: isTurnProvider(opts.provider) ? 0 : undefined,
+      compactCount: COUNTS_COMPACTIONS.includes(opts.provider) ? 0 : undefined, msgCount: isTurnProvider(opts.provider) ? 0 : undefined,
       title: typeof opts.title === 'string' ? opts.title.slice(0, 120) : undefined,
       handedFrom: opts.handedFrom && typeof opts.handedFrom === 'object' ? opts.handedFrom : undefined });
     this.map.set(c.sessionId, c);
@@ -593,7 +634,7 @@ class Channels {
   // a message typed in its box, and the message went with it).
   isEmpty(c) {
     if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || (c.turnQueue && c.turnQueue.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
-    if (isTurnProvider(c.provider)) return !(c.threadId || c.copilotSessionId || c.geminiSessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
+    if (isTurnProvider(c.provider)) return !(c.threadId || c.copilotSessionId || c.geminiSessionId || c.agySessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
 
@@ -862,6 +903,7 @@ class Channels {
   // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
   integratePortability(provider, cwd, o = {}) {
     if (!isTurnProvider(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
+    if (!isConverted(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });   // nothing is converted for it (Antigravity): nothing to integrate, and lib/portability.js is not asked about a provider it would take for Codex and Copilot
     // One at a time, but each (provider, folder) its own: the same pair in flight is shared;
     // another pair waits its turn behind it instead of being handed the first one's result
     // (review 2026-12-12: a manual switch to Copilot during a Codex integration got the
@@ -1007,6 +1049,7 @@ class Channels {
   }
 
   _start(c) {
+    if (!knownProvider(c.provider)) throw new Error(unknownProviderHint(c.provider));   // (waking, keeping alive: no Claude process for a provider this version does not know)
     // A board conversation is told where it runs (asked 2026-12-01: one told the user to press Shift+Tab, which the page
     // has no way to do, and so stayed stuck): no terminal, the permission mode is this computer's own (kept the same for
     // conversations working together) - a step the auto mode classifier stopped is authorized in words, naming what and
@@ -1310,6 +1353,7 @@ class Channels {
     // "!" route sent without yours and ran a full-access verify turn
     // (review 2026-12-22).
     if (c.boardInternal && !o.internal) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
+    if (!knownProvider(c.provider)) return { ok: false, error: unknownProviderHint(c.provider) };   // not run as Claude's, nor as any other's
     if (o.yours && c.askTurn) c.askTurn = false;   // you said something while it answered the board: from here on it is a turn of yours
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
@@ -1459,7 +1503,7 @@ class Channels {
     return { ok: true, queued: false };
   }
 
-  // ── Codex / Copilot / Gemini conversations (2026-12-11) ──
+  // ── Codex / Copilot / Gemini / Antigravity conversations (2026-12-11) ──
   // One process per turn, for both: a message sent while a turn runs waits in the board's own
   // queue (neither CLI has a mid-turn inbox to merge into, unlike Claude) and goes as the next
   // turn when this one ends. What differs per provider is only the adapter row below - where the
@@ -1468,16 +1512,25 @@ class Channels {
   _adapter(c) {
     if (c.provider === 'gemini') return {
       word: 'Gemini', bin: () => this.geminiBin(), sync: () => this.geminiSync(c.cwd), hint: Gemini.INSTALL_HINT,
-      rpc: 'gemini', args: () => Gemini.argsFor({ model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
+      rpc: 'acp', acp: ACP_OF.gemini, args: () => Gemini.argsFor({ model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
       normalize: (e, pending) => Gemini.normalizeAcp(e, pending), flush: (pending) => Gemini.flushPending(pending),
-      spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
+      spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId', accessField: 'geminiAccess',
+    };
+    // Antigravity (2026-12-27): the same ACP path, its own half (lib/antigravity.js). Its argv is `acp` alone - plus the
+    // ask-nothing flag for a conversation the board runs at full access. No model is sent (a model stored on the
+    // conversation is not agy's to be given in this version), and nothing is synced: sync answers an empty report.
+    if (c.provider === 'antigravity') return {
+      word: 'Antigravity', bin: () => this.agyBin(), sync: () => ({ synced: [], skipped: [], errors: [] }), hint: Antigravity.INSTALL_HINT,
+      rpc: 'acp', acp: ACP_OF.antigravity, args: (access) => Antigravity.argsFor({ access }),
+      normalize: (e, pending) => Antigravity.normalizeAcp(e, pending), flush: (pending) => Antigravity.flushPending(pending),
+      spawnPlan: Antigravity.spawnPlan, isQuotaError: Antigravity.isQuotaError, idField: 'agySessionId', accessField: 'agyAccess',
     };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
       rpc: 'copilot', args: () => Copilot.argsFor(),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
-    return {
+    if (c.provider === 'codex') return {
       word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
       // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
       // its approval requests come back as cards; _turnRunBody drives the
@@ -1495,6 +1548,13 @@ class Channels {
       },   // verify only: the seed hooks trusted by key, nothing else (lib/codex.js)
       normalize: (method, params, pending) => Codex.normalize(method, params, pending),
       spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
+    };
+    // None of the four: no executable ('' - so no turn is ever spawned for it), and the reason as its hint. It used to
+    // fall through to Codex's row, and a conversation of a provider added later ran as Codex (2026-12-27).
+    const hint = unknownProviderHint(c.provider);
+    return {
+      unknown: true, word: String(c.provider || '').slice(0, 40), bin: () => '', sync: () => ({ synced: [], skipped: [], errors: [] }), hint,
+      rpc: '', args: () => [], normalize: () => [], spawnPlan: () => { throw new Error(hint); }, isQuotaError: () => false, idField: '',
     };
   }
   _turnLog(c, item) {
@@ -1522,6 +1582,7 @@ class Channels {
   // to the provider's own path; it never blocks a turn.
   _boardTranscript(c) {
     if (!isTurnProvider(c.provider)) return '';
+    if (!isConverted(c.provider)) return '';   // read by converted and board-fired hooks only: Antigravity has neither
     try {
       return Transcript.writeBoardTranscript({
         stateDir: Portability.statePaths(this.homeDir).stateDir,
@@ -1569,6 +1630,7 @@ class Channels {
   // running turn's process cannot take it in mid-turn (ledger says so).
   _proxyEvent(c, event, payload) {
     if (this.portabilityHooks() === false || (c.boardInternal && !c.verifyMode)) return;
+    if (!isConverted(c.provider)) return;   // no hooks fired around Antigravity in this version: its tool names are not mapped to Claude's, and a prompt hook has no CLI of its to judge by (lib/hookhandlers.js)
     const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
       session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
       transcript_path: this._boardTranscript(c), cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
@@ -1594,6 +1656,7 @@ class Channels {
   // internal/verify conversations, and a monitor that dies is said once.
   _startMonitors(c) {
     if (!isTurnProvider(c.provider) || c.boardInternal || c.verifyMode) return;
+    if (!isConverted(c.provider)) return;   // plugin monitors come with the conversion: not for Antigravity in this version
     this._reapMonitorOrphans();
     let specs;
     try { specs = Portability.monitorSpecs(this.homeDir, c.cwd); } catch (e) { return; }
@@ -1829,6 +1892,11 @@ class Channels {
   _turnRunBody(c, bin, text, yours, proxy, imgFiles) {
     c._noticeSeq = (c._noticeSeq || 0) + 1;   // a new turn is a new event for notices (_noticeOnce)
     const ad = this._adapter(c);
+    if (ad.unknown) {   // not reached through send (it refuses first, and bin() is ''): said here all the same, nothing is spawned
+      this._turnLog(c, { role: 'error', text: ad.hint }); this._emit(c, { type: 'error', text: ad.hint });
+      this._setState(c, 'off');
+      return { blocked: true, error: ad.hint };
+    }
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
     // notes are 'error' events, which its ask() takes as the turn failing before any
@@ -1883,17 +1951,17 @@ class Channels {
     c.hookContext = [];
     // CLAUDE.local.md that could not ride in a tracked mirror (phase 2):
     // injected once, on this conversation's first prompt for the provider.
-    if (!c.localInjected && !c.boardInternal) {
+    if (!c.localInjected && !c.boardInternal && isConverted(c.provider)) {
       try {
         const local = Portability.localInjection(this.homeDir, c.cwd, c.provider);
         if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
       } catch (e) {}
     }
-    // Copilot/Gemini have no developer-instructions slot: the conversation's role (roleText) rides in the first prompt a
+    // Copilot/Gemini/Antigravity have no developer-instructions slot: the conversation's role (roleText) rides in the first prompt a
     // session gets, decided once the session is known (a resume that came back as a new session gets it again). It
     // counts as given only when that turn ended well (roleFor, set in finish) - a turn that failed gives it again.
     const roleNow = c.agent && !c.boardInternal ? this.roleText(c) : '';   // read once a turn: Codex's developer instructions use the same text (sendThread)
-    const roleWord = c.provider === 'copilot' || c.provider === 'gemini' ? roleNow : '';
+    const roleWord = ROLE_IN_PROMPT.includes(c.provider) ? roleNow : '';
     if (c.agent && !c.boardInternal && !roleNow) this._noticeOnce(c, '這個對話選的角色「' + c.agent + '」找不到設定檔或內容是空的，' + ad.word + ' 這一輪照一般方式回答，沒有套角色。');
     let roleGiven = null;   // the session this turn's prompt carried the role to
     // How to say which files it hands over (Claude has it in its system prompt): in front of the first prompt a session
@@ -1928,7 +1996,7 @@ class Channels {
     // to a config file. PATH stays the board's own, or the CLI spawn itself
     // could break on a settings PATH meant for Claude's shell.
     let spawnEnv = process.env;
-    try {
+    if (isConverted(c.provider)) try {   // (Antigravity: the board's own environment as it is - no Claude settings env, no plugin bin)
       const extra = Portability.envFor(this.homeDir, c.cwd, c.provider);   // MCP secrets only for the provider they were written for
       if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
       // Plugin bin/ (2026-12-19): on the Bash PATH in Claude while enabled;
@@ -1954,6 +2022,8 @@ class Channels {
       if (gp && !spawnEnv.GOOGLE_CLOUD_PROJECT && !spawnEnv.GOOGLE_CLOUD_PROJECT_ID) add.GOOGLE_CLOUD_PROJECT = gp;
       if (Object.keys(add).length) spawnEnv = Object.assign({}, spawnEnv, add);
     }
+    // Antigravity: nothing added. Signed out, `agy acp` answers "Authentication required" and opens nothing (measured -
+    // lib/antigravity.js), so no NO_BROWSER; and its sign-in takes no Google Cloud project.
     // 編輯重送 (Codex): taken by this turn and no other - a turn that ends any other way than going back leaves nothing
     // behind for a later turn to go back with (review 2026-12-22). The board's log is still whole: it is cut only once Codex
     // has gone back (thread/revert answered). rvState: 'wait' until thread/revert is sent, 'sent' until it is answered,
@@ -2066,7 +2136,7 @@ class Channels {
             useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined, declined: ev.declined || undefined, boardOk: ev.boardOk || undefined,   // (declined: the user said no - not drawn as a failure after a reload either, 2026-12-22; boardOk: the board approved it by its own rule - Copilot option C)
             toolInput: ev.toolInput && typeof ev.toolInput === 'object'
               && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
-          if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
+          if (ev.rawTool && isConverted(c.provider)) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');   // (the ledger of the conversion: no tool of Antigravity's is mapped, every one would be "unknown")
           // PostToolUseFailure has no counterpart on any provider: the
           // board fires it from here (2026-12-18, lib/boardhooks.js)
           if (ev.toolFailed && !ev.declined) this._proxyEvent(c, 'PostToolUseFailure', {   // declined is the user saying no, not a failure
@@ -2109,6 +2179,12 @@ class Channels {
             const u = c.geminiUsage = c.geminiUsage || ProviderUsage.emptyGemini();
             ProviderUsage.noteGemini(u, ev.usage);
             ev.geminiUsage = Object.assign({}, u);
+          }
+          if (c.provider === 'antigravity' && ev.usage) {
+            // (each turn's report is that turn's own - measured; added up in lib/provider-usage.js noteAntigravity)
+            const u = c.agyUsage = c.agyUsage || ProviderUsage.emptyAntigravity();
+            ProviderUsage.noteAntigravity(u, ev.usage);
+            ev.agyUsage = Object.assign({}, u);
           }
           if (c.provider === 'copilot') {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
@@ -2652,7 +2728,7 @@ class Channels {
       }
     };
 
-    // Copilot SDK / Gemini ACP (2026-12-21): the same card machinery as
+    // Copilot SDK / ACP - Gemini, Antigravity (2026-12-21): the same card machinery as
     // Codex - a provider's own approval request becomes the board card,
     // the decision returns in-turn. Board-owned turns answer by policy.
     let rpcSessionId = '';
@@ -2666,8 +2742,8 @@ class Channels {
       this._emit(c, { type: 'state', status: this.status(c) });
     };
     const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
-    let copilotUnstick = false, geminiUnstick = false, geminiCaps = null, wantSessionId = '';
-    // A collaboration member's board messaging tool for Copilot/Gemini
+    let copilotUnstick = false, acpUnstick = false, acpCaps = null, wantSessionId = '';
+    // A collaboration member's board messaging tool for Copilot/Gemini/Antigravity
     // (lib/collabrelay.js): fetched once per turn, rides session params.
     let collabEntryCache;
     const collabEntry = () => {
@@ -2828,33 +2904,37 @@ class Channels {
         rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images: imgFiles }));
       } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); }
     };
-    const onGemini = (msg) => {
+    // One ACP agent's messages (Gemini CLI, Antigravity's agy): initialize -> session/new|load -> [session/set_mode] ->
+    // session/prompt. A: the provider's half of the protocol (ad.acp); W: its name in what is said; idF / accF: the
+    // fields of the conversation that hold its session id and the access the board last imposed on that session.
+    const onAcp = (msg) => {
+      const A = ad.acp, W = ad.word, idF = ad.idField, accF = ad.accessField;
       if (!msg || typeof msg !== 'object') return;
       if (msg.method === 'session/request_permission' && msg.id !== undefined && msg.id !== null) {
         const params = msg.params || {};
-        if (access) {   // board-owned: yolo/plan already set, a request still asked is answered by policy
-          const decision = Gemini.approvalDecision(params, access === 'full' ? 'full' : 'deny');
+        if (access) {   // board-owned: its mode (or agy's ask-nothing flag) already set, a request still asked is answered by policy
+          const decision = A.approvalDecision(params, access === 'full' ? 'full' : 'deny');
           rpcSend({ jsonrpc: '2.0', id: msg.id, result: decision });
-          // full takes once only: a session/saved-rule grant would outlive 全部不問 (lib/gemini.js) - a step it cancels for that is said
-          if (access === 'full' && decision.outcome && decision.outcome.outcome === 'cancelled') this._noticeOnce(c, 'Gemini 這一步只給「是，這次對話都不要再問」或「是，之後不要再問」，沒有只放行這一步的「是」；看板不替你留下會延續到之後的授權，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。');
+          // (full takes once only - a step it cancels for want of a once is said, in the provider's own words for it)
+          if (access === 'full' && decision.outcome && decision.outcome.outcome === 'cancelled') this._noticeOnce(c, A.FULL_CANCELLED);
           return;
         }
-        if (collabEntry() && CollabRelay.geminiBoardTool(params)) {
+        if (collabEntry() && A.boardTool(params)) {
           // the board's own messaging tool: once only, never a saved scope
-          rpcSend({ jsonrpc: '2.0', id: msg.id, result: Gemini.approvalDecision(params, 'once') });
+          rpcSend({ jsonrpc: '2.0', id: msg.id, result: A.approvalDecision(params, 'once') });
           return;
         }
-        makeCard(msg.id, msg.method, params, Gemini.approvalCard(params));
+        makeCard(msg.id, msg.method, params, A.approvalCard(params));
         return;
       }
       if (msg.method === 'session/update') {
         if (rpcStage !== 'prompt') return;   // session/load replays history; not drawn again
-        const evs = Gemini.normalizeAcp(msg.params, pending);
+        const evs = A.normalizeAcp(msg.params, pending);
         applyEvents(evs);   // usage-update included: it is the context gauge's source (2026-12-22)
         return;
       }
       if (msg.method && msg.id !== undefined && msg.id !== null) {
-        const unsupported = 'Gemini 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
+        const unsupported = W + ' 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
         this._noticeOnce(c, unsupported);
         rpcSend({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
         return;
@@ -2863,71 +2943,73 @@ class Channels {
       if (msg.error) {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
         // an id from the stream-json era may not load over ACP: fresh once
-        if (rpcStage === 'session' && c.geminiSessionId && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
-          retriedStart = true; c.geminiSessionId = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
-          this._noticeOnce(c, 'Gemini 以前的對話接不回來了，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
+        if (rpcStage === 'session' && c[idF] && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
+          retriedStart = true; c[idF] = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
+          this._noticeOnce(c, W + ' 以前的對話接不回來了，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
+          rpcRequest('session/new', A.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
           return;
         }
         if (rpcStage === 'prompt') {   // the prompt itself failed: flush what arrived, end the turn
-          applyEvents(Gemini.flushPending(pending));
-          applyEvents([{ type: 'result', isError: true, text: Gemini.refusedAccount(why) ? Gemini.REFUSED_HINT : why.slice(0, 500), quotaExhausted: Gemini.isQuotaError(why) }]);
+          applyEvents(A.flushPending(pending));
+          applyEvents([{ type: 'result', isError: true, text: A.promptFailText(why), quotaExhausted: A.isQuotaError(why) }]);
           rpcEnd(); return;
         }
-        // (an account Google will not serve, in Google's English: said as the settings say it - lib/gemini.js refusedAccount)
-        if (Gemini.refusedAccount(why)) { rpcFail(Gemini.REFUSED_HINT, why); return; }
-        rpcFail(Gemini.signedOutError(why) ? Gemini.SIGN_IN_HINT : 'Gemini 這一輪失敗了：' + why.slice(0, 500)); return;
+        // (an account Google will not serve in Gemini CLI, in Google's English: said as the settings say it - lib/gemini.js refusedAccount; Antigravity has no such sentence)
+        if (A.refusedAccount(why)) { rpcFail(A.REFUSED_HINT, why); return; }
+        rpcFail(A.signedOutError(why) ? A.SIGN_IN_HINT : W + ' 這一輪失敗了：' + why.slice(0, 500)); return;
       }
       const r = msg.result || {};
       if (rpcStage === 'initialize') {
         rpcStage = 'session'; rpcArm();
-        geminiCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
-        const sp = Gemini.sessionParams({ sessionId: c.geminiSessionId, cwd: c.cwd, mcpEntry: collabEntry() });
+        acpCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
+        const sp = A.sessionParams({ sessionId: c[idF], cwd: c.cwd, mcpEntry: collabEntry() });
         wantSessionId = sp.sessionId || '';
-        if (c.geminiSessionId && !wantSessionId) this._noticeOnce(c, 'Gemini 以前的對話編號看板存不下來，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
-        if (wantSessionId && geminiCaps && geminiCaps.loadSession === false) {
-          wantSessionId = ''; c.geminiSessionId = ''; this._save();
-          this._noticeOnce(c, '這個 Gemini 版本不支援接回以前的對話，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
-          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
+        if (c[idF] && !wantSessionId) this._noticeOnce(c, W + ' 以前的對話編號看板存不下來，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
+        if (wantSessionId && acpCaps && acpCaps.loadSession === false) {
+          wantSessionId = ''; c[idF] = ''; this._save();
+          this._noticeOnce(c, '這個 ' + W + ' 版本不支援接回以前的對話，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
+          rpcRequest('session/new', A.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
         } else rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
       } else if (rpcStage === 'session') {
-        rpcSessionId = String(r.sessionId || c.geminiSessionId || '');
-        if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, 'Gemini 回來的不是以前那個對話，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
-        if (rpcSessionId && Gemini.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c.geminiSessionId !== rpcSessionId) { c.geminiSessionId = rpcSessionId; this._save(); } }
-        else if (rpcSessionId) this._noticeOnce(c, 'Gemini 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
+        rpcSessionId = String(r.sessionId || c[idF] || '');
+        if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, W + ' 回來的不是以前那個對話，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
+        if (rpcSessionId && A.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c[idF] !== rpcSessionId) { c[idF] = rpcSessionId; this._save(); } }
+        else if (rpcSessionId) this._noticeOnce(c, W + ' 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
         const seenModel = (r.models && r.models.currentModelId) || r.model || '';
         if (typeof seenModel === 'string' && seenModel) c.modelSeen = seenModel.slice(0, 80);
-        let mode = Gemini.setModeParams({ sessionId: rpcSessionId, access });
-        if (access) { c.geminiAccess = access; this._save(); }
-        else if (c.geminiAccess) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled; the marker clears only when set_mode lands (mode stage), a failed unstick retries next turn
-          geminiUnstick = true;
+        let mode = A.setModeParams({ sessionId: rpcSessionId, access });
+        if (access) { c[accF] = access; this._save(); }
+        else if (c[accF]) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled; the marker clears only when set_mode lands (mode stage), a failed unstick retries next turn (Antigravity: after its plan - and after its ask-nothing flag too, which is the process's, though nothing measured says the session keeps none of it)
+          acpUnstick = true;
           mode = { sessionId: rpcSessionId, modeId: 'default' };
         }
         if (mode) { rpcStage = 'mode'; rpcArm(); rpcRequest('session/set_mode', mode); }
-        else sendGeminiPrompt();
+        else sendAcpPrompt();
       } else if (rpcStage === 'mode') {
-        if (geminiUnstick) { geminiUnstick = false; c.geminiAccess = ''; this._save(); }
-        sendGeminiPrompt();
+        if (acpUnstick) { acpUnstick = false; c[accF] = ''; this._save(); }
+        sendAcpPrompt();
       }
       else if (rpcStage === 'prompt') {
-        applyEvents(Gemini.flushPending(pending));
+        applyEvents(A.flushPending(pending));
         const stop = String(r.stopReason || 'end_turn');
         applyEvents([{ type: 'result', isError: stop !== 'end_turn' && stop !== 'cancelled',
-          text: stop === 'end_turn' || stop === 'cancelled' ? '' : 'Gemini 這一輪停在 ' + stop,
-          sessionId: rpcSessionId, usage: r.usage ? Gemini.normalize({ type: 'result', status: 'success', stats: r.usage }, new Map()).find((e) => e.type === 'result')?.usage : undefined }]);
+          text: stop === 'end_turn' || stop === 'cancelled' ? '' : W + ' 這一輪停在 ' + stop,
+          sessionId: rpcSessionId, usage: r.usage ? A.usageOf(r.usage) : undefined }]);
         rpcEnd();
       }
     };
-    const sendGeminiPrompt = () => {
+    const sendAcpPrompt = () => {
+      const A = ad.acp, W = ad.word;
       rpcStage = 'prompt'; rpcDisarm();   // prompt resolves at turn end; the handshake clock must not kill a long turn
       const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
       const images = (imgFiles || []).map((f) => { try { return { data: fs.readFileSync(f).toString('base64'), mimeType: MIME[path.extname(f).toLowerCase()] || 'image/png' }; } catch (e) { return null; } }).filter(Boolean);
-      if ((imgFiles || []).length && images.length < imgFiles.length) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Gemini 沒看到圖卻照做。請重新附圖再送。'); return; }
-      if (images.length && geminiCaps && geminiCaps.promptCapabilities && geminiCaps.promptCapabilities.image === false) { rpcFail('這個 Gemini 版本說它不支援圖片輸入，這一輪先不送，免得它沒看到圖卻照做。請更新 Gemini CLI，或先用文字說明。'); return; }
-      rpcRequest('session/prompt', Gemini.promptParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images }));
+      if ((imgFiles || []).length && images.length < imgFiles.length) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 ' + W + ' 沒看到圖卻照做。請重新附圖再送。'); return; }
+      const noImages = images.length ? A.imageRefusal(acpCaps) : '';   // (Gemini: refused only when it says it takes none; Antigravity: sent only when it says it takes them)
+      if (noImages) { rpcFail(noImages); return; }
+      rpcRequest('session/prompt', A.promptParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images }));
     };
-    const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'gemini') onGemini(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
+    const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'acp') onAcp(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
     const decoder = new (require('string_decoder').StringDecoder)('utf8');   // a multi-byte character split across chunks is not mangled
     let frameBuf = Buffer.alloc(0);
     p.stdout.on('data', (d) => {
@@ -2947,7 +3029,7 @@ class Channels {
         let msg; try { msg = JSON.parse(line); } catch (x) {
           // Gemini asking for a sign-in in the middle of its protocol (its settings name the Google sign-in, the
           // credentials are gone): the turn would wait for a code for ever
-          if (ad.rpc === 'gemini' && !sawResult && Gemini.asksSignIn(line)) { rpcFail(Gemini.SIGN_IN_HINT); return; }
+          if (ad.rpc === 'acp' && !sawResult && ad.acp.asksSignIn(line)) { rpcFail(ad.acp.SIGN_IN_HINT); return; }   // (Antigravity's never does: signed out, agy answers in its protocol)
           continue;
         }
         try { onEvent(msg); } catch (x) {}
@@ -3001,7 +3083,7 @@ class Channels {
       // board ends the process after every turn (rpcEnd): no late completion
       // can arrive once it is gone, so its row ends here instead of holding
       // the conversation in 'background' forever (review 2026-12-22).
-      for (const id of [...c.tasks.keys()]) if (/^(codex|copilot|gemini):/.test(id)) this._providerBg(c, { id, state: 'untracked' });
+      for (const id of [...c.tasks.keys()]) if (/^(codex|copilot|gemini|antigravity):/.test(id)) this._providerBg(c, { id, state: 'untracked' });
       rpcDisarm();
       if (c._decisionIds) for (const [id, e] of [...c._decisionIds]) if (e && e.proc === p) c._decisionIds.delete(id);
       this._clearPending(c);   // an approval card whose process is gone must not linger on the page
@@ -3029,7 +3111,7 @@ class Channels {
       { const asked = c.askTurn; c.askTurn = false; if (!asked && !errText && sawResult && !resultError) this._turnDone(c); }
       this._save();
       // Codex has no Notification event: the board fires it as the turn ends
-      // (2026-12-18). Copilot/Gemini run their native one, not proxied.
+      // (2026-12-18). Copilot/Gemini run their native one, not proxied; Antigravity has none fired (CONVERTED_PROVIDERS).
       if (c.provider === 'codex') this._proxyEvent(c, 'Notification', {
         notification_type: errText ? 'error' : 'idle_prompt',
         message: errText || 'Codex 做完一輪，等你指示',
@@ -3070,16 +3152,16 @@ class Channels {
       // (Google's refusal of the account, printed as Gemini went: said as a turn says it, not 400 characters of it -
       // and the words it stands for are still what is read for a used-up quota: review 2026-12-27)
       const died = ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。', tail = c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '';
-      const refused = !!c.stderr && ad.rpc === 'gemini' && Gemini.refusedAccount(c.stderr);
-      finish(!sawResult ? died + (refused ? Gemini.REFUSED_HINT : tail) : '', refused ? died + tail : undefined);
+      const refused = !!c.stderr && ad.rpc === 'acp' && ad.acp.refusedAccount(c.stderr);   // (Gemini's alone: Antigravity's answers false)
+      finish(!sawResult ? died + (refused ? ad.acp.REFUSED_HINT : tail) : '', refused ? died + tail : undefined);
     });
     p.stdin.on('error', () => {});
     if (ad.rpc === 'copilot') {
       rpcStage = 'ping'; rpcArm();
       rpcRequest('ping', { message: 'session-board' });
-    } else if (ad.rpc === 'gemini') {
+    } else if (ad.rpc === 'acp') {
       rpcStage = 'initialize'; rpcArm();
-      rpcRequest('initialize', Gemini.initializeParams());
+      rpcRequest('initialize', ad.acp.initializeParams());
     } else if (ad.rpc) {
       rpcStage = 'initialize'; rpcArm();
       rpcSend({ method: 'initialize', id: (rpcExpect = ++rpcId), params: { clientInfo: { name: 'session-board', title: 'Session Board', version: '1' } } });
@@ -3131,7 +3213,8 @@ class Channels {
     // Build the answer line first, so a malformed answer fails before
     // anything is written or taken down.
     let line, decisionEntry = null, decisionId = '';
-    if (req.provider === 'copilot' || req.provider === 'gemini') {
+    const acp = ACP_OF[req.provider] || null;   // an ACP provider's card (Gemini, Antigravity): answered by its own half
+    if (req.provider === 'copilot' || acp) {
       const offered = (req.card && req.card.scopes || []).map((x) => x.id);
       // Allow with no scope picked (LINE approves once only, a generic
       // button) is 本次授權 only when that scope was offered, never the
@@ -3144,8 +3227,8 @@ class Channels {
         return { ok: false, error: word + ' 沒有「只核准這一次」的選項，這一步沒有放行。請到看板對話裡看授權卡上的範圍再選，或拒絕這一步。' };
       }
       const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
-      if (req.provider === 'gemini') {
-        line = JSON.stringify({ jsonrpc: '2.0', id: req.rpcId, result: Gemini.approvalDecision(req.params, choice) }) + '\n';
+      if (acp) {
+        line = JSON.stringify({ jsonrpc: '2.0', id: req.rpcId, result: acp.approvalDecision(req.params, choice) }) + '\n';
       } else if (req.questions) {
         let answer = '';
         if (allow && answers && typeof answers === 'object') {
@@ -3683,7 +3766,7 @@ class Channels {
   }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
-  // What access a Codex/Copilot/Gemini turn is spawned with (2026-12-21,
+  // What access a Codex/Copilot/Gemini/Antigravity turn is spawned with (2026-12-21,
   // user: 「這邊應該沿用各家的授權模式」): an ordinary conversation gets no
   // permission flag at all - each CLI's own authorization settings decide,
   // Claude's mode is not mapped onto them and nothing is blanket-allowed.
@@ -3712,11 +3795,11 @@ class Channels {
     // 2026-12-21). The next turn aligns it before running.
     if (c.provider === 'codex' && (c.codexAccess || c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
       || (c.threadId && !c.codexAppServer))) return 'legacy';
-    // The same for Copilot/Gemini (red-blue 2026-12-22): a board-imposed
+    // The same for Copilot/Gemini/Antigravity (red-blue 2026-12-22): a board-imposed
     // allow-all/yolo (or manual/plan) may still be the session's mode after
     // 全部不問 is cancelled; until the next turn unsticks it, the page must
     // not promise a card that mode would prevent.
-    if ((c.provider === 'copilot' && c.copilotAccess) || (c.provider === 'gemini' && c.geminiAccess)) return 'legacy';
+    if ((c.provider === 'copilot' && c.copilotAccess) || (c.provider === 'gemini' && c.geminiAccess) || (c.provider === 'antigravity' && c.agyAccess)) return 'legacy';
     // Codex last reported values other than the user's config (its own
     // downgrade, a trusted-folder default, a config the board cannot
     // read whole): the page shows the actual values from

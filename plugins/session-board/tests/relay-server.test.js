@@ -243,6 +243,14 @@ test('LINE stays Claude, an uninstalled queue position falls back with a notice,
   assert.strictEqual(r.status, 400);
   assert.deepStrictEqual([r.json.code, r.json.fallback], ['provider-not-installed', 'claude']);
   accounts.codexInstalled = () => true; binState.codex = true;
+  // the queue sitting on a provider this build does not know (2026-12-27): Claude opens, and it is said by the name it has
+  const wasItem = accounts.state.currentItem;
+  accounts.state.queue.push({ id: 'newcomer:pro', provider: 'newcomer', accountId: 'pro', label: 'x', enabled: true }); accounts.state.currentItem = 'newcomer:pro';
+  r = await ask('/api/new', { cwd: WORK });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.deepStrictEqual([r.json.provider, r.json.fallbackFrom, channels.get(r.json.sessionId).provider], ['claude', 'newcomer', undefined]);
+  assert.strictEqual(r.json.notice, '接力佇列目前停在這一版看板不認得的一家（newcomer），這次先用 Claude 開新對話；更新看板，或在設定 →「接力佇列」切到別的項目。');
+  accounts.state.queue.pop(); accounts.state.currentItem = wasItem;
 
   // /api/model refuses a Codex conversation instead of storing a Claude model name on it
   const cx = channels.list().find((c) => c.provider === 'codex' && !c.handedOff) || channels.create(WORK, undefined, { provider: 'codex' });
@@ -329,6 +337,44 @@ test('second review C: onTurnEnd trailing retry, failure retry, boardInternal do
   } finally {
     try { ch2.shutdown(); } catch (e) {}
     try { srv2.close(); } catch (e) {}
+  }
+});
+
+// Antigravity's figures come on asking only (cc-statusline's module runs `agy usage`, 2026-12-27): its turn ending asks
+// for them, by its own id and on its own throttle - a Codex turn just before does not hold it back - and the other
+// providers' turns (nothing answers on asking for them) ask for nothing.
+test('a board Antigravity turn ending asks for Antigravity\'s figures, apart from Codex\'s slot; Gemini\'s and Copilot\'s ask for nothing', async () => {
+  const data = path.join(HOME, '.claude', 'session-board');
+  const acc3 = new Accounts(path.join(data, 'accounts3.json'), { homeDir: HOME, dataDir: data, quotaOf: () => quota99, codexInstalled: () => true, copilotInstalled: () => true });
+  const ch3 = new Channels(path.join(data, 'channels3.json'), {
+    spawn: fakeSpawn, codexBin: () => FAKE_CODEX, copilotBin: () => FAKE_COPILOT,
+    codexSync: require('./_fake').noSync, copilotSync: require('./_fake').noSync,
+    homeDir: HOME, transcriptOf: () => 'x', accountEnv: () => acc3.envFor(),
+  });
+  const asked = [];
+  const srv3 = createServer(TOKEN, 0, {
+    accounts: acc3, channels: ch3, notices: new Notices(path.join(data, 'notices3.db')),
+    noTimers: true, noSchedules: true, out: { spawn: fakeSpawn },
+    codexBin: () => FAKE_CODEX, copilotBin: () => FAKE_COPILOT,
+    codexQuotaKickMs: 5000, codexQuotaRetryMs: 5000,
+    refreshProviderQuota: (id) => { asked.push(id); return Promise.resolve({ ok: true, asked: true }); },
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    ch3.onTurnEnd({ provider: 'gemini' }); ch3.onTurnEnd({ provider: 'copilot' }); ch3.onTurnEnd({ provider: 'claude' }); ch3.onTurnEnd({ provider: 'newcomer' }); ch3.onTurnEnd({ provider: 'constructor' });
+    ch3.onTurnEnd({ provider: 'antigravity', boardInternal: true });
+    await sleep(20);
+    assert.deepStrictEqual(asked, [], 'none of these asks');
+    ch3.onTurnEnd({ provider: 'codex' });
+    ch3.onTurnEnd({ provider: 'antigravity' });
+    await sleep(20);
+    assert.deepStrictEqual(asked, ['codex', 'antigravity'], 'each asked at once, by its own id');
+    ch3.onTurnEnd({ provider: 'antigravity' });
+    await sleep(20);
+    assert.deepStrictEqual(asked, ['codex', 'antigravity'], 'inside its own throttle: the trailing asking is owed, not run now');
+  } finally {
+    try { ch3.shutdown(); } catch (e) {}
+    try { srv3.close(); } catch (e) {}
   }
 });
 

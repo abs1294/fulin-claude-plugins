@@ -758,7 +758,8 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(page.includes('if (!q.isSecret && voice.state && was'), 'a secret box never inherits a running mic on redraw');
   assert.ok(page.includes("(current-password|new-password|one-time-code)"), 'a password-autocomplete box gets no shared mic either');
   assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
-  assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
+  assert.ok(page.includes('Codex、Copilot、Gemini、Antigravity 的權限'), 'settings permissions cover all four');
+  assert.ok(page.includes('Antigravity 照它自己的設定（它的授權卡只有「是」和「否」'), 'and say what an Antigravity card offers');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
   // the install hint joined to what follows does not double its full stop
   assert.ok(page.includes("installHint.replace(/。+$/, '')"), 'queue row: hint full stop taken off before the label words');

@@ -1044,7 +1044,7 @@ test('an account Google will not serve in Gemini CLI: the turn says so in the re
   assert.strictEqual(Gemini.refusedAccount('please migrate to the Antigravity suite of products'), true, 'the second alone');
   for (const not of ['', null, 'Internal error', 'Gemini API key is missing or not configured.', 'This account requires setting the GOOGLE_CLOUD_PROJECT']) assert.strictEqual(Gemini.refusedAccount(not), false, String(not));
   // both ways on are in the sentence; it names no button of the settings (a line that reads signed in has no 登入)
-  assert.strictEqual(Gemini.REFUSED_HINT, 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次');
+  assert.strictEqual(Gemini.REFUSED_HINT, 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Antigravity」方案（到 設定 →「帳號」加入，用同一個 Google 帳號登入）或「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次');
   assert.ok(!Gemini.REFUSED_HINT.endsWith('。'));
   await withoutGoogleEnv(async () => {
     const d = tmp();

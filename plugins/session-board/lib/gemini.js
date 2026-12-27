@@ -77,7 +77,7 @@ const signedOutError = (text) => /API key is missing or not configured/i.test(St
 const refusedAccount = (text) => /no longer supported for Gemini Code Assist for individuals|migrate to the Antigravity/i.test(String(text || ''));
 // No full stop at the end, as the other hints. Both ways on are in the sentence itself: it names no button of the
 // settings (the 登入 of a Gemini line is there only while that line reads signed out - review 2026-12-27).
-const REFUSED_HINT = 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次';
+const REFUSED_HINT = 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Antigravity」方案（到 設定 →「帳號」加入，用同一個 Google 帳號登入）或「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次';
 const asksSignIn = (line) => /Please visit the following URL to authorize|Enter the authorization code/i.test(String(line || ''));
 
 function findGemini(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }

@@ -5,7 +5,7 @@
 // model (shapes, migration, sources); lib/accounts.js owns persistence and availability, because the Claude
 // account registry, quota and the 98% reminder already live there and must not drift from the queue.
 //
-// An item: {id, provider: 'claude'|'codex'|'copilot'|'gemini', accountId, label, enabled}
+// An item: {id, provider: 'claude'|'codex'|'copilot'|'gemini'|'antigravity', accountId, label, enabled}
 //   claude:  accountId is the accounts-registry id ('default' or an added profile)
 //   codex / copilot / gemini: accountId is a plan label ('plus', 'api-key', 'free', 'pro',
 //   'code-assist', or ''), because those CLIs
@@ -13,15 +13,26 @@
 //   Every item says so in data (credentialSwitch / planLabelOnly, 2026-12-11), so no screen has to
 //   guess: relaying Codex Plus -> API key moves the queue position only, the CLI's sign-in is the
 //   same until the user changes it in a terminal. A Claude item does switch (its profile).
-const PROVIDERS = ['claude', 'codex', 'copilot', 'gemini'];
+//   antigravity (2026-12-27, the fifth): one item only, accountId 'google' - it signs in with a Google account
+//   and has no API key plan, so there is no plan to label: its label is 'Antigravity' and nothing more.
+const PROVIDERS = ['claude', 'codex', 'copilot', 'gemini', 'antigravity'];
 const PLAN_OK = /^[a-z0-9][a-z0-9-]{0,19}$/;
+// what each provider is called, for every screen: one not listed here has no name - never another's
+// (2026-12-27: a provider this list did not know was labelled 'Copilot')
+const PROVIDER_NAME = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
+// the providers whose accountId is a plan label picked by the user (the header above); Antigravity's is fixed
+const PLAN_LABEL_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const ANTIGRAVITY_ACCOUNT = 'google';
+const planLabelOnly = (provider, accountId) => PLAN_LABEL_PROVIDERS.includes(provider) && !!accountId;
 
 const itemId = (provider, accountId) => provider + ':' + (accountId || 'default');
 
 const PLAN_WORD = { plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro', 'code-assist': 'Code Assist' };
 function defaultLabel(provider, accountId, accountName) {
   if (provider === 'claude') return String(accountName || accountId || '預設帳號').slice(0, 40);
-  const base = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || 'Copilot';
+  if (provider === 'antigravity') return PROVIDER_NAME.antigravity;   // no plan word after it: there is one plan
+  // a provider not known here is called by its own id, never by another provider's name
+  const base = PLAN_LABEL_PROVIDERS.includes(provider) ? PROVIDER_NAME[provider] : String(provider || '').slice(0, 40);
   return PLAN_WORD[accountId] ? base + ' · ' + PLAN_WORD[accountId] : base;
 }
 // What the quota card's one line and the toast call an item: 'Claude · 帳號A', 'Codex', 'Copilot · Free'.
@@ -40,11 +51,14 @@ function normalizeItem(raw, claudeAccounts) {
     const a = (claudeAccounts || []).find((x) => x.id === accountId);
     if (!a) return null;
     accountName = a.name;
+  } else if (raw.provider === 'antigravity') {
+    if (accountId !== ANTIGRAVITY_ACCOUNT) return null;   // its one item, or nothing
   } else if (accountId && !PLAN_OK.test(accountId)) return null;
   const label = String(raw.label || '').trim().slice(0, 40) || defaultLabel(raw.provider, accountId, accountName);
   // planLabelOnly only when a plan was actually picked (2026-12-11): a non-Claude item with no
-  // accountId has no label to explain, and the "just a label" line under it said nothing.
-  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: raw.provider !== 'claude' && !!accountId };
+  // accountId has no label to explain, and the "just a label" line under it said nothing. Nor for
+  // Antigravity: 'google' is not a plan the user picked among several.
+  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: planLabelOnly(raw.provider, accountId) };
 }
 
 // A whole list -> clean items, duplicates (same provider + account/plan) dropped after the first.
@@ -77,8 +91,10 @@ function sources(claudeAccounts) {
     { provider: 'codex', accountId: 'plus' }, { provider: 'codex', accountId: 'api-key' },
     { provider: 'copilot', accountId: 'free' }, { provider: 'copilot', accountId: 'pro' },
     { provider: 'gemini', accountId: 'code-assist' }, { provider: 'gemini', accountId: 'api-key' },
+    // Antigravity (2026-12-27): where Google sends the personal account Gemini CLI turns away. One plan.
+    { provider: 'antigravity', accountId: ANTIGRAVITY_ACCOUNT },
   ].map((x) => normalizeItem(x, claudeAccounts));
   return claude.concat(rest);
 }
 
-module.exports = { PROVIDERS, itemId, defaultLabel, displayOf, normalizeItem, normalizeQueue, migrateQueue, sources };
+module.exports = { PROVIDERS, PROVIDER_NAME, PLAN_LABEL_PROVIDERS, ANTIGRAVITY_ACCOUNT, planLabelOnly, itemId, defaultLabel, displayOf, normalizeItem, normalizeQueue, migrateQueue, sources };

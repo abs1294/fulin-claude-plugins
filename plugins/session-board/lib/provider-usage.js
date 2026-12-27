@@ -16,6 +16,9 @@
 //             and per-call tokens added only when a call actually reported them.
 //   Gemini  - like Codex (2026-12-18): a resumed run's stats may be the session's running
 //             total (unverified), so replace and leave the positive difference; never over.
+//   Antigravity - like Gemini (2026-12-27, the fifth provider): the conversation's own cumulative figure
+//             only (agyUsage in lib/chat.js). It has no row in aggregate() below: a war-room row is a
+//             widening of docs/data-boundary.md that has not been asked for.
 // With a cc-statusline that collects them, all three are every run on this computer instead (toolMonth): the buckets are what is shown without.
 // Cumulative usage from before there were buckets cannot be told apart by month: aggregate()
 // calls it unknown for a month it could belong to, instead of dumping it into this month or
@@ -42,6 +45,7 @@ const validYm = Monthly.valid;
 const emptyCodex = () => ({ input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 });
 const emptyCopilot = () => ({ turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 });
 const emptyGemini = () => ({ input: 0, cached: 0, output: 0, thoughts: 0, total: 0, turns: 0 });
+const emptyAntigravity = () => ({ input: 0, cached: 0, output: 0, thoughts: 0, total: 0, turns: 0 });   // Gemini's shape, as lib/antigravity.js usageOf fills it
 const emptyCopilotBucket = () => Object.assign(emptyCopilot(), { tokReported: false });
 const premiumOf = (b) => (b && typeof b.premiumRequests === 'number' ? b.premiumRequests
   : b && typeof b.premium === 'number' ? b.premium : null);
@@ -85,6 +89,18 @@ function noteReplaced(u, usage, at, empty, fields, countTurn = true) {
 }
 const noteCodex = (u, usage, at = Date.now(), countTurn = true) => noteReplaced(u, usage, at, emptyCodex, ['input', 'cached', 'output', 'reasoning'], countTurn);
 const noteGemini = (u, usage, at = Date.now()) => noteReplaced(u, usage, at, emptyGemini, ['input', 'cached', 'output', 'thoughts', 'total']);
+// One Antigravity turn ended and reported usage: that turn's own figures, so they are added - not Codex's and Gemini's
+// replace. Measured 2026-12-27 on agy 1.6.4, three turns of one session, each in a process of its own (session/load):
+// the first said total 24,535 (input 24,474, nothing cached); the third said total 25,144 (input 2,288, cached read
+// 22,835, output 21) - a running total would have been past 70,000 - and it was, to the token, the turnUsage agy
+// puts in that turn's last usage_update. One report a turn (session/prompt's answer), so no turn is counted twice.
+function noteAntigravity(u, usage, at = Date.now()) {
+  u = shape(u, emptyAntigravity);
+  const b = bucket(u, at, emptyAntigravity);
+  for (const k of ['input', 'cached', 'output', 'thoughts', 'total']) { const v = num(usage && usage[k]); u[k] = num(u[k]) + v; b[k] = num(b[k]) + v; }
+  u.turns = num(u.turns) + 1; b.turns = num(b.turns) + 1;
+  return u;
+}
 
 // One Copilot model call reported its tokens (assistant.usage, when the CLI lets it through).
 // Counted as reported and marked reported: a month with turns but no such report has unknown
@@ -335,4 +351,4 @@ function monthCheck(file, ym) {
   } catch (e) { return null; }
 }
 
-module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };
+module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, emptyAntigravity, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, noteAntigravity, aggregate };

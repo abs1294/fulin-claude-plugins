@@ -23,12 +23,18 @@ const lines = (p, evs) => { for (const e of evs) p.stdout.emit('data', JSON.stri
 // same script shape is translated onto its RPC wire instead, so a caller
 // that still reaches for fakeCli with one of those bins gets a process that
 // answers the handshake rather than one that hangs waiting for stdin EOF.
+const isAgy = (bin) => /(^|[\\/])agy(\.exe|\.cmd)?$/i.test(String(bin || '').trim());
 function fakeCli(script, pidBase = 4242) {
   const calls = [];
   const spawn = (bin, args, opts) => {
     const who = String(bin) + ' ' + (args || []).join(' ');
     if (/copilot/i.test(who)) return rpcSpawn('copilot', script, calls, pidBase)(bin, args, opts);
     if (/gemini/i.test(who)) return rpcSpawn('gemini', script, calls, pidBase)(bin, args, opts);
+    // Antigravity's CLI is agy, and `agy acp` speaks the protocol Gemini's does (lib/antigravity.js): the same fake
+    // answers it. Told by the program's own name (agy, agy.exe, agy.cmd, with or without a folder before it), so a
+    // folder or an argument that merely holds those letters is not taken for it (an agy.cmd run through cmd.exe is
+    // found in the line handed to it).
+    if (isAgy(bin) || /(^|[\\/"\s])agy\.(cmd|bat)(["\s]|$)/i.test((args || []).join(' '))) return rpcSpawn('gemini', script, calls, pidBase)(bin, args, opts);
     const p = fakeProcess(pidBase + calls.length);
     let input = '';
     p.stdin = new EventEmitter();
@@ -282,6 +288,9 @@ function fakeGeminiRpc(script, pidBase = 4242) {
   const calls = [];
   return { spawn: rpcSpawn('gemini', script, calls, pidBase), calls };
 }
+// A fake Antigravity (`agy acp`): the same ACP agent as the fake Gemini - what agy answers differently on the real
+// wire (its modes have no 'yolo', lib/antigravity.js) is not played here.
+const fakeAgyRpc = fakeGeminiRpc;
 
 // A fake Codex app-server (2026-12-21): stdin stays open, each JSON-RPC line
 // the board writes is recorded and handed to script(p, msg, call) - call is
@@ -403,4 +412,4 @@ const noSync = () => ({ synced: [], skipped: [], errors: [] });
 // What was said to a provider, without the board's own note a session's first message carries (lib/delivered.js NOTE)
 const NOTE_AT = /^<session-board-note>\n[\s\S]*?\n<\/session-board-note>\n\n/;
 const said = (text) => String(text).replace(NOTE_AT, '');
-module.exports = { said, NOTE_AT, fakeProcess, fakeCli, fakeCopilotRpc, fakeGeminiRpc, fakeCodexRpc, codexHandshake, fakeProviders, lines, noSync };
+module.exports = { said, NOTE_AT, fakeProcess, fakeCli, fakeCopilotRpc, fakeGeminiRpc, fakeAgyRpc, isAgy, fakeCodexRpc, codexHandshake, fakeProviders, lines, noSync };

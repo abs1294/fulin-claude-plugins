@@ -82,6 +82,9 @@ const planWord = (plan) => ({ plus: 'Plus', 'api-key': 'API key', free: 'Free', 
 // plan (no window ever reported) is judged by its balance. The reader
 // (quota.js) already drops that shell; this is the judgment's own guard,
 // so a shape that arrives any other way is judged the same.
+// The providers a conversation runs on that are not Claude, each named: a branch that is not for one of these is
+// Claude's or nobody's - never "whoever is left" (2026-12-27, the fifth provider: 'not codex, not copilot' had meant Gemini).
+const TURN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const windowReportedOf = (q) => !!q && (
   ['idle', 'over', 'running'].includes(q.fiveHourState)
   || ['idle', 'over', 'running'].includes(q.sevenDayState)
@@ -89,7 +92,7 @@ const windowReportedOf = (q) => !!q && (
     .some((w) => w && Number.isFinite(Number.isFinite(w.rawPct) ? w.rawPct : w.pct)));
 
 class Accounts {
-  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool, geminiInstalled() -> bool}
+  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool, geminiInstalled() -> bool, agyInstalled() -> bool}
   constructor(file, o = {}) {
     this.file = file;
     this.homeDir = o.homeDir || os.homedir();
@@ -120,6 +123,10 @@ class Accounts {
     this.geminiSignedIn = o.geminiSignedIn || (() => null);
     // ...and for Copilot (2026-12-27; lib/whoami.js asks its headless server, auth.getStatus)
     this.copilotSignedIn = o.copilotSignedIn || (() => null);
+    // Antigravity, the fifth (2026-12-27): its CLI is agy - installed = usable, quota unknown (nothing gathers it in
+    // this version); signed in or not is asked of `agy login --status` (lib/whoami.js)
+    this.agyInstalled = o.agyInstalled || (() => false);
+    this.antigravitySignedIn = o.antigravitySignedIn || (() => null);
     this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     // The platform whose link rules apply, injectable so the Windows copy path and the macOS
     // symlink path are both testable on either (2026-12-15). Sign-in is never touched on either:
@@ -205,28 +212,44 @@ class Accounts {
   items() { return this.state.queue.map((x) => Object.assign({}, x)); }
   currentItem() { return this.state.queue.find((x) => x.id === this.state.currentItem) || this.state.queue[0] || null; }
   // The provider a new conversation opens with when the user did not pick one: the queue's current item.
-  defaultProvider() { const c = this.currentItem(); return c && ['codex', 'copilot', 'gemini'].includes(c.provider) ? c.provider : 'claude'; }
+  // What comes back is where the queue sits, as it is (2026-12-27): a provider this build does not know is told as
+  // itself - never as Claude, never as another provider - so whoever opens the conversation can say it fell back
+  // (server.js queueProvider). No item, or an item with no provider: Claude.
+  defaultProvider() { const c = this.currentItem(); return c && typeof c.provider === 'string' && c.provider ? c.provider : 'claude'; }
+  // -> whether that provider's CLI is on this computer; a provider with no detector here is not installed
+  _installed(provider) {
+    const detect = provider === 'codex' ? this.codexInstalled : provider === 'copilot' ? this.copilotInstalled
+      : provider === 'gemini' ? this.geminiInstalled : provider === 'antigravity' ? this.agyInstalled : null;
+    try { return !!(detect && detect()); } catch (e) { return false; }
+  }
+  // -> true | false | null (not known, or not asked: only a known "signed out" blocks). Asked only when installed.
+  _signedInCli(provider) {
+    const ask = provider === 'codex' ? this.codexSignedIn : provider === 'copilot' ? this.copilotSignedIn
+      : provider === 'gemini' ? this.geminiSignedIn : provider === 'antigravity' ? this.antigravitySignedIn : null;
+    let v = null; try { v = ask ? ask() : null; } catch (e) {}
+    return v === true || v === false ? v : null;
+  }
   // Can this item take over right now, and what to say about it? Claude: signed in and not used up (quota
   // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex: installed,
   // signed in, and not used up by its gathered figures (cc-statusline reads its logs, 2026-12-19; unknown
-  // or too-old figures are usable, said as unknown with their age, never estimated). Copilot/Gemini:
-  // installed, not known to be signed out, quota unknown (no source that does not need their credentials).
+  // or too-old figures are usable, said as unknown with their age, never estimated). Copilot/Gemini/Antigravity:
+  // installed, not known to be signed out, quota unknown (no source that does not need their credentials;
+  // Antigravity's is not gathered at all in this version).
   availability(item) {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
     if (item.provider !== 'claude') {
-      const detect = { codex: this.codexInstalled, copilot: this.copilotInstalled, gemini: this.geminiInstalled }[item.provider];
-      let installed = false; try { installed = !!(detect && detect()); } catch (e) {}
+      // a provider this build does not know (a queue written by a newer one): said, never run as another's
+      if (!TURN_PROVIDERS.includes(item.provider)) return { usable: false, status: '這一版看板不認得這一家', quotaKnown: false, fullest: null, installed: false, signedIn: null, credentialSwitch: false, planLabelOnly: false };
+      const installed = this._installed(item.provider);
       // credentialSwitch/planLabelOnly ride along (lib/relayqueue.js, 2026-12-11): the plan label
       // (Plus / API key / Free / Pro / Code Assist) does not change which sign-in the CLI uses - and with no plan
       // picked there is no label, so planLabelOnly is false, as normalizeItem has it (2026-12-11)
-      const planLabelOnly = !!item.accountId;
-      let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
-      let gmIn = null; if (installed && item.provider === 'gemini') try { gmIn = this.geminiSignedIn(); } catch (e) {}
-      if (gmIn !== true && gmIn !== false) gmIn = null;
-      let cpIn = null; if (installed && item.provider === 'copilot') try { cpIn = this.copilotSignedIn(); } catch (e) {}
-      if (cpIn !== true && cpIn !== false) cpIn = null;
-      if (cxIn === false || gmIn === false || cpIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
-      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, signedIn: item.provider === 'gemini' ? gmIn : item.provider === 'copilot' ? cpIn : cxIn, credentialSwitch: false, planLabelOnly };
+      // (Antigravity's 'google' is not a plan label: lib/relayqueue.js planLabelOnly)
+      const planLabelOnly = RQ.planLabelOnly(item.provider, item.accountId);
+      // what its own CLI says (each asked of its own; null: no answer, or not installed so not asked)
+      const signedIn = installed ? this._signedInCli(item.provider) : null;
+      if (signedIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
+      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, signedIn, credentialSwitch: false, planLabelOnly };
       let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
       const full = pq ? this._fullest(pq) : null;
       const seenAt = pq && Number.isFinite(pq.seenAt) ? pq.seenAt : 0;
@@ -243,7 +266,6 @@ class Accounts {
       // no answer) -- never hard-written true because figures
       // exist: figures say who was signed in when they were gathered, and
       // stale ones do not even say that about now (2026-12-19 second review).
-      const signedIn = item.provider === 'codex' ? cxIn : item.provider === 'gemini' ? gmIn : item.provider === 'copilot' ? cpIn : null;
       // The figures are the signed-in plan's. A queue item naming another
       // known plan (Codex Plus signed in, this item is API key) is a
       // different intended sign-in: the current plan being used up must not
@@ -350,14 +372,14 @@ class Accounts {
     const had = new Set(this.state.queue.map((x) => x.id));
     for (const item of items) {
       if (item.provider === 'claude' || had.has(item.id) || this.availability(item).installed) continue;
-      return { ok: false, error: '這台電腦還沒裝 ' + ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[item.provider] || item.provider) + ' CLI，裝好之後再加入佇列' };
+      return { ok: false, error: '這台電腦還沒裝 ' + (RQ.PROVIDER_NAME[item.provider] || item.provider) + ' CLI，裝好之後再加入佇列' };
     }
-    // ...nor a Codex / Copilot / Gemini plan its CLI says is signed out: adding an account is signing it in (asked
-    // 2026-12-13; Codex and Gemini caught up 2026-12-26, Copilot 2026-12-27) - the page signs in first and the board adds the plan when that ends well
+    // ...nor a Codex / Copilot / Gemini / Antigravity plan its CLI says is signed out: adding an account is signing it in (asked
+    // 2026-12-13; Codex and Gemini caught up 2026-12-26, Copilot and Antigravity 2026-12-27) - the page signs in first and the board adds the plan when that ends well
     // (server.js addSignedIn). Not known is let through, and so is one already in the queue.
     for (const item of items) {
-      if ((item.provider !== 'codex' && item.provider !== 'gemini' && item.provider !== 'copilot') || had.has(item.id) || this.availability(item).signedIn !== false) continue;
-      const name = item.provider === 'codex' ? 'Codex' : item.provider === 'copilot' ? 'Copilot' : 'Gemini';
+      if (!TURN_PROVIDERS.includes(item.provider) || had.has(item.id) || this.availability(item).signedIn !== false) continue;
+      const name = RQ.PROVIDER_NAME[item.provider];
       // (an API key plan has no 登入並加入: its row says how the key is handed over - review 2026-12-27)
       return { ok: false, error: item.accountId === 'api-key'
         ? name + ' 還沒登入：這個方案用 API key。在 設定 →「帳號」按「＋ 加入帳號」選 ' + name + '，照那一列寫的把金鑰交給 ' + name + '，再按「重新檢查」'
@@ -387,6 +409,9 @@ class Accounts {
     if (item.provider === 'codex' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? (item.accountId === 'api-key' ? 'Codex 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Codex 那一列寫的把金鑰交給它' : 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」') : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
     if (item.provider === 'copilot' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? 'Copilot 還沒登入：先到 設定 →「帳號」在 Copilot 那一列按「登入」' : '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
     if (item.provider === 'gemini' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? (item.accountId === 'api-key' ? 'Gemini 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Gemini 那一列寫的把金鑰交給它' : 'Gemini 還沒登入：先到 設定 →「帳號」在 Gemini 那一列按「登入」') : '這台電腦還沒裝 Gemini CLI，裝好登入後再切' };
+    if (item.provider === 'antigravity' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? 'Antigravity 還沒登入：先到 設定 →「帳號」在 Antigravity 那一列按「登入」' : '這台電腦還沒裝 Antigravity CLI，裝好登入後再切' };
+    // one this build does not know (availability says so): not switched to, whatever it is
+    if (!RQ.PROVIDERS.includes(item.provider)) return { ok: false, error: '這一版看板不認得「' + RQ.displayOf(item) + '」這一家，不能切過去' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先到 設定 →「帳號」按「登入」' };
     // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,
     // so the next message under the new account runs with the same setup. Both ways - a change made
@@ -1395,4 +1420,4 @@ class Accounts {
   }
 }
 
-module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf, normPlan, planMismatchOf, SNOOZE_RESET_DRIFT_MS };
+module.exports = { Accounts, TURN_PROVIDERS, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf, normPlan, planMismatchOf, SNOOZE_RESET_DRIFT_MS };

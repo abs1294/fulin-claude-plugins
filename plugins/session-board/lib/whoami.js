@@ -23,6 +23,10 @@
 //           With COPILOT_PROVIDER_BASE_URL set the CLI runs on a model provider of the user's own and "GitHub
 //           authentication isn't required" (copilot help providers-env): auth.getStatus still says false there
 //           (measured), so that is told apart here and said as usable, as Codex's own-provider setup is.
+//   Antigravity: `agy login --status` (lib/antigravity.js, measured 2026-12-27 on agy 1.6.4, Windows): signed in it
+//           prints "Signed in as <email> (Google OAuth)." and ends 0; signed out it ends 1 with "Error: not signed
+//           in; ...". It opens no conversation and reads no input. Anything else - it did not start, another ending,
+//           no ending in time - is not known, and an Antigravity not known to be signed out stays usable.
 // Kept a few minutes per place, so a look at the settings does not start a CLI each time; asked again in the
 // background when older than that, and at once after a sign-in from the board (forget()).
 const { spawn: realSpawn } = require('child_process');
@@ -31,6 +35,7 @@ const { killTree, grouped } = require('./codexlogin');
 const { plain, whyNot } = require('./geminilogin');
 const GeminiCli = require('./gemini');
 const Copilot = require('./copilot');
+const Antigravity = require('./antigravity');
 const os = require('os');
 const { noted } = require('./endtree');
 
@@ -47,6 +52,7 @@ const GEMINI_ASK_MS = 25000;   // Gemini takes seconds to start, and session/new
 // listed here is shown as signed in with no word for how
 const COPILOT_KIND = { user: 'GitHub 帳號', account: 'GitHub 帳號', 'gh-cli': '沿用 gh 的登入', env: '環境變數裡的權杖', token: '權杖', 'api-key': 'API key' };
 const REAP_MS = 3000;   // grace for an answered app-server to leave on its own before it is killed
+const AGY_CLOSE_MS = 300;   // `agy login --status` has ended: how long its output is waited for to close before it is read as it is
 
 class WhoAmI {
   // o: {claudeStatus(dir) -> Promise<status|null> (lib/acctlogin.js status: '' = the default account),
@@ -61,6 +67,9 @@ class WhoAmI {
     this.geminiCwd = o.geminiCwd || (() => os.homedir());
     this.copilotBin = o.copilotBin || (() => null);
     this.copilotEnv = o.copilotEnv || (() => process.env);   // the environment Copilot is asked in (server.js cliEnv: what its conversations start with, less a project's own settings)
+    this.agyBin = o.agyBin || (() => null);                    // Antigravity's CLI (lib/antigravity.js findAgy)
+    this.antigravityEnv = o.antigravityEnv || (() => process.env);
+    this.antigravityCwd = o.antigravityCwd || (() => os.homedir());
     this.spawn = noted(o.spawn || realSpawn);
     this.now = o.now || (() => Date.now());
     this.cache = new Map();   // key -> {at, val, pending}
@@ -134,6 +143,23 @@ class WhoAmI {
     const bin = this.copilotBin();
     if (!bin) return Promise.resolve(null);
     const c = this._get('copilot', () => this._copilotAuth(bin));
+    if (!c.pending) return Promise.resolve(c.val);
+    let t = null;
+    return Promise.race([c.pending.then((val) => ({ val })), new Promise((r) => { t = setTimeout(() => r(null), ms); })]).then((x) => { clearTimeout(t); return x ? x.val : c.val; });
+  }
+  // Antigravity -> {loggedIn, kind: '', email: the Google address agy names (signed in), plan: ''} | null (not
+  // installed, not asked yet, or not known). Asked and kept as Copilot is; antigravityAnswer is for the moment after
+  // a sign-in from the board: only an Antigravity that says it is signed in is added to the queue.
+  antigravity() {
+    const bin = this.agyBin();
+    if (!bin) return null;
+    return this._get('antigravity', () => this._antigravityStatus(bin)).val;
+  }
+  antigravityKept() { const c = this.agyBin() ? this.cache.get('antigravity') : null; return c ? c.val : null; }   // what was last heard, never asking
+  antigravityAnswer(ms) {
+    const bin = this.agyBin();
+    if (!bin) return Promise.resolve(null);
+    const c = this._get('antigravity', () => this._antigravityStatus(bin));
     if (!c.pending) return Promise.resolve(c.val);
     let t = null;
     return Promise.race([c.pending.then((val) => ({ val })), new Promise((r) => { t = setTimeout(() => r(null), ms); })]).then((x) => { clearTimeout(t); return x ? x.val : c.val; });
@@ -229,6 +255,33 @@ class WhoAmI {
         if (GeminiCli.asksSignIn(text + plain(rest))) end(is(false));   // (the prompt for the code has no line end)
       });
       send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: GeminiCli.initializeParams() });
+    });
+  }
+  // `agy login --status`: how it ends and what it printed is the answer (lib/antigravity.js whoFrom). Read when its
+  // output is closed (all of it is in by then); an exit whose output never closes is read a moment later.
+  _antigravityStatus(bin) {
+    return new Promise((resolve) => {
+      const plan = this.spawnPlan(bin, Antigravity.STATUS_ARGS.slice());
+      let p, text = '', done = false, env, cwd, t = null, late = null;
+      try { env = this.antigravityEnv() || process.env; } catch (e) { env = process.env; }
+      try { cwd = this.antigravityCwd(); } catch (e) { cwd = undefined; }
+      // code: how it ended (a number), or null when it did not end by itself - never read as signed out
+      const end = (code) => {
+        if (done) return; done = true; clearTimeout(t); clearTimeout(late); this._leave(p);
+        const w = typeof code === 'number' ? Antigravity.whoFrom(code, text) : null;
+        // only what is shown: whether and who - nothing else it printed is kept
+        resolve(w ? { loggedIn: w.loggedIn, kind: '', email: w.loggedIn ? String(w.email || '') : '', plan: '' } : null);
+      };
+      const group = grouped(this.spawn);
+      try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, cwd, env }, group ? { detached: true } : {}, plan.opts)); } catch (e) { return resolve(null); }
+      this._hold(p, group);
+      t = setTimeout(() => end(null), ASK_MS);
+      const take = (d) => { if (!done) text = (text + plain(d)).slice(-4000); };
+      if (p.stdout) p.stdout.on('data', take);
+      if (p.stderr) p.stderr.on('data', take);
+      p.on('error', () => end(null));
+      p.on('close', (code) => end(code));
+      p.on('exit', (code) => { if (!done) { late = setTimeout(() => end(code), AGY_CLOSE_MS); } });
     });
   }
   _copilotAuth(bin) {

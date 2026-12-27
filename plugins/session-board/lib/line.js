@@ -339,7 +339,8 @@ class Secretary {
     return (r.events || []).filter((e) => e && e.type === 'permission');
   }
   // who answers in a conversation, by name (2026-12-22: a Codex conversation was read to the secretary as Claude's)
-  static who(s) { return ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' })[s && s.provider] || 'Claude'; }
+  // (2026-12-27: Antigravity was missing here and read as Claude's; one it does not know is said as itself)
+  static who(s) { const p = s && s.provider; return !p || p === 'claude' ? 'Claude' : ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' })[p] || String(p).slice(0, 20); }
   byNum(snap, n) { const k = Number(String(n).replace(/^#/, '')); return snap.list.find((x) => x.n === k) || (snap.found || []).find((x) => x.n === k) || null; }
   describe(snap) {
     const L = ['現在時間：' + new Date(snap.now).toLocaleString('zh-TW', { hour12: false }).replace(/\s+/g, ' '), '', '看板上的對話（新到舊）：'];

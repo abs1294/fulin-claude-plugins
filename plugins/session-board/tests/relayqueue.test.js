@@ -34,6 +34,8 @@ function setup(quotas = {}, o = {}) {
     codexSignedIn: o.codexSignedIn || (() => null),
     geminiInstalled: () => !!o.gemini,
     geminiSignedIn: o.geminiSignedIn || (() => null),
+    agyInstalled: () => !!o.antigravity,
+    antigravitySignedIn: o.antigravitySignedIn || (() => null),
     providerQuotaOf: o.providerQuotaOf || (() => null),
     now: o.now,
   });
@@ -50,7 +52,7 @@ const queueThenGone = (acc, list) => {
 };
 
 test('only an installed CLI can be added; one already in the queue stays editable after it has gone (asked 2026-12-23)', () => {
-  for (const [provider, plan, name] of [['codex', 'plus', 'Codex'], ['copilot', 'free', 'Copilot'], ['gemini', 'api-key', 'Gemini']]) {
+  for (const [provider, plan, name] of [['codex', 'plus', 'Codex'], ['copilot', 'free', 'Copilot'], ['gemini', 'api-key', 'Gemini'], ['antigravity', 'google', 'Antigravity']]) {
     const { acc } = setup({}, {});
     const r = acc.setQueue([item('claude', 'default'), item(provider, plan)]);
     assert.strictEqual(r.ok, false); assert.match(r.error, new RegExp('還沒裝 ' + name + ' CLI'));
@@ -83,7 +85,66 @@ test('migration: a 0.61 accounts.json becomes the queue, same order and current;
   assert.ok(!acc.items().some((i) => i.provider !== 'claude'), 'Codex/Copilot are added by the user, not by migration');
   // sources offer them, with plan labels
   assert.deepStrictEqual(acc.sourcesView().map((i) => i.id),
-    ['claude:default', 'claude:work', 'claude:side', 'codex:plus', 'codex:api-key', 'copilot:free', 'copilot:pro', 'gemini:code-assist', 'gemini:api-key']);
+    ['claude:default', 'claude:work', 'claude:side', 'codex:plus', 'codex:api-key', 'copilot:free', 'copilot:pro', 'gemini:code-assist', 'gemini:api-key', 'antigravity:google']);
+});
+
+test('Antigravity, the fifth provider: one item named as itself, its own install and sign-in, quota unknown (2026-12-27)', () => {
+  assert.deepStrictEqual(RQ.PROVIDERS, ['claude', 'codex', 'copilot', 'gemini', 'antigravity']);
+  const one = RQ.sources([{ id: 'default', name: '預設帳號' }]).filter((i) => i.provider === 'antigravity');
+  assert.deepStrictEqual(one, [{ id: 'antigravity:google', provider: 'antigravity', accountId: 'google', label: 'Antigravity', enabled: true, credentialSwitch: false, planLabelOnly: false }],
+    'one plan, labelled with no plan word, and not a label the user picked');
+  assert.strictEqual(RQ.displayOf(one[0]), 'Antigravity');
+  // its one item or nothing: no other plan, and none with no plan
+  for (const accountId of ['', 'api-key', 'free', 'pro', 'GOOGLE2']) assert.strictEqual(RQ.normalizeItem({ provider: 'antigravity', accountId }, []), null, JSON.stringify(accountId));
+  assert.strictEqual(RQ.normalizeItem({ provider: 'antigravity', accountId: ' Google ' }, []).id, 'antigravity:google', 'trimmed and lower-cased as every plan is');
+  // a provider the model does not know is no item at all - and is never called by another provider's name
+  assert.strictEqual(RQ.normalizeItem({ provider: 'newcomer', accountId: 'pro' }, []), null);
+  assert.strictEqual(RQ.defaultLabel('newcomer', 'pro'), 'newcomer · Pro');
+  assert.strictEqual(RQ.defaultLabel('newcomer', ''), 'newcomer');
+  assert.ok(!/Copilot|Codex|Gemini|Claude/.test(RQ.defaultLabel('newcomer', '') + RQ.defaultLabel('', '') + RQ.defaultLabel(undefined, 'free')), 'no borrowed name');
+  assert.deepStrictEqual(['codex', 'copilot', 'gemini', 'antigravity'].map((p) => RQ.defaultLabel(p, '')), ['Codex', 'Copilot', 'Gemini', 'Antigravity']);
+  assert.strictEqual(RQ.defaultLabel('antigravity', 'google'), 'Antigravity');
+
+  // availability is its own: Antigravity's install and sign-in, never another CLI's
+  const ag = (acc) => acc.availability(RQ.normalizeItem({ provider: 'antigravity', accountId: 'google' }, acc.queue()));
+  let { acc } = setup({}, { codex: true, copilot: true, gemini: true });
+  assert.deepStrictEqual([ag(acc).usable, ag(acc).status, ag(acc).installed], [false, '未安裝', false], 'the other three installed says nothing about agy');
+  ({ acc } = setup({}, { antigravity: true, codexSignedIn: () => false, geminiSignedIn: () => false, copilotSignedIn: () => false }));
+  assert.deepStrictEqual([ag(acc).usable, ag(acc).status, ag(acc).quotaKnown, ag(acc).signedIn, ag(acc).planLabelOnly, ag(acc).credentialSwitch], [true, '已安裝，額度未知', false, null, false, false],
+    'installed, not known to be signed out: usable - and the others being signed out is not its answer');
+  let said = false;
+  ({ acc } = setup({}, { antigravity: true, antigravitySignedIn: () => said }));
+  assert.deepStrictEqual([ag(acc).usable, ag(acc).status, ag(acc).signedIn], [false, '未登入', false]);
+  // signed out: not added by hand (adding is signing in), not switched to; signed in: both
+  let r = acc.setQueue([item('claude', 'default'), item('antigravity', 'google')]);
+  assert.deepStrictEqual([r.ok, r.error], [false, 'Antigravity 還沒登入：在 設定 →「帳號」按「＋ 加入帳號」選 Antigravity，再按「登入並加入」，登入完會自動加入佇列']);
+  said = true;
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('antigravity', 'google')]).ok, true);
+  assert.deepStrictEqual(acc.queueView().map((i) => [i.id, i.display, i.status]), [['claude:default', 'Claude · 預設帳號', '已登入，額度未知'], ['antigravity:google', 'Antigravity', '已安裝，額度未知']]);
+  assert.strictEqual(acc.nextItem().id, 'antigravity:google', 'a relay target like any other');
+  said = false;
+  r = acc.switchItem('antigravity:google');
+  assert.deepStrictEqual([r.ok, r.error], [false, 'Antigravity 還沒登入：先到 設定 →「帳號」在 Antigravity 那一列按「登入」']);
+  assert.strictEqual(acc.defaultProvider(), 'claude');
+  said = true;
+  r = acc.switchItem('antigravity:google');
+  assert.deepStrictEqual([r.ok, r.provider, acc.defaultProvider()], [true, 'antigravity', 'antigravity'], 'a new conversation opens on Antigravity, not on another provider');
+  assert.strictEqual(acc.relayDue(), null, 'no figures: no reminder made up');
+  // its CLI gone since: said, and not switched back to
+  acc.switchItem('claude:default');
+  acc.agyInstalled = () => false;
+  r = acc.switchItem('antigravity:google');
+  assert.deepStrictEqual([r.ok, r.error], [false, '這台電腦還沒裝 Antigravity CLI，裝好登入後再切']);
+
+  // a raw item of a provider this build does not know: not usable, and nobody's CLI is asked for it
+  const asked = [];
+  ({ acc } = setup({}, { codex: true, copilot: true, gemini: true, antigravity: true,
+    codexSignedIn: () => { asked.push('codex'); return true; }, copilotSignedIn: () => { asked.push('copilot'); return true; },
+    geminiSignedIn: () => { asked.push('gemini'); return true; }, antigravitySignedIn: () => { asked.push('antigravity'); return true; } }));
+  const av = acc.availability({ id: 'newcomer:pro', provider: 'newcomer', accountId: 'pro', label: 'x', enabled: true });
+  assert.deepStrictEqual([av.usable, av.status, av.installed, av.signedIn, asked], [false, '這一版看板不認得這一家', false, null, []]);
+  acc.state.currentItem = 'newcomer:pro'; acc.state.queue.push({ id: 'newcomer:pro', provider: 'newcomer', accountId: 'pro', label: 'x', enabled: true });
+  assert.strictEqual(acc.defaultProvider(), 'newcomer', 'a queue sitting on a provider not known says so as it is - not Claude, not Copilot, not Gemini: who opens then is said by the server (relay-server.test.js)');
 });
 
 test('assembly: add, reorder, disable, remove - persisted; the current item and duplicates are protected', () => {

@@ -56,12 +56,14 @@ function fixedName(pattern, id, short) {
 function shortOf(m) { return String(m.short || '').trim() || path.basename(String(m.cwd || '')).slice(0, 20) || 'x'; }
 
 // Which provider a member runs, in words a member can act on. Board members
-// carry provider (claude/codex/copilot/gemini; none = Claude, as everywhere);
-// a terminal member is a Claude session in its own window.
-const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+// carry provider (claude/codex/copilot/gemini/antigravity; none = Claude, as
+// everywhere); a terminal member is a Claude session in its own window. A
+// provider this list does not know is said as itself, never as Claude
+// (2026-12-27: an Antigravity member was written into the ledger as Claude).
+const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 function providerWord(m) {
   if (m.owner !== 'board') return '終端機 Claude';
-  return PROVIDER_WORD[m.provider] || 'Claude';
+  return PROVIDER_WORD[m.provider || 'claude'] || String(m.provider);
 }
 // How this member reaches the others (2026-12-22): every board member -
 // Claude, Codex, Copilot, Gemini - uses the board's own messaging tool,
@@ -69,9 +71,9 @@ function providerWord(m) {
 // native SendMessage, which reaches Claude members only.
 function contactText(c, m) {
   if (m.owner !== 'board') {
-    return '怎麼聯絡其他成員：你在終端機裡，沒有看板的傳訊工具。用 SendMessage，to 填對方的代號——但它只能聯絡 Claude 成員（看板對話和終端機 session 都可以），聯絡不到 Codex／Copilot／Gemini 成員；要跟它們講的話，寫進帳本，或請一位 Claude 成員用看板工具轉達。看板成員傳給你的訊息會以 <cross-session-message from-name="代號"> 送進來。';
+    return '怎麼聯絡其他成員：你在終端機裡，沒有看板的傳訊工具。用 SendMessage，to 填對方的代號——但它只能聯絡 Claude 成員（看板對話和終端機 session 都可以），聯絡不到 Codex／Copilot／Gemini／Antigravity 成員；要跟它們講的話，寫進帳本，或請一位 Claude 成員用看板工具轉達。看板成員傳給你的訊息會以 <cross-session-message from-name="代號"> 送進來。';
   }
-  return '怎麼聯絡其他成員：用看板傳訊工具 board_send_message，to 填對方的代號，代號不會變。合作內一律用這個工具，不要用 SendMessage——它找不到 Codex／Copilot／Gemini 成員。對方忙碌時訊息會排隊、它做完手邊的回合就送達；工具回報排隊中就不用重送，也不用等回覆，先做別的事。對方的訊息會以 <cross-session-message from-name="代號"> 送進來，回覆時 to 填那個代號。代號忘了用 board_list_members 查。';
+  return '怎麼聯絡其他成員：用看板傳訊工具 board_send_message，to 填對方的代號，代號不會變。合作內一律用這個工具，不要用 SendMessage——它找不到 Codex／Copilot／Gemini／Antigravity 成員。對方忙碌時訊息會排隊、它做完手邊的回合就送達；工具回報排隊中就不用重送，也不用等回覆，先做別的事。對方的訊息會以 <cross-session-message from-name="代號"> 送進來，回覆時 to 填那個代號。代號忘了用 board_list_members 查。';
 }
 
 // Who of a collaboration already under way is told the new way to reach the others (2026-12-22): one never

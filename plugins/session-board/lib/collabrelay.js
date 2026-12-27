@@ -238,13 +238,12 @@ class Relay {
 // was queued or delivered). Native SendMessage history stays as it was.
 function mergeTimeline(records, fromTranscripts, members) {
   const key = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-  const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
   const wordOf = (name, role) => {
     const list = members || [];
     let m = list.find((x) => name && x.name === name);
     if (!m && role) { const byRole = list.filter((x) => x.role === role); if (byRole.length === 1) m = byRole[0]; }
     if (!m) return undefined;
-    return m.owner !== 'board' ? '終端機 Claude' : (WORD[m.provider] || 'Claude');
+    return require('./collab').providerWord(m);   // one list of names (2026-12-27: this copy had no Antigravity, and said Claude)
   };
   const board = (records || []).map((r) => ({
     at: r.at, member: r.fromRole, dir: 'out', peer: r.toName, text: String(r.text || '').slice(0, 1200),

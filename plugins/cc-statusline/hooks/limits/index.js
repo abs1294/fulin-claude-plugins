@@ -17,4 +17,5 @@ module.exports = [
   require('./codex'),
   require('./copilot'),
   require('./gemini'),
+  require('./antigravity'),
 ];

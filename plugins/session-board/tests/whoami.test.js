@@ -238,7 +238,7 @@ test('Gemini: signed in when a conversation opens, signed out when it says the k
   // a tier Google will not serve, without that sentence: the same - a personal account gets this too (review 2026-12-27)
   f = fakeGemini('tier'); w = geminiWho(f); w.gemini(); await w.settle(2000);
   assert.deepStrictEqual([w.gemini().loggedIn, w.gemini().needs], [false, 'refused']);
-  assert.match(w.gemini().why, /個人的帳號改加「Gemini · API key」方案$/);
+  assert.match(w.gemini().why, /個人的帳號改加「Antigravity」方案，或「Gemini · API key」方案$/);
   f = fakeGemini('other'); w = geminiWho(f); w.gemini(); await w.settle(2000);
   assert.strictEqual(w.gemini(), null, 'another error: not "signed out"');
   // ...and why it is not known is kept, for the page to say what happened and not "it never answered" (review 2026-12-26)
@@ -559,4 +559,115 @@ test('the board asks each CLI, and signs it in, in what its conversations start 
   for (const piece of ["codexEnv: () => cliEnv('codex')", "copilotEnv: () => cliEnv('copilot')", "const env = cliEnv('gemini');", "spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('codex'),", "spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('copilot'),", "return Portability.cliEnv(home, provider);"]) {
     assert.strictEqual(src.split(piece).length - 1, 1, 'server.js: ' + piece);
   }
+});
+
+// ── Antigravity (2026-12-27): `agy login --status` - how it ends and its one line are the answer ──
+// a fake of that run: prints what it is given and ends with the code given (what agy 1.6.4 printed, the address made up)
+const AGY_IN = 'Signed in as someone@example.com (Google OAuth).\n';
+const AGY_OUT = 'Error: not signed in; run \'agy.exe login\' to sign in\n';
+function fakeAgy(how = {}) {
+  const runs = [];
+  const spawn = (file, args, opts) => {
+    if (how.throws) throw new Error('spawn agy ENOENT');
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.exitCode = null; p.stdin = null;
+    const run = { file, args, opts, killed: false }; runs.push(run);
+    p.kill = () => { run.killed = true; p.exitCode = 1; setImmediate(() => { p.emit('exit', null); p.emit('close', null); }); };
+    if (!how.silent) setImmediate(() => {
+      if (how.out) p.stdout.emit('data', Buffer.from(how.out));
+      if (how.err) p.stderr.emit('data', Buffer.from(how.err));
+      if (how.error) return p.emit('error', new Error('nope'));
+      p.exitCode = how.code;
+      p.emit('exit', how.code);
+      if (!how.noClose) p.emit('close', how.code);
+    });
+    return p;
+  };
+  return { spawn, runs };
+}
+const agyWho = (f, o = {}) => new WhoAmI(Object.assign({ claudeStatus: async () => null, agyBin: () => 'C:/x/agy.exe', antigravityEnv: () => ({ PATH: 'p' }), antigravityCwd: () => 'C:/home', spawn: f.spawn }, o));
+
+test('Antigravity: signed in with the address agy names, signed out, or not known - asked with `agy login --status`, in the environment handed in', async () => {
+  let f = fakeAgy({ code: 0, out: AGY_IN }), w = agyWho(f);
+  assert.strictEqual(w.antigravity(), null, 'not known on the first look');
+  await w.settle(2000);
+  assert.deepStrictEqual(w.antigravity(), { loggedIn: true, kind: '', email: 'someone@example.com', plan: '' });
+  assert.strictEqual(f.runs.length, 1, 'kept: not asked again');
+  assert.strictEqual(f.runs[0].file, 'C:/x/agy.exe');
+  assert.deepStrictEqual(f.runs[0].args, ['login', '--status']);
+  assert.deepStrictEqual([f.runs[0].opts.env, f.runs[0].opts.cwd, f.runs[0].opts.windowsHide], [{ PATH: 'p' }, 'C:/home', true]);
+  assert.deepStrictEqual(f.runs[0].opts.stdio, ['ignore', 'pipe', 'pipe'], 'it is given nothing to read');
+  assert.strictEqual(f.runs[0].killed, false, 'it ended by itself: nothing to stop');
+  assert.strictEqual(w.live.size, 0);
+  // signed out: its line comes on either output
+  for (const how of [{ code: 1, err: AGY_OUT }, { code: 1, out: AGY_OUT }]) {
+    f = fakeAgy(how); w = agyWho(f); w.antigravity(); await w.settle(2000);
+    assert.deepStrictEqual(w.antigravity(), { loggedIn: false, kind: '', email: '', plan: '' }, JSON.stringify(how));
+  }
+  // not known - never read as signed out: another ending, an ending 1 that does not say so, it did not start, no agy
+  for (const how of [{ code: 2, err: 'Error: network unreachable\n' }, { code: 1, err: 'Error: something else\n' }, { code: 1 }, { error: true }, { throws: true }]) {
+    f = fakeAgy(how); w = agyWho(f); w.antigravity(); await w.settle(2000);
+    assert.strictEqual(w.antigravity(), null, JSON.stringify(how));
+  }
+  f = fakeAgy({ code: 0, out: AGY_IN }); w = agyWho(f, { agyBin: () => '' });
+  assert.deepStrictEqual([w.antigravity(), w.antigravityKept(), await w.antigravityAnswer(50), f.runs.length], [null, null, null, 0], 'not installed: nothing is started');
+  // signed in with no address on its line: signed in all the same, as nobody
+  f = fakeAgy({ code: 0, out: 'ok\n' }); w = agyWho(f); w.antigravity(); await w.settle(2000);
+  assert.deepStrictEqual(w.antigravity(), { loggedIn: true, kind: '', email: '', plan: '' });
+  // its output never closes after it has ended: read as it stands a moment later, not left unanswered
+  f = fakeAgy({ code: 0, out: AGY_IN, noClose: true }); w = agyWho(f);
+  assert.deepStrictEqual(await w.antigravityAnswer(5000), { loggedIn: true, kind: '', email: 'someone@example.com', plan: '' });
+  // run the way the board runs a CLI (spawnPlan)
+  f = fakeAgy({ code: 0, out: AGY_IN }); w = agyWho(f, { agyBin: () => 'C:/bin/agy.cmd', spawnPlan: (bin, args) => ({ file: 'cmd.exe', args: ['/c', bin].concat(args), opts: { windowsVerbatimArguments: true } }) });
+  await w.antigravityAnswer(2000);
+  assert.deepStrictEqual([f.runs[0].file, f.runs[0].args, f.runs[0].opts.windowsVerbatimArguments], ['cmd.exe', ['/c', 'C:/bin/agy.cmd', 'login', '--status'], true]);
+});
+
+test('Antigravity: what was last heard without asking; the answer being asked for, waited for at most so long; forgotten, asked afresh', async (t) => {
+  const IN = { loggedIn: true, kind: '', email: 'someone@example.com', plan: '' };
+  let f = fakeAgy({ code: 0, out: AGY_IN }), w = agyWho(f);
+  assert.strictEqual(w.antigravityKept(), null);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(f.runs.length, 0, 'kept: never starts the CLI');
+  assert.deepStrictEqual(await w.antigravityAnswer(2000), IN, 'asked, and waited for');
+  assert.deepStrictEqual(w.antigravityKept(), IN);
+  assert.deepStrictEqual(await w.antigravityAnswer(2000), IN, 'kept: handed back');
+  assert.strictEqual(f.runs.length, 1, 'asked once');
+  w.forget('antigravity');
+  assert.strictEqual(w.antigravityKept(), null, 'forgotten');
+  assert.deepStrictEqual(await w.antigravityAnswer(2000), IN);
+  assert.strictEqual(f.runs.length, 2, 'forgotten (a sign-in from the board, 重新檢查): asked afresh');
+  // older than a few minutes: asked again in the background, the old answer shown meanwhile
+  let now = 1000; f = fakeAgy({ code: 0, out: AGY_IN }); w = agyWho(f, { now: () => now });
+  await w.antigravityAnswer(2000);
+  now += TTL_MS + 1;
+  assert.deepStrictEqual(w.antigravity(), IN);
+  await w.settle(2000);
+  assert.strictEqual(f.runs.length, 2);
+  // no answer: the wait ends at its time with "not known"; the ask itself gives up after its own and the program is ended
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f = fakeAgy({ silent: true }); w = agyWho(f);
+  let got = 'pending'; w.antigravityAnswer(60).then((v) => { got = v; });
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(30); await Promise.resolve(); await Promise.resolve();
+  assert.strictEqual(got, 'pending', 'still waiting inside the time given');
+  t.mock.timers.tick(40); for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.strictEqual(got, null, 'time up: not known');
+  assert.deepStrictEqual([w.live.size, f.runs[0].killed], [1, false], 'still being asked');
+  t.mock.timers.tick(15000); for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.strictEqual(f.runs[0].killed, false, 'given up: left a grace to go by itself');
+  t.mock.timers.tick(3000);
+  assert.strictEqual(f.runs[0].killed, true, 'still there after the grace: stopped');
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.strictEqual(w.antigravity(), null, 'no ending: not known, not signed out');
+});
+
+test('the board exiting ends an `agy login --status` still running, at once', async () => {
+  const f = fakeAgy({ silent: true });
+  const w = agyWho(f);
+  w.antigravity();
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepStrictEqual([w.live.size, f.runs[0].killed], [1, false]);
+  w.stop();
+  assert.strictEqual(f.runs[0].killed, true, 'killed now: process.exit follows');
+  assert.strictEqual(w.live.size, 0);
 });

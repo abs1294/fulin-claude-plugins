@@ -94,7 +94,7 @@ test('refresh with no Codex logs: said, no figures invented', async () => {
 });
 
 test('provider modules: registry shape, copilot/gemini unknown with reason', async () => {
-  assert.deepStrictEqual(PL.providers.map((p) => p.id), ['claude', 'codex', 'copilot', 'gemini']);
+  assert.deepStrictEqual(PL.providers.map((p) => p.id), ['claude', 'codex', 'copilot', 'gemini', 'antigravity']);
   for (const p of PL.providers) { assert.strictEqual(typeof p.collect, 'function'); assert.ok(p.unknownReason); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-limits-'));
   for (const id of ['copilot', 'gemini']) {
@@ -267,9 +267,9 @@ test('provider refresh: 30s throttle, old figures kept with a note, refreshAll s
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-all-'));
   const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-empty-'));
   const shared = path.join(dir2, 'shared.json');
-  const all = await PL.refreshAll({ dir: dir2, file: shared, home: emptyHome });
+  const all = await PL.refreshAll({ dir: dir2, file: shared, home: emptyHome, agyBin: path.join(emptyHome, 'no-agy') });   // (no real agy is run: a path with nothing at it)
   assert.strictEqual(fs.existsSync(shared), false, 'the shared file was never written');
-  for (const id of ['codex', 'copilot', 'gemini']) {
+  for (const id of ['codex', 'copilot', 'gemini', 'antigravity']) {
     assert.ok(fs.existsSync(path.join(dir2, id + '-limits.json')), id + ' has its own file');
     assert.ok(all.providers[id], id + ' reported');
   }
