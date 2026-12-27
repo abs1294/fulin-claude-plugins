@@ -12,6 +12,9 @@ const URL1 = 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A
 const URL2 = URL1.replace('state=one', 'state=two');
 // between the protocol's lines, with the terminal's own control codes around it; the prompt has no line end
 const ask = (url) => '\u001b[?25l\u001b[2K\nPlease visit the following URL to authorize the application:\n\n' + url + '\n\n\u001b[?25hEnter the authorization code: ';
+// Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1), and what the board says for it
+const GOOGLE = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
+const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用剛才那個登入。';
 const INIT = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }, { id: 'gemini-api-key' }, { id: 'vertex-ai' }, { id: 'gateway' }] } }) + '\n';
 
 function fakeProc() {
@@ -102,6 +105,18 @@ test('why a sign-in did not hold: the project a company or Code Assist account n
   assert.match(whyNot('Invalid Google Cloud Project ID: "123456".').text, /不是全是數字的專案編號/);
   assert.strictEqual(whyNot('Your account is not eligible for this tier').kind, 'project');
   assert.strictEqual(whyNot('Authentication timed out').kind, 'timeout');
+  // an account Google will not serve (its own sentence, whole, as Gemini CLI 0.74.1 handed it back 2026-12-27): said in
+  // the reader's words for both accounts it is the answer to, none of the English, with the field for the project
+  const refused = whyNot(GOOGLE);
+  // (a kind of its own: the page gives the field for the project, and nothing says "a project is missing" of it)
+  assert.deepStrictEqual(refused, { kind: 'refused', text: REF });
+  assert.doesNotMatch(refused.text, /This client|no longer supported|If you are using|GOOGLE_CLOUD_PROJECT/, 'none of Google\'s sentence, cut or whole');
+  assert.doesNotMatch(refused.text, /再試一次/, 'signing in again with another account is not offered: Gemini keeps the refused sign-in');
+  assert.deepStrictEqual(whyNot(GOOGLE.slice(0, 200)), refused, 'cut at 200 characters, as the page once showed it');
+  assert.deepStrictEqual(whyNot('To continue using Gemini, please migrate to the Antigravity suite of products'), refused, 'the second sentence alone is known too');
+  // ...whatever else the same answer carries: the words of the lines below do not take it
+  for (const more of ['IneligibleTierError: ', 'Your account is not eligible. ', 'Failed to authenticate with user code. ', 'Authentication timed out. ']) assert.deepStrictEqual(whyNot(more + GOOGLE), refused, more);
+  assert.match(whyNot('Your account is not eligible for this tier').text, /個人的 Google 帳號，不管免費、Google AI Pro 還是 Ultra，都已經不能用.*個人的帳號改加「Gemini · API key」方案$/, 'the older answer says the same of personal accounts');
   assert.deepStrictEqual(whyNot('quota backend exploded'), { kind: '', text: 'Gemini 沒登入成功：quota backend exploded' });
   assert.deepStrictEqual(whyNot(''), { kind: '', text: 'Gemini 沒登入成功' });
   const { L, procs } = make();
@@ -110,6 +125,32 @@ test('why a sign-in did not hold: the project a company or Code Assist account n
   L.code(r.job.id, 'good');
   procs[0].stdout.emit('data', JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.' } }) + '\n');
   assert.deepStrictEqual([L.view(r.job.id).state, L.view(r.job.id).kind], ['failed', 'project']);
+});
+
+test('Google will not serve this account: the sign-in ends failed with the reason in the reader\'s words, however Gemini says it', () => {
+  // answered at once, the kept sign-in refused (as measured): no address was ever shown
+  let x = make(), r = x.L.start();
+  x.procs[0].stdout.emit('data', INIT + JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: GOOGLE } }) + '\n');
+  let v = x.L.view(r.job.id);
+  assert.deepStrictEqual([v.state, v.kind, v.error, v.url], ['failed', 'refused', REF, '']);
+  assert.strictEqual(x.signed(), 0, 'not signed in: the board is not told it was');
+  assert.ok(x.procs[0].killed >= 1, 'Gemini is not left running');
+  // after a code was sent
+  x = make(); r = x.L.start();
+  x.procs[0].stdout.emit('data', INIT + ask(URL1)); x.L.code(r.job.id, 'good');
+  x.procs[0].stdout.emit('data', 'good\n' + JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: GOOGLE } }) + '\n');
+  v = x.L.view(r.job.id);
+  assert.deepStrictEqual([v.state, v.kind, v.error], ['failed', 'refused', REF]);
+  // Gemini ends by itself, the failed request printed as an object: the sentence in pieces over several lines, more after it
+  const printed = "Ripgrep is not available. Falling back to GrepTool.\nError handling request {\n  jsonrpc: '2.0',\n  id: 2,\n  method: 'authenticate',\n  params: { methodId: 'oauth-personal' }\n} {\n  code: -32000,\n  message: 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\\n' +\n    '\\n' +\n    'If you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp',\n  data: undefined\n}\n    at Error: stack line\n";
+  for (const said of [printed, 'noise\nTo continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n']) {
+    x = make(); r = x.L.start();
+    x.procs[0].stdout.emit('data', INIT + ask(URL1));
+    x.procs[0].stderr.emit('data', said);
+    x.procs[0].emit('exit', 1);
+    v = x.L.view(r.job.id);
+    assert.deepStrictEqual([v.state, v.kind, v.error], ['failed', 'refused', REF], said.slice(0, 40));
+  }
 });
 
 test('Gemini answers at once (the Google sign-in was already kept): done with no address ever shown', () => {

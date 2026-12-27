@@ -219,9 +219,11 @@ class WhoAmI {
             if (m.result) return end(is(true));
             if (m.error && GeminiCli.signedOutError(m.error.message)) return end(is(false));
             // Google is signed in, yet no conversation opens until a Google Cloud project is given (a company / Code
-            // Assist account): not usable, and why is kept for the page (needs 'project': the field for it)
+            // Assist account): not usable, and why is kept for the page (needs 'project': the field for it). The same
+            // when Google will not serve the account at all (needs 'refused': a personal account, or a company one with
+            // no project - one sentence of Google's for both, lib/gemini.js refusedAccount)
             const w = m.error ? whyNot(m.error.message) : null;
-            return end(w && w.kind === 'project' ? Object.assign(is(false), { needs: 'project', why: w.text }) : null, 'error', m.error && m.error.message);
+            return end(w && (w.kind === 'project' || w.kind === 'refused') ? Object.assign(is(false), { needs: w.kind, why: w.text }) : null, 'error', m.error && m.error.message);
           }
         }
         if (GeminiCli.asksSignIn(text + plain(rest))) end(is(false));   // (the prompt for the code has no line end)

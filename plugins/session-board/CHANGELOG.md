@@ -2,6 +2,18 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.106.20] - 2026-12-27
+### Fixed
+- **登入 Gemini 被 Google 拒絕時，畫面只丟出一句截斷的英文。** 原本寫「Gemini 沒登入成功：This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products…」，200 個字就切掉，看不出發生什麼事、也沒說接下來怎麼辦。
+  - 這句是 Google 回的，全文後半是「If you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT … is set」（2026-12-27 在 Gemini CLI 0.74.1 實測取得）。同一句對應兩種帳號：個人的 Google 帳號（免費、Google AI Pro、Ultra）從 2026-06-18 起不能再登入 Gemini CLI，Google 要個人改用另一套產品 Antigravity（依 Google 的停用說明頁與 Gemini CLI 的 README）；公司帳號則是還沒指定 Google Cloud 專案。
+  - 現在警告條改寫中文，兩種帳號都講：「Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用剛才那個登入。」，下面給專案 ID 欄位與「用這個專案再登入」。
+  - 「登入 Gemini」面板在給登入連結的同時就先講：「這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。」，不用走完整趟 Google 登入才知道會被拒絕。
+  - 不再寫「按再試一次改用別的帳號」：實測 Gemini 會留著被拒絕的那個 Google 登入，再登入一次會直接回同一句、不給登入連結，Gemini CLI 也沒有登出指令。看板目前還不能替你換 Google 帳號。
+  - 同一句出現在別的地方也改成中文：登入後確認開不開得了對話時照上面那段寫；對話送出時寫「Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次」。
+  - 帳號列和「重新檢查」的提示遇到這種拒絕時，不寫成「還缺 Google Cloud 專案」（個人帳號看到會去填沒有用的專案 ID），寫「Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）」，有登入鈕的列再接「按「登入」，畫面會寫兩種帳號各自怎麼辦」。
+  - 專案 ID 欄位下的說明拿掉「個人的付費方案通常不用填」（個人帳號已經不能登入）；另一句舊說法「免費個人帳號已經不能用…否則要換一個有方案的 Google 帳號」改成與現況一致（Google AI Pro、Ultra 也不能）。
+  - 看板目前不支援 Antigravity。
+
 ## [0.106.19] - 2026-12-27
 ### Fixed
 - **拖拉右側面板（「改了什麼」、檔案預覽）的寬度，放開滑鼠後它自己再變寬一截。** 拖的時候寬度跟著滑鼠是對的；放開那一刻，程式重新量一次面板寬度再存起來，量到的是放大後的螢幕尺寸，卻當成還沒放大的尺寸寫回去，所以字級放大幾成，面板就多寬幾成。

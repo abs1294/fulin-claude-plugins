@@ -954,6 +954,8 @@ test('red-blue 2026-12-22: load not-found says context loss; failed unstick keep
 // was ever made, session/new answers "Gemini API key is missing or not configured."; how 'asks' - its settings name
 // the Google sign-in and the credentials are gone, so it starts that sign-in in the middle of the protocol and waits
 // for a code; how 'ok' - a conversation opens and the turn is answered.
+// Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1)
+const GOOGLE_REFUSAL = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
 function fakeGeminiAuth(how) {
   const calls = [];
   const spawn = (bin, args, opts) => {
@@ -975,10 +977,14 @@ function fakeGeminiAuth(how) {
         if (m.method === 'initialize') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'oauth-personal' }] } }]);
         else if (m.method === 'session/new') {
           if (how === 'nokey') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }]);
+          else if (how === 'refused-tier') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'IneligibleTierError: ' + GOOGLE_REFUSAL } }]);
+          else if (how === 'refused-dies') { p.stderr.emit('data', "Error handling request {\n  method: 'session/new'\n} {\n  code: -32000,\n  message: '" + GOOGLE_REFUSAL.split('\n').join("\\n' +\n    '") + "',\n  data: undefined\n}\n"); exit(1); }
+          else if (how === 'refused') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: GOOGLE_REFUSAL } }]);
+          else if (how === 'refused-late') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gm-auth', modes: { availableModes: [{ id: 'default', name: 'Default' }], currentModeId: 'default' }, models: { availableModels: [{ modelId: 'g', name: 'g' }], currentModelId: 'g' } } }]);
           else if (how === 'asks') p.stdout.emit('data', '\nPlease visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?x=1\n\nEnter the authorization code: ');
           else lines(p, [{ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gm-auth', modes: { availableModes: [{ id: 'default', name: 'Default' }], currentModeId: 'default' }, models: { availableModels: [{ modelId: 'g', name: 'g' }], currentModelId: 'g' } } }]);
         }
-        else if (m.method === 'session/prompt') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }]);
+        else if (m.method === 'session/prompt') lines(p, [how === 'refused-late' ? { jsonrpc: '2.0', id: m.id, error: { code: -32000, message: GOOGLE_REFUSAL } } : { jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }]);
       }
       return true;
     };
@@ -1029,6 +1035,33 @@ test('a Gemini turn never opens a browser on this computer, and carries the Goog
     assert.ok(seen, 'the Codex turn was started');
     assert.ok(seen.NO_BROWSER === undefined && seen.GOOGLE_CLOUD_PROJECT === undefined, 'a Codex turn is handed neither');
     other.shutdown();
+  });
+});
+
+test('an account Google will not serve in Gemini CLI: the turn says so in the reader\'s words, not Google\'s English', async () => {
+  assert.strictEqual(Gemini.refusedAccount('This client is no longer supported for Gemini Code Assist for individuals. To continue using'), true, 'the first sentence, cut');
+  assert.strictEqual(Gemini.refusedAccount('please migrate to the Antigravity suite of products'), true, 'the second alone');
+  for (const not of ['', null, 'Internal error', 'Gemini API key is missing or not configured.', 'This account requires setting the GOOGLE_CLOUD_PROJECT']) assert.strictEqual(Gemini.refusedAccount(not), false, String(not));
+  // both ways on are in the sentence; it names no button of the settings (a line that reads signed in has no 登入)
+  assert.strictEqual(Gemini.REFUSED_HINT, 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次');
+  assert.ok(!Gemini.REFUSED_HINT.endsWith('。'));
+  await withoutGoogleEnv(async () => {
+    const d = tmp();
+    // at session/new; at the prompt of a session that opened; with a tier error's name before it; and Gemini gone with it on its error output
+    for (const how of ['refused', 'refused-late', 'refused-tier', 'refused-dies']) {
+      const fake = fakeGeminiAuth(how), quota = [];
+      const ch = new Channels(path.join(d, how + '.json'), { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d, onQuotaExhausted: (conv) => quota.push(conv.provider) });
+      const c = ch.create(d, undefined, { provider: 'gemini' });
+      assert.strictEqual(ch.send(c.sessionId, '問').ok, true);
+      await settle(10);
+      const errs = c.log.filter((x) => x.role === 'error').map((x) => x.text);
+      assert.ok(errs.some((t) => t.includes(Gemini.REFUSED_HINT)), how + ': ' + JSON.stringify(errs));
+      assert.ok(!/This client|no longer supported|If you are using/.test(JSON.stringify(c.log)), how + ': none of Google\'s sentence in the conversation');
+      // (the relay goes on what Gemini said, not on the board's words for it: a tier error still hands the turn on)
+      assert.deepStrictEqual(quota, how === 'refused-tier' ? ['gemini'] : [], how + ': ' + JSON.stringify(quota));
+      assert.notStrictEqual(ch.status(c), 'busy', how + ': the turn is over');
+      ch.shutdown();
+    }
   });
 });
 

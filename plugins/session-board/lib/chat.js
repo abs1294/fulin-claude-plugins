@@ -2180,9 +2180,10 @@ class Channels {
       try { p.stdin.end(); } catch (e) {}
       const t = setTimeout(() => { try { this.killTree(p); } catch (e) {} }, 3000); if (t.unref) t.unref();
     };
-    const rpcFail = (text) => {
+    // (said: what the CLI itself said, when text is the board's words for it - whether the quota ran out is read off that)
+    const rpcFail = (text, said) => {
       if (sawResult) return;
-      applyEvents([{ type: 'result', isError: true, text, quotaExhausted: ad.isQuotaError(text) }]);
+      applyEvents([{ type: 'result', isError: true, text, quotaExhausted: ad.isQuotaError(said === undefined ? text : said) }]);
       rpcEnd();
     };
     // A Claude model name stored on the conversation is not Codex's to run
@@ -2871,9 +2872,11 @@ class Channels {
         }
         if (rpcStage === 'prompt') {   // the prompt itself failed: flush what arrived, end the turn
           applyEvents(Gemini.flushPending(pending));
-          applyEvents([{ type: 'result', isError: true, text: why.slice(0, 500), quotaExhausted: Gemini.isQuotaError(why) }]);
+          applyEvents([{ type: 'result', isError: true, text: Gemini.refusedAccount(why) ? Gemini.REFUSED_HINT : why.slice(0, 500), quotaExhausted: Gemini.isQuotaError(why) }]);
           rpcEnd(); return;
         }
+        // (an account Google will not serve, in Google's English: said as the settings say it - lib/gemini.js refusedAccount)
+        if (Gemini.refusedAccount(why)) { rpcFail(Gemini.REFUSED_HINT, why); return; }
         rpcFail(Gemini.signedOutError(why) ? Gemini.SIGN_IN_HINT : 'Gemini 這一輪失敗了：' + why.slice(0, 500)); return;
       }
       const r = msg.result || {};
@@ -3062,7 +3065,7 @@ class Channels {
       if (c.proc === p) drainBuf();   // a result in the last line counts before this exit is judged a death
       // exit 0 with no result is not success either: the turn ended
       // without saying how it went (red-blue 2026-12-21)
-      finish(!sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
+      finish(!sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。' + (c.stderr ? (ad.rpc === 'gemini' && Gemini.refusedAccount(c.stderr) ? Gemini.REFUSED_HINT : '最後的錯誤輸出：' + c.stderr.trim().slice(-400)) : '') : '');   // (Google's refusal of the account, printed as Gemini went: said as a turn says it, not 400 characters of it)
     });
     p.stdin.on('error', () => {});
     if (ad.rpc === 'copilot') {

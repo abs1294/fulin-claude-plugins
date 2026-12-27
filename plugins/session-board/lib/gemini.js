@@ -36,7 +36,7 @@
 // as it serves Codex/Copilot.
 //
 // Said plainly, because the copy must not promise what is not there: the free
-// personal account moved to Antigravity on 2026-06-18, so Gemini CLI now
+// personal account (and Google AI Pro / Ultra) moved to Antigravity on 2026-06-18, so Gemini CLI now
 // needs Code Assist Standard/Enterprise or a paid API key / Vertex. Nothing
 // here (or on the page) calls it free.
 //
@@ -55,13 +55,29 @@ const Codex = require('./codex');   // the CLI search, spawn options, string cap
 
 const BIN = process.env.SESSION_BOARD_GEMINI || 'gemini';
 // No full stop at the end, as Codex's hint: the page joins its next sentence on.
-const INSTALL_HINT = '這台電腦還沒裝 Gemini CLI。安裝：npm install -g @google/gemini-cli，裝好後回看板，到 設定 →「帳號」登入 Gemini（需要 Code Assist Standard／Enterprise，或付費 API key／Vertex；免費個人帳號已不能用 Gemini CLI）';
+const INSTALL_HINT = '這台電腦還沒裝 Gemini CLI。安裝：npm install -g @google/gemini-cli，裝好後回看板，到 設定 →「帳號」登入 Gemini（需要 Code Assist Standard／Enterprise，或付費 API key／Vertex；個人的 Google 帳號，不管免費、Google AI Pro 還是 Ultra，都已不能用 Gemini CLI）';
 // Not signed in (2026-12-26, measured on Gemini CLI 0.74.1): session/new answers "Gemini API key is missing or not
 // configured." when no sign-in was ever made; when its settings name the Google sign-in and the credentials are gone
 // it starts that sign-in instead and, with NO_BROWSER set, prints the address and waits for a code on its input.
 // Either way the turn cannot run, and the place to sign in is the board's own (lib/geminilogin.js).
 const SIGN_IN_HINT = 'Gemini 還沒登入：到 設定 →「帳號」在 Gemini 那一列按「登入」（用 API key 的方案沒有這顆，照那一列寫的把金鑰放好），再把訊息送一次';
 const signedOutError = (text) => /API key is missing or not configured/i.test(String(text || ''));
+// Google's own sentence for an account it will not serve in Gemini CLI. Measured 2026-12-27 (0.74.1, Windows,
+// `authenticate` with the Google sign-in Gemini had kept from a refused try that day - it answered in three seconds, with no address):
+//   This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please
+//   migrate to the Antigravity suite of products: https://antigravity.google
+//   (blank line)
+//   If you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or
+//   GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/...
+// One sentence for two accounts: a personal one (free, Google AI Pro, Ultra - not served since 2026-06-18, no
+// project makes it work) and a company one with no project given (the project is what it lacks). Which of the two
+// it is the board cannot tell, so both are said - by the sign-in (lib/geminilogin.js whyNot), by the look at whether
+// a conversation opens (lib/whoami.js, through whyNot) and by a turn (lib/chat.js, REFUSED_HINT). Known by either
+// half of its first paragraph: the board once showed it cut at 200 characters.
+const refusedAccount = (text) => /no longer supported for Gemini Code Assist for individuals|migrate to the Antigravity/i.test(String(text || ''));
+// No full stop at the end, as the other hints. Both ways on are in the sentence itself: it names no button of the
+// settings (the 登入 of a Gemini line is there only while that line reads signed out - review 2026-12-27).
+const REFUSED_HINT = 'Google 沒讓這個帳號用 Gemini CLI。個人的 Google 帳號（免費、Google AI Pro、Ultra）已經不能用，改用「Gemini · API key」方案；公司或學校的帳號要指定 Google Cloud 專案，到 設定 →「帳號」重新登入 Gemini 並填專案 ID。處理好再把訊息送一次';
 const asksSignIn = (line) => /Please visit the following URL to authorize|Enter the authorization code/i.test(String(line || ''));
 
 function findGemini(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }
@@ -544,4 +560,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, SIGN_IN_HINT, signedOutError, asksSignIn, findGemini, spawnPlan, argsFor, initializeParams, sessionParams, modeFor, setModeParams, promptParams, cancelParams, approvalCard, approvalDecision, normalizeAcp, normalize, flushPending, isQuotaError, syncSkills };
+module.exports = { BIN, INSTALL_HINT, SIGN_IN_HINT, REFUSED_HINT, signedOutError, refusedAccount, asksSignIn, findGemini, spawnPlan, argsFor, initializeParams, sessionParams, modeFor, setModeParams, promptParams, cancelParams, approvalCard, approvalDecision, normalizeAcp, normalize, flushPending, isQuotaError, syncSkills };

@@ -3887,6 +3887,15 @@ test('adding a Codex / Gemini plan is signing it in: the board adds it when that
       assert.ok(!(await ids()).includes('gemini:code-assist'), 'not known: not added');
     }
     notKnown = null;
+    // Google would not serve the account when Gemini was asked again (one sentence of Google's for a personal account and
+    // for a company one with no project): failed as that - a kind of its own, the reason as it was said - nothing added
+    answer = async () => Object.assign(is(false), { needs: 'refused', why: 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。' });
+    st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    gmLogin.end(st.json.job.id);
+    await new Promise((r) => setImmediate(r));
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.kind, lk.json.job.error, lk.json.job.added], ['failed', 'refused', 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。', undefined], JSON.stringify(lk.json.job));
+    assert.ok(!(await ids()).includes('gemini:code-assist'), 'refused: not added');
     // a project given while Gemini is still being asked (that look was asked with the old one): a new sign-in, not the one being checked
     answer = () => new Promise((r) => { release = r; });
     st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });

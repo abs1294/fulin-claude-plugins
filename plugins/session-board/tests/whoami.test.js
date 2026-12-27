@@ -190,6 +190,7 @@ function fakeGemini(how) {
           : how === 'out' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }) + '\n'
           : how === 'asks' ? '\nPlease visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?x=1\n\nEnter the authorization code: '
           : how === 'other' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'Internal error' } }) + '\n'
+          : how === 'refused' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp' } }) + '\n'
           : JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.' } }) + '\n'));
       }
     } };
@@ -223,6 +224,16 @@ test('Gemini: signed in when a conversation opens, signed out when it says the k
   const np = w.gemini();
   assert.deepStrictEqual([np.loggedIn, np.needs, np.kind, np.email], [false, 'project', '', '']);
   assert.match(np.why, /要另外指定 Google Cloud 專案才能用 Gemini/);
+  // Google's sentence for an account it will not serve (lib/gemini.js refusedAccount): not "an error the board does not
+  // know", shown cut and in English - known, and said as the sign-in says it; and not "a project is missing" either
+  // (needs 'refused', not 'project'): it may be a personal account, which no project helps
+  f = fakeGemini('refused'); w = geminiWho(f); w.gemini(); await w.settle(2000);
+  const nr = w.gemini();
+  assert.deepStrictEqual([nr.loggedIn, nr.needs], [false, 'refused']);
+  assert.strictEqual(nr.why, require('../lib/geminilogin').whyNot('migrate to the Antigravity').text);
+  assert.match(nr.why, /^Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。/);
+  assert.doesNotMatch(nr.why, /This client|no longer supported|If you are using/);
+  assert.strictEqual(w.geminiWhy(), null, 'known: nothing kept as "why it is not known"');
   f = fakeGemini('other'); w = geminiWho(f); w.gemini(); await w.settle(2000);
   assert.strictEqual(w.gemini(), null, 'another error: not "signed out"');
   // ...and why it is not known is kept, for the page to say what happened and not "it never answered" (review 2026-12-26)

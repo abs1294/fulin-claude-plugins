@@ -7307,6 +7307,8 @@ async function drawSettings() {
         if (j.state === 'starting') live.append(el('p', 'hint', '正在向 Gemini 要登入連結…'));
         else if (j.state === 'waiting') {
           if (j.note) live.append(el('div', 'banner warn', '⚠ ' + j.note));
+          // who can sign in here, before the trip to Google is made: a personal account is refused at the end of it, and the sign-in made stays Gemini's (lib/geminilogin.js whyNot)
+          { const w = el('p', '', '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。'); w.dataset.gmwho = '1'; live.append(w); }
           live.append(el('p', '', '在這台電腦或手機打開 Google 登入頁，用要給 Gemini 用的 Google 帳號登入。登入完，頁面會給一段代碼，貼到下面送出。連結 5 分鐘內有效。'));   /* (plain text, not .hint: the steps to take are never folded) */
           if (j.url) { const a = el('a', '', '打開 Google 登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.dataset.gmurl = '1'; const p = el('p', ''); p.append(a); live.append(p); }
           const row = el('div', 'pathrow'), inp = noMic(el('input')), go = el('button', 'btn', '送出代碼');
@@ -7346,7 +7348,7 @@ async function drawSettings() {
         } else {
           if (j.state === 'failed') {
             // the Google Cloud project: what a company, school or Workspace account and a Code Assist licence need on top of the sign-in
-            const prow = el('div', 'pathrow'), pin = noMic(el('input')), again = el('button', 'btn', j.kind === 'project' ? '用這個專案再登入' : '再試一次');
+            const prow = el('div', 'pathrow'), pin = noMic(el('input')), again = el('button', 'btn', j.kind === 'project' || j.kind === 'refused' ? '用這個專案再登入' : '再試一次');   /* (refused: Google will not serve the account - a company one may only lack the project, lib/geminilogin.js whyNot) */
             pin.placeholder = 'Google Cloud 專案 ID（例如 my-team-123；不需要就留空）'; pin.setAttribute('aria-label', 'Google Cloud 專案 ID'); pin.autocomplete = 'off'; pin.spellcheck = false;
             pin.value = kept; pin.dataset.gmproject = '1';
             again.type = 'button'; again.dataset.gmagain = '1';
@@ -7354,7 +7356,7 @@ async function drawSettings() {
             again.addEventListener('click', retry);
             pin.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) retry(); });
             prow.append(pin, again); area.append(prow);
-            area.append(el('p', 'hint', '公司、學校、Workspace 的 Google 帳號和 Code Assist 授權，要另外指定 Google Cloud 專案才能用 Gemini；個人的付費方案通常不用填。專案 ID 在 Google Cloud 主控台首頁的「專案資訊」。'));
+            area.append(el('p', 'hint', '公司、學校、Workspace 的 Google 帳號和 Code Assist 授權，要另外指定 Google Cloud 專案才能用 Gemini。個人的 Google 帳號填了也沒有用：Google 已經不讓個人登入 Gemini CLI。專案 ID 在 Google Cloud 主控台首頁的「專案資訊」。'));
           }
           row.append(back('關閉', null));
         }
@@ -7506,7 +7508,7 @@ async function drawSettings() {
     const whoTell = (d) => {
       if (!whoSay) return;
       const it = (d.sources || []).concat(d.queue || []).find((i) => i.provider === whoSay), name = provWord(whoSay);
-      if (it && it.who) { say(it.who.loggedIn ? name + ' 已經登入' + (it.inQueue === false ? '，可以加入佇列了' : '') : it.who.needs === 'project' ? name + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案' : name + ' 還沒登入', !it.who.loggedIn); whoSay = null; }   /* (needs: as the row says it - review 2026-12-27) */
+      if (it && it.who) { say(it.who.loggedIn ? name + ' 已經登入' + (it.inQueue === false ? '，可以加入佇列了' : '') : it.who.needs === 'project' ? name + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案' : it.who.needs === 'refused' ? name + ' 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）' : name + ' 還沒登入', !it.who.loggedIn); whoSay = null; }   /* (needs: as the row says it - review 2026-12-27; 'refused' is not said as a project missing: it may be a personal account) */
       else if (!it || !whoWaiting()) { say('還是問不到 ' + name + ' 有沒有登入', true); whoSay = null; }
     };
     const draw = (d, focus, focusAdd) => {
@@ -18114,7 +18116,7 @@ const stat = (item) => ((item.provider === 'codex' || item.provider === 'gemini'
 // the provider whose CLI was asked whether it is signed in, by name ('' : a Claude account - its row says so itself)
 const outWord = (item) => (item.provider === 'codex' ? 'Codex' : item.provider === 'gemini' ? 'Gemini' : item.provider === 'copilot' ? 'Copilot' : '');
 // out: that name, for the line said when it is signed out. Gemini's CLI does not say who is signed in: 已登入, no address
-const whoLine = (w, name, out, go) => { if (!w) return null; const t = w.loggedIn ? (w.kind !== undefined && !w.email && !w.kind ? '已登入' : '登入：' + whoText(w)) : out ? (w.needs === 'project' && go ? out + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案。按「' + go + '」，照畫面填專案 ID' : out + ' 還沒登入') : '';   /* (needs 'project': lib/whoami.js; go: the button on that row to give the project by - a row without one, an API key plan's, is not told to press it - review 2026-12-27) */ if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
+const whoLine = (w, name, out, go) => { if (!w) return null; const t = w.loggedIn ? (w.kind !== undefined && !w.email && !w.kind ? '已登入' : '登入：' + whoText(w)) : out ? (w.needs === 'project' && go ? out + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案。按「' + go + '」，照畫面填專案 ID' : w.needs === 'refused' && go ? out + ' 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）。按「' + go + '」，畫面會寫兩種帳號各自怎麼辦' : out + ' 還沒登入') : '';   /* (needs 'project': lib/whoami.js; 'refused': Google will not serve the account - a personal one or a company one with no project, so not told to fill in an ID; go: the button on that row to give the project by - a row without one, an API key plan's, is not told to press it - review 2026-12-27) */ if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
 function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
   if (at < 0 || to < 0 || to >= out.length) return out;

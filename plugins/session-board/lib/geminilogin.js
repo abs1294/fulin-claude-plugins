@@ -34,6 +34,7 @@ const { spawn: realSpawn } = require('child_process');
 const crypto = require('crypto');
 const { killTree, grouped } = require('./codexlogin');
 const { noted } = require('./endtree');
+const { refusedAccount } = require('./gemini');
 
 const LOGIN_MS = 12 * 60 * 1000;   // Gemini gives each of its two tries five minutes; a little over both
 const KEEP_MS = 5 * 60 * 1000;
@@ -43,12 +44,24 @@ const METHOD = 'oauth-personal';
 const plain = (s) => String(s || '').replace(/\u001b\[[0-9;?<>=]*[A-Za-z]/g, '');
 
 // Gemini's words for why the sign-in did not hold -> {kind, text}: what the page says, and what it offers next
-// (kind 'project': the field for the Google Cloud project)
+// (kind 'project': the field for the Google Cloud project; kind 'refused': Google will not serve the account - a
+// personal one, or a company one with no project: the field as well, but nowhere said as "a project is missing")
 function whyNot(message) {
   const m = String(message || '');
+  // An account Google will not serve in Gemini CLI, in Google's own sentence (lib/gemini.js refusedAccount has it whole,
+  // as measured): a personal one - free, Google AI Pro, Ultra, shut out of Gemini CLI since 2026-06-18 (Google's page on
+  // the end of Gemini Code Assist for individuals; the CLI's README) - or a company one with no Google Cloud project.
+  // The board showed that sentence cut at 200 characters, in English (asked 2026-12-27: "他寫這個是什麼意思"), so it is
+  // said in the reader's words, for both accounts. A kind of its own, not 'project': the page gives the field for the
+  // project (what the company account needs), but the lines that read "signed in at Google, a project still wanted"
+  // are for an account known to lack one - a personal account told that would be sent to fill in an ID that cannot
+  // help (review 2026-12-27). Looked for first: the same answer may carry words the lines below know (a tier, the project's name).
+  // "Sign in again with another account" is not offered: measured the same day, Gemini kept the refused sign-in and
+  // answered the next `authenticate` with this sentence at once, no address given - and it has no sign-out command.
+  if (refusedAccount(m)) return { kind: 'refused', text: 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用剛才那個登入。' };
   if (/Invalid Google Cloud Project ID/i.test(m)) return { kind: 'project', text: 'Google Cloud 專案 ID 的格式不對：要填的是專案 ID（英文小寫、數字和連字號，例如 my-team-123），不是全是數字的專案編號。改好再按一次登入' };
   if (/requires setting the GOOGLE_CLOUD_PROJECT/i.test(m)) return { kind: 'project', text: '這個 Google 帳號要另外指定 Google Cloud 專案才能用 Gemini（公司、學校、Workspace 帳號和 Code Assist 授權都要）。在下面填專案 ID，再按一次登入。剛才在 Google 登入的多半還留著，不用再登入一次；如果又出現登入連結，就照著再做一次' };
-  if (/not eligible|IneligibleTier|ineligible/i.test(m)) return { kind: 'project', text: 'Google 說這個帳號目前不能用 Gemini CLI（免費個人帳號已經不能用；公司或 Code Assist 的帳號要指定 Google Cloud 專案）。是公司或 Code Assist 的帳號就在下面填專案 ID 再登入一次；否則要換一個有方案的 Google 帳號' };
+  if (/not eligible|IneligibleTier|ineligible/i.test(m)) return { kind: 'project', text: 'Google 說這個帳號目前不能用 Gemini CLI（個人的 Google 帳號，不管免費、Google AI Pro 還是 Ultra，都已經不能用；公司或學校的帳號要指定 Google Cloud 專案）。是公司或學校的帳號就在下面填專案 ID 再登入一次；個人的帳號改加「Gemini · API key」方案' };
   if (/Failed to authenticate with user code|invalid_grant/i.test(m)) return { kind: 'code', text: '代碼兩次都沒通過（貼錯、貼不完整，或放太久過期了）。再按一次登入，用新的連結重新來' };
   if (/timed out/i.test(m)) return { kind: 'timeout', text: '五分鐘內沒有貼代碼，Gemini 把這次登入取消了。要的話再按一次登入' };
   return { kind: '', text: 'Gemini 沒登入成功' + (m ? '：' + m.slice(0, 200) : '') };
@@ -98,7 +111,9 @@ class GeminiLogin {
     p.on('exit', () => {
       job.proc = null;
       if (!this._live(job)) return;
-      const w = whyNot((job.err.split(/\r?\n/).map((s) => s.trim()).filter((s) => /error|fail|denied|requires|invalid|not eligible/i.test(s)).pop()) || '');
+      // (Google's refusal of the account is known wherever it stands in what was printed: the CLI prints the failed
+      // request as an object, the sentence in pieces over several lines)
+      const w = whyNot(refusedAccount(job.err) ? job.err : (job.err.split(/\r?\n/).map((s) => s.trim()).filter((s) => /error|fail|denied|requires|invalid|not eligible/i.test(s)).pop()) || '');
       this._end(job, 'failed', w.text, w.kind);
     });
     job.timer = setTimeout(() => { if (this._live(job)) { this._kill(job); this._end(job, 'failed', '太久沒有完成登入，已經取消；要的話再按一次登入', 'timeout'); } }, LOGIN_MS);

@@ -41,6 +41,11 @@ const CX_CODE = 'AB12-CD3EF';
 // (null: it has not said yet). Gemini: the first code pasted meets an account that needs a Google Cloud project
 // (Gemini's own words, put through the board's own wording), the next one is taken. Codex: st.cxEnd() is its CLI
 // finishing the sign-in. Each tells the board the way the real ones do (onSignedIn, set by server.js).
+// Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1); what the board says
+// for it; and what the panel says, with the link, of who can sign in here
+const GOOGLE = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
+const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用剛才那個登入。';
+const WHO = '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。';
 function stand(st) {
   const is = (v) => (v === null ? null : { loggedIn: v, kind: '', email: '', plan: '' });
   const view = (j) => (j ? { id: j.id, provider: 'gemini', state: j.state, url: j.url, note: '', error: j.error, kind: j.kind } : null);
@@ -52,7 +57,9 @@ function stand(st) {
       const j = st.cur && st.cur.id === id ? st.cur : null;
       if (!j || j.state !== 'waiting') return { ok: false, error: '這個登入已經結束，請重新按登入' };
       st.seen.push(['code', id, code]);
-      if (!st.needsProjectSaid) { st.needsProjectSaid = true; const w = whyNot('This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.'); j.state = 'failed'; j.error = w.text; j.kind = w.kind; }
+      // (st.refuse: Google's own sentence for an account it will not serve, as the CLI hands it back)
+      if (st.refuse) { const w = whyNot(GOOGLE); j.state = 'failed'; j.error = w.text; j.kind = w.kind; }
+      else if (!st.needsProjectSaid) { st.needsProjectSaid = true; const w = whyNot('This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.'); j.state = 'failed'; j.error = w.text; j.kind = w.kind; }
       else j.state = 'checking';
       return { ok: true, job: view(j) };
     },
@@ -69,7 +76,8 @@ function stand(st) {
   st.cxEnd = () => { st.cx.state = 'done'; st.cxIn = true; cxLogin.onSignedIn(st.cx.id); };
   // (st.slow: asked again - 重新檢查, a project changed - a CLI has no answer for that long, as the real ones have none for seconds)
   const held = (k) => !!(st.hold && st.hold[k] > Date.now());
-  const gm = () => (held('gemini') ? null : st.gmNeeds ? Object.assign(is(false), { needs: 'project', why: 'made-up' }) : is(st.gmIn));   // (st.gmNeeds: Google signed in, a Google Cloud project still wanted)
+  // (st.gmNeeds: Google signed in, a Google Cloud project still wanted; st.gmRefused: Google will not serve the account)
+  const gm = () => (held('gemini') ? null : st.gmRefused ? Object.assign(is(false), { needs: 'refused', why: REF }) : st.gmNeeds ? Object.assign(is(false), { needs: 'project', why: 'made-up' }) : is(st.gmIn));
   const who = { claude: () => null, codex: () => (held('codex') ? null : is(st.cxIn)), gemini: gm, geminiKept: gm, geminiAnswer: async () => is(st.gmIn), settle: () => Promise.resolve(),
     forget: (k) => { st.forgot.push(k); if (st.slow) st.hold[k] = Date.now() + st.slow; }, forgetClaude() {} };
   return { gmLogin, cxLogin, who };
@@ -110,6 +118,9 @@ const panel = (p) => p.evaluate(() => {
     again: again ? again.textContent : '',
     note: note && shown(note) ? note.textContent : '', noteFolds: !!(note && (note.classList.contains('hint') || note.querySelector('.help-more'))),
     cxCode: cx && shown(cx) ? cx.textContent : '',
+    // who can sign in here, and the reason a sign-in failed: their words, drawn, and whether they could be folded away
+    who: (() => { const k = area.querySelector('[data-gmwho]'); return k ? { text: k.textContent, shown: shown(k), folds: k.classList.contains('hint') || !!k.dataset.fold || k.classList.contains('help-fold') } : null; })(),
+    warn: (() => { const k = area.querySelector('.banner.warn'); return k && shown(k) ? { text: k.textContent, folds: !!k.dataset.fold || k.classList.contains('help-fold') } : null; })(),
     sw: (() => { const k = area.querySelector('[data-gmswitch]'); return k ? { text: k.textContent, shown: shown(k), folds: k.classList.contains('hint') || !!k.querySelector('.help-more') } : null; })(),
     buttons: btns.map((x) => x.textContent),
     plain: btns.filter((x) => getComputedStyle(x).backgroundColor === bgOf(x) || getComputedStyle(x).backgroundColor === 'rgba(0, 0, 0, 0)').map((x) => x.textContent),
@@ -203,6 +214,8 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // what it changes in the user's own Gemini is said before the code is sent (the CLI writes the Google sign-in into its settings)
     assert.ok(d.sw && d.sw.shown && !d.sw.folds, 'said, and never folded: ' + JSON.stringify(d.sw));
     assert.match(d.sw.text, /登入完成後，這台電腦的 Gemini CLI 會改用這個 Google 帳號（原本設成用 API key 或 Vertex 的話，會被換成 Google 帳號登入）/);
+    // who can sign in here is said with the link, before the trip to Google is made
+    assert.deepStrictEqual(d.who, { text: WHO, shown: true, folds: false }, 'said with the link, in plain text');
     assert.ok(d.code && d.code.shown && d.code.label === 'Google 頁面給的代碼', 'a field for the code');
     assert.deepStrictEqual(d.buttons, ['送出代碼', '取消']);
     assert.deepStrictEqual(d.plain, [], 'every button has a colour of its own');
@@ -239,6 +252,7 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.ok(d.project && d.project.shown && d.project.value === '' && d.project.label === 'Google Cloud 專案 ID');
     assert.strictEqual(d.again, '用這個專案再登入');
     assert.match(d.text, /專案 ID 在 Google Cloud 主控台首頁的「專案資訊」/, 'where the ID is found is said');
+    assert.doesNotMatch(d.text, /個人的付費方案通常不用填/, 'a personal account is not told it can sign in');
     assert.deepStrictEqual(d.plain, []); assert.deepStrictEqual(d.over, []); assert.ok(d.wide <= 1, 'not wider than the window: ' + d.wide);
     assert.strictEqual(d.mics, 0);
     assert.deepStrictEqual(await queueIds(), ['claude:default'], 'the sign-in did not go through: not added');
@@ -316,6 +330,50 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.doesNotMatch(q.text, /還沒登入|未登入/, q.text);
     assert.strictEqual(q.go, null);
     assert.deepStrictEqual(st.cxSeen, [['start']]);
+    assert.deepStrictEqual(errs, [], 'no page errors');
+  } finally { await o.close(); }
+});
+
+// An account Google will not serve in Gemini CLI: it says so at the end of the sign-in, in one sentence of its own for
+// two accounts - a personal one (shut out since 2026-06-18) and a company one with no Google Cloud project (asked
+// 2026-12-27, with that sentence cut at 200 characters on the page: "他寫這個是什麼意思"). The page says why for both,
+// whole, in the reader's words, with the field for the project; it does not offer signing in again with another
+// account (Gemini keeps the refused sign-in: measured); nothing is added.
+for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 'a computer' }, { w: 390, touch: true, name: 'a phone' }]) test('Google will not serve this account: the page says why for both kinds of account and gives the field for the project, ' + view.name + ', ' + kind, async (t) => {
+  if (!pw) return t.skip('no playwright');
+  const st = { gmIn: false, cxIn: false, n: 0, cn: 0, cur: null, cx: null, seen: [], cxSeen: [], forgot: [], needsProjectSaid: false, refuse: true };
+  const o = await open(kind, view, st);
+  if (!o) return t.skip('no ' + kind + ' here');
+  const { p, errs } = o;
+  try {
+    await p.goto('http://127.0.0.1:' + o.port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('#homeAsk', { timeout: 20000 });
+    await p.evaluate(async () => { await api('/api/accounts', { queue: [{ provider: 'claude', accountId: 'default', enabled: true }] }); await api('/api/config', { geminiProject: '' }); });
+    await p.evaluate(() => goPlace('settings'));
+    await p.waitForFunction(() => [...document.querySelectorAll('button')].some((x) => /加入帳號/.test(x.textContent)), null, { timeout: 20000 });
+    await p.locator('button:text("加入帳號")').first().evaluate((x) => x.click());
+    await p.waitForSelector('[data-addkind="gemini"]', { state: 'attached', timeout: 8000 });
+    await p.locator('[data-addkind="gemini"]').first().evaluate((x) => x.click());
+    await p.waitForSelector('button[aria-label="登入並加入：' + ROW + '"]', { state: 'attached', timeout: 12000 });
+    await p.locator('button[aria-label="登入並加入：' + ROW + '"]').first().evaluate((x) => x.click());
+    await p.waitForSelector('[data-gmcode]', { state: 'attached', timeout: 8000 });
+    await p.locator('[data-gmcode]').first().evaluate((x) => { x.value = '4/0Amade-up_code'; x.dispatchEvent(new Event('input', { bubbles: true })); });
+    await p.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === '送出代碼'); b.click(); });
+    await p.waitForSelector('.acct-login .banner.warn', { state: 'attached', timeout: 8000 });
+    const d = await panel(p);
+    // (the whole text equal: nothing of it is cut; a banner is never folded)
+    assert.deepStrictEqual(d.warn, { text: '⚠ ' + REF, folds: false }, 'why, for both kinds of account: whole, not folded');
+    assert.doesNotMatch(d.text, /This client|no longer supported|If you are using|GOOGLE_CLOUD_PROJECT/, 'none of Google\'s sentence: ' + d.text);
+    // the company account's way on is there to take: the field, and the button that signs in with it
+    assert.ok(d.project && d.project.shown && d.project.value === '' && d.project.label === 'Google Cloud 專案 ID', JSON.stringify(d.project));
+    assert.strictEqual(d.again, '用這個專案再登入');
+    // ...and nothing on the panel tells a personal account otherwise, or offers what cannot be done
+    assert.match(d.text, /個人的 Google 帳號填了也沒有用：Google 已經不讓個人登入 Gemini CLI。/, d.text);
+    assert.doesNotMatch(d.text, /個人的付費方案通常不用填|再試一次/, d.text);
+    assert.deepStrictEqual(d.buttons.filter((x) => x !== '用這個專案再登入'), ['關閉'], JSON.stringify(d.buttons));
+    assert.deepStrictEqual(d.plain, [], 'every button has a colour of its own');
+    assert.deepStrictEqual(d.over, [], 'nothing runs out of the window'); assert.ok(d.wide <= 1, 'the page is not wider than the window: ' + d.wide);
+    assert.deepStrictEqual(await p.evaluate(async () => (await api('/api/accounts')).data.queue.map((i) => i.id)), ['claude:default'], 'refused: not added');
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally { await o.close(); }
 });
@@ -417,7 +475,18 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.match(wants[0], /Gemini 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案。按「登入並加入」，照畫面填專案 ID/, wants[0]);
     assert.ok(/Gemini 還沒登入/.test(wants[1]) && !/還不能用|照畫面填專案/.test(wants[1]) && /這個方案用 API key/.test(wants[1]), wants[1]);
     assert.deepStrictEqual((await addRows(p)).map((r) => r.buttons.map((b) => b.text)), [['重新檢查', '登入並加入'], ['重新檢查']]);
-    st.gmNeeds = false; st.forgot.length = 0;
+    // Google will not serve the account (a personal one, or a company one with no project - it does not say which): not
+    // said as "a project is missing", which would send a personal account to fill in an ID that cannot help (review 2026-12-27)
+    st.gmNeeds = false; st.gmRefused = true;
+    await press('button[aria-label="重新檢查登入了沒：' + KEY + '"]');
+    await toast(/^Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）$/);
+    await p.waitForSelector('[data-recheck="gemini"]', { state: 'attached', timeout: 8000 });
+    const refs = await p.evaluate(([a, b]) => [a, b].map((n) => document.querySelector('button[aria-label="重新檢查登入了沒：' + n + '"]').parentElement.textContent), [ROW, KEY]);
+    assert.ok(refs[0].includes('Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）。按「登入並加入」，畫面會寫兩種帳號各自怎麼辦'), refs[0]);
+    assert.doesNotMatch(refs[0], /Google 帳號登入了，但還缺 Google Cloud 專案|照畫面填專案 ID|Gemini 還沒登入/, refs[0]);
+    assert.ok(/Gemini 還沒登入/.test(refs[1]) && !/還不能用|畫面會寫/.test(refs[1]) && /這個方案用 API key/.test(refs[1]), refs[1]);
+    assert.deepStrictEqual((await addRows(p)).map((r) => r.buttons.map((b) => b.text)), [['重新檢查', '登入並加入'], ['重新檢查']]);
+    st.gmRefused = false; st.forgot.length = 0;
     // 重新檢查, still not signed in: its CLI is asked again (being asked meanwhile), and what it said is said
     st.slow = 2500;
     await press('button[aria-label="重新檢查登入了沒：' + KEY + '"]');
@@ -549,6 +618,17 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.ok(/Gemini 還沒登入/.test(needsKey) && !/還不能用|照畫面填專案/.test(needsKey) && /這個方案用 API key/.test(needsKey), needsKey);
     assert.doesNotMatch(needs.text, /Gemini 還沒登入/, needs.text);
     assert.deepStrictEqual(needs.go, { text: '登入', off: false, label: '登入 Gemini' });
+    // ...and when Google will not serve the account: said as that, for both kinds of account, with 登入 to read why by
+    st.gmNeeds = false; st.gmRefused = true;
+    await p.evaluate(() => goPlace('new'));
+    await p.evaluate(() => goPlace('settings'));
+    await p.waitForSelector('[data-gmlogin]', { state: 'attached', timeout: 20000 });
+    await p.waitForFunction(() => [...document.querySelectorAll('.ar-who')].some((x) => /Google 沒讓這個帳號登入/.test(x.textContent)), null, { timeout: 20000 });
+    const ref = await queueRow(p, 'gemini');
+    assert.ok(ref.text.includes('Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）。按「登入」，畫面會寫兩種帳號各自怎麼辦'), ref.text);
+    assert.doesNotMatch(ref.text, /Google 帳號登入了，但還缺 Google Cloud 專案|照畫面填專案 ID|Gemini 還沒登入/, ref.text);
+    assert.deepStrictEqual(ref.go, { text: '登入', off: false, label: '登入 Gemini' });
+    st.gmRefused = false; st.gmNeeds = true;
     // Codex the same: 登入 on the ChatGPT plan's line, none on the API key plan's - how the key is handed over instead
     const cxLines = await p.evaluate(() => [...document.querySelectorAll('button[data-qact="up"][data-qid^="codex:"]')].map((b) => { const row = b.parentElement, k = row.querySelector('[data-keyhow]'); return { id: b.dataset.qid, go: !!row.querySelector('[data-cxlogin]'), how: k ? k.textContent : '', folds: !!(k && (k.classList.contains('hint') || k.querySelector('.help-more'))), over: row.getBoundingClientRect().right > document.documentElement.clientWidth + 1 }; }));
     assert.deepStrictEqual(cxLines.map((x) => [x.id, x.go, !!x.how, x.folds, x.over]), [['codex:plus', true, false, false, false], ['codex:api-key', false, true, false, false]], JSON.stringify(cxLines));

@@ -810,7 +810,7 @@ function createServer(token, port, deps = {}) {
       dropAdd('gemini', id);
       let said = null; if (!w) try { said = who.geminiWhy ? who.geminiWhy() : null; } catch (e) {}
       setAfter('gemini', id, w && w.loggedIn === false
-        ? { state: 'failed', kind: w.needs === 'project' ? 'project' : '', error: w.why || 'Google 那邊登入好了，但 Gemini 還是開不了對話。公司、學校或 Code Assist 的帳號，在下面填 Google Cloud 專案 ID 再登入一次；不是的話直接再試一次' }
+        ? { state: 'failed', kind: w.needs === 'project' || w.needs === 'refused' ? w.needs : '', error: w.why || 'Google 那邊登入好了，但 Gemini 還是開不了對話。公司、學校或 Code Assist 的帳號，在下面填 Google Cloud 專案 ID 再登入一次；不是的話直接再試一次' }
         : { state: 'failed', kind: '', error: said && said.why === 'error' && said.text
           ? 'Google 那邊登入好了，但 Gemini 開對話時回了一個看板不認得的錯誤：「' + said.text + '」。看板不能確定它能用，所以沒有當成登入完成。照這個錯誤處理後按「再試一次」'
           : said && (said.why === 'left' || said.why === 'start')
