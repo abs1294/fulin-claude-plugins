@@ -50,7 +50,9 @@ const matcherHit = (matcher, subject) => {
 // converted one would.
 function hooksFor(homeDir, event, cwd = '', o = {}) {
   const seen = new Set();
-  return P.hookSources(homeDir, cwd, cwd ? 'all' : 'personal').filter((h) => {
+  // (a folder this provider is not to act on: the personal hooks alone - P.actingCwd)
+  const layer = P.actingCwd(homeDir, cwd, o.provider);
+  return P.hookSources(homeDir, layer, layer ? 'all' : 'personal').filter((h) => {
     if (h.event !== event || !h.handler) return false;
     const type = h.handler.type || 'command';
     if (type === 'command' && !h.handler.command) return false;
@@ -181,8 +183,15 @@ function hookCommand(homeDir, h, report) {
   }
   return { command, root };
 }
-function hookEnv(h, payload, provider, root) {
-  const env = Object.assign({}, process.env, {
+// The settings env rides with it (measured 2026-12-27, a real agy turn: a hook agy ran itself had the project's settings
+// env - the board puts it on the CLI's process - while the UserPromptSubmit the board ran for it had none of it; in
+// Claude every hook has it). Settings env only, never a provider's MCP secrets; PATH stays the board's own, as it does
+// for the CLI (lib/chat.js _turnRunBody).
+function hookEnv(homeDir, h, payload, provider, root) {
+  let settings = {};
+  try { settings = P.envFor(homeDir, P.actingCwd(homeDir, payload.cwd || '', provider), 'hook') || {}; } catch (e) { settings = {}; }
+  const env = Object.assign({}, process.env, settings, {
+    PATH: process.env.PATH,
     CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd || '',
     SESSION_BOARD_HOOK_PROVIDER: provider || '',
     SESSION_BOARD_HOOK_PROXY: '1',
@@ -240,7 +249,7 @@ function failText(h, event, status, stderr) {
 }
 function spawnHandler(homeDir, h, event, payload, o, detached) {
   const p = spawn(process.execPath, ['-e', HANDLER_RUNNER], {
-    env: hookEnv(h, payload, o.provider, snapshotRoot(homeDir, h)),
+    env: hookEnv(homeDir, h, payload, o.provider, snapshotRoot(homeDir, h)),
     cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
     windowsHide: true, ...(detached ? { detached: true, stdio: ['pipe', 'ignore', 'ignore'] } : {}),
   });
@@ -266,7 +275,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
         continue;
       }
       const a = HookHandlers.runHandlerSync(handlerSpec(homeDir, h, o), payload,
-        { provider: o.provider, cwd: payload.cwd, env: hookEnv(h, payload, o.provider, snapshotRoot(homeDir, h)) });
+        { provider: o.provider, cwd: payload.cwd, env: hookEnv(homeDir, h, payload, o.provider, snapshotRoot(homeDir, h)) });
       out.ran++;
       if (a.error) out.errors.push('hook ' + h.label + ' ' + event + '：' + a.error);
       out.contexts.push(...a.contexts);
@@ -278,7 +287,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
     if (h.handler.async || h.handler.asyncRewake) {
       // Background, output cannot block or inject (ledger says so).
       try {
-        const child = hookProc(h, command, { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+        const child = hookProc(h, command, { env: hookEnv(homeDir, h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
         child.on('error', () => {});
         try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
         child.unref();
@@ -290,7 +299,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
     try {
       run = hookProc(h, command, {
         input: JSON.stringify(payload), encoding: 'utf8',
-        env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+        env: hookEnv(homeDir, h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
         timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024,
       }, true);
     } catch (e) {
@@ -352,7 +361,7 @@ function runHooks(homeDir, event, payload, o = {}) {
       if (h.handler.async || h.handler.asyncRewake) {
         const { command, root } = hookCommand(homeDir, h);
         try {
-          const child = hookProc(h, command, { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+          const child = hookProc(h, command, { env: hookEnv(homeDir, h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
           child.on('error', () => {});
           try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
           child.unref();
@@ -364,7 +373,7 @@ function runHooks(homeDir, event, payload, o = {}) {
       let p;
       try {
         p = hookProc(h, command, {
-          env: hookEnv(h, payload, o.provider, root),
+          env: hookEnv(homeDir, h, payload, o.provider, root),
           cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
         });
       } catch (e) { resolve({ error: String((e && e.message) || e).slice(0, 160) }); return; }

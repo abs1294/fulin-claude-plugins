@@ -292,9 +292,10 @@ const unknownProviderHint = (provider) => '看板不認得「' + String(provider
 // The providers the board converts the Claude setup for and proxies hooks around (lib/portability.js, lib/boardhooks.js):
 // skills/agents/commands/hooks/CLAUDE.md sync and its AI integration, CLAUDE.local.md and settings env put into a turn,
 // plugin bin on PATH, plugin monitors, the Claude-shaped transcript copy hooks read, board-fired hooks, the unknown-tool
-// ledger. Antigravity is not one in this version: none of that is done for it (lib/portability.js asked about a
-// provider it does not know converts for Codex and Copilot - which is why it is never asked about one).
-const CONVERTED_PROVIDERS = ['codex', 'copilot', 'gemini'];
+// ledger. Antigravity is one since 0.108.0 (2026-12-27). A provider not on the list has none of that done for it
+// (lib/portability.js asked about a provider it does not know converts nothing, and says so).
+const SYNC_REASONS_SAID = 6;   // how many reasons a sync note spells out for a provider the ledger has no column for
+const CONVERTED_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isConverted = (provider) => CONVERTED_PROVIDERS.includes(provider);
 // ... whose compactions the board can count (they say when one happens). Gemini and Antigravity say nothing of the
 // kind (none was seen from agy), so their count is unknown - not a 0.
@@ -443,7 +444,7 @@ class Channels {
     this.geminiBin = opts.geminiBin || (() => Gemini.findGemini());
     this.geminiSync = opts.geminiSync || syncFor('gemini');
     // Antigravity conversations (provider: 'antigravity', 2026-12-27): where agy is, asked at every send as the others.
-    // No sync of its own: the board converts nothing for it in this version (CONVERTED_PROVIDERS).
+    this.agySync = opts.agySync || syncFor('antigravity');
     this.agyBin = opts.agyBin || (() => Antigravity.findAgy());
     this.claudeSync = opts.claudeSync || syncFor('claude');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
@@ -903,7 +904,7 @@ class Channels {
   // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
   integratePortability(provider, cwd, o = {}) {
     if (!isTurnProvider(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
-    if (!isConverted(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });   // nothing is converted for it (Antigravity): nothing to integrate, and lib/portability.js is not asked about a provider it would take for Codex and Copilot
+    if (!isConverted(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });   // a provider nothing is converted for: nothing to integrate, and lib/portability.js is not asked about one it would take for Codex and Copilot
     // One at a time, but each (provider, folder) its own: the same pair in flight is shared;
     // another pair waits its turn behind it instead of being handed the first one's result
     // (review 2026-12-12: a manual switch to Copilot during a Codex integration got the
@@ -924,7 +925,13 @@ class Channels {
       if (!report.conflicts || !report.conflicts.length) return { merged: [], failed: [], conflicts: 0 };
       let temp = null;
       try {
-        const ask = o.ask || this.portabilityAsk || ((prompt) => {
+        // Antigravity: not in a conversation of its own. A session's plan mode does not keep agy from writing files
+        // (measured, lib/antigravity.js), so the one question is asked the way 順便問 asks it - a run started in the
+        // board's folder where every tool is refused (lib/hookhandlers.js judgeCwd), the prompt whole, the answer as text.
+        const askAgy = (prompt) => require('./aside').askOnce('antigravity', cwd || this.homeDir, prompt,
+          { home: this.homeDir, bin: this.agyBin() || undefined, env: require('./keep').cleanEnv(process.env), spawn: o.spawn, timeLimit: o.timeoutMs || 5 * 60000 })
+          .then((r) => { if (!r || !r.ok) throw new Error((r && r.error) || 'Antigravity 沒有回答'); return r.answer; });
+        const ask = o.ask || this.portabilityAsk || (provider === 'antigravity' ? askAgy : null) || ((prompt) => {
           if (!temp) { temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' }); temp.boardInternal = true; }   // read-only, no sync of its own (effectiveMode, _turnRun)
           return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
         });
@@ -1529,11 +1536,16 @@ class Channels {
       spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId', accessField: 'geminiAccess',
     };
     // Antigravity (2026-12-27): the same ACP path, its own half (lib/antigravity.js). Its argv is `acp` alone - plus the
-    // ask-nothing flag for a conversation the board runs at full access. No model is sent (a model stored on the
-    // conversation is not agy's to be given in this version), and nothing is synced: sync answers an empty report.
+    // ask-nothing flag for a conversation the board runs at full access. What the argv cannot carry rides in the
+    // session: the MCP servers Claude's settings name (mcp - handed to session/new|load, never written into agy's
+    // files) and the model (model - session/set_model once the session is open: one of agy's own stored on the
+    // conversation, else Claude's settings model through the mapping; '' leaves agy's own choice). Neither for the
+    // board's own integration conversation.
     if (c.provider === 'antigravity') return {
-      word: 'Antigravity', bin: () => this.agyBin(), sync: () => ({ synced: [], skipped: [], errors: [] }), hint: Antigravity.INSTALL_HINT,
+      word: 'Antigravity', bin: () => this.agyBin(), sync: () => this.agySync(c.cwd), hint: Antigravity.INSTALL_HINT,
       rpc: 'acp', acp: ACP_OF.antigravity, args: (access) => Antigravity.argsFor({ access }),
+      mcp: () => (c.boardInternal ? {} : Portability.antigravityMcp(this.homeDir, c.cwd)),
+      model: () => (c.boardInternal ? '' : c.model && /^gemini-[A-Za-z0-9._-]{1,70}$/.test(c.model) ? c.model : Portability.antigravityModel(this.homeDir, c.cwd, this.portabilityModelMap() || {})),
       normalize: (e, pending) => Antigravity.normalizeAcp(e, pending), flush: (pending) => Antigravity.flushPending(pending),
       spawnPlan: Antigravity.spawnPlan, isQuotaError: Antigravity.isQuotaError, idField: 'agySessionId', accessField: 'agyAccess',
     };
@@ -1594,12 +1606,12 @@ class Channels {
   // to the provider's own path; it never blocks a turn.
   _boardTranscript(c) {
     if (!isTurnProvider(c.provider)) return '';
-    if (!isConverted(c.provider)) return '';   // read by converted and board-fired hooks only: Antigravity has neither
+    if (!isConverted(c.provider)) return '';   // read by converted and board-fired hooks only
     try {
       return Transcript.writeBoardTranscript({
         stateDir: Portability.statePaths(this.homeDir).stateDir,
         provider: c.provider, sessionId: c.sessionId, cwd: c.cwd, log: c.log || [],
-        entrySessionId: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+        entrySessionId: c.threadId || c.copilotSessionId || c.geminiSessionId || c.agySessionId || c.sessionId,
         toolMap: Portability.TOOL_MAP, claudeTools: Portability.CLAUDE_TOOLS,
       });
     } catch (e) { return ''; }
@@ -1618,7 +1630,8 @@ class Channels {
     if (lost.length) { c.yoursAt = 0; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
-  // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's
+  // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's - and Antigravity's, which has no event for a
+  // prompt either (Portability.boardFires) -
   // UserPromptSubmit runs here, before the prompt is sent - every entrance
   // (page, schedule, LINE, collaboration, handoff) comes through send(), so
   // this one place covers them all. The board's own integration conversation
@@ -1628,13 +1641,13 @@ class Channels {
   // Async (#31): a slow UserPromptSubmit hook must not freeze the board's
   // main thread in spawnSync. Sequential, first block decides.
   async _proxyPrompt(c, text) {
-    if (c.provider !== 'copilot' || this.portabilityHooks() === false) return { contexts: [] };
+    if (!Portability.boardFires('UserPromptSubmit', c.provider) || this.portabilityHooks() === false) return { contexts: [] };
     if (c.boardInternal && !c.verifyMode) return { contexts: [] };
     try {
       return await BoardHooks.runHooks(this.homeDir, 'UserPromptSubmit', {
-        session_id: c.copilotSessionId || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
+        session_id: c[this._adapter(c).idField] || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
         hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
-      }, { provider: 'copilot', sequential: true, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
+      }, { provider: c.provider, sequential: true, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
     } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
   }
   // PostToolUseFailure (all three) and Codex Notification: fired async from
@@ -1642,9 +1655,9 @@ class Channels {
   // running turn's process cannot take it in mid-turn (ledger says so).
   _proxyEvent(c, event, payload) {
     if (this.portabilityHooks() === false || (c.boardInternal && !c.verifyMode)) return;
-    if (!isConverted(c.provider)) return;   // no hooks fired around Antigravity in this version: its tool names are not mapped to Claude's, and a prompt hook has no CLI of its to judge by (lib/hookhandlers.js)
+    if (!isConverted(c.provider)) return;
     const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
-      session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+      session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.agySessionId || c.sessionId,
       transcript_path: this._boardTranscript(c), cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
     }, payload), { provider: c.provider, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} }).then((r) => {
       if (r.contexts.length) {
@@ -1668,10 +1681,10 @@ class Channels {
   // internal/verify conversations, and a monitor that dies is said once.
   _startMonitors(c) {
     if (!isTurnProvider(c.provider) || c.boardInternal || c.verifyMode) return;
-    if (!isConverted(c.provider)) return;   // plugin monitors come with the conversion: not for Antigravity in this version
+    if (!isConverted(c.provider)) return;   // plugin monitors come with the conversion
     this._reapMonitorOrphans();
     let specs;
-    try { specs = Portability.monitorSpecs(this.homeDir, c.cwd); } catch (e) { return; }
+    try { specs = Portability.monitorSpecs(this.homeDir, c.cwd, c.provider); } catch (e) { return; }
     // Reconcile with the spec every turn: disabled/removed monitors stop,
     // new ones start, signal-killed ones (exitCode null, signalCode set)
     // restart. Only-add was red team round 4.
@@ -1708,7 +1721,7 @@ class Channels {
         const sh = Shell.findShell();
         const p = noted(spawn)(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd, 'monitor')) });   // settings env, never a provider's MCP secrets
+          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, Portability.actingCwd(this.homeDir, c.cwd, c.provider), 'monitor')) });   // settings env, never a provider's MCP secrets
         if (process.platform !== 'win32') p._boardGroup = true;
         let buf = '';
         p.stdout.setEncoding('utf8');
@@ -1881,11 +1894,11 @@ class Channels {
     return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
   }
   _turnRun(c, bin, text, yours, imgFiles, qid) {
-    // Only the Copilot prompt proxy is async (#31); other providers keep
+    // Only the prompt proxy (Copilot, Antigravity) is async (#31); other providers keep
     // the synchronous turn start their callers expect.
-    if (c.provider === 'copilot' && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
+    if (Portability.boardFires('UserPromptSubmit', c.provider) && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
       && BoardHooks.hooksFor(this.homeDir, 'UserPromptSubmit', c.cwd || '',
-        { promptHooks: this.portabilityPromptHooks() !== false }).length) {
+        { provider: c.provider, promptHooks: this.portabilityPromptHooks() !== false }).length) {
       // this turn's own ticket (review 2026-12-22): a stop cancels this one only - a message sent after the stop
       // starts its own proxy with its own ticket, and cannot revive the cancelled one by resetting a shared flag
       // It carries its message: a stop tells it unsent right there, ahead of what queued behind it, under the id it
@@ -1915,6 +1928,16 @@ class Channels {
     // notes are 'error' events, which its ask() takes as the turn failing before any
     // answer - every real integration failed that way (review 2026-12-12, measured) -
     // and it needs nothing synced to answer with a merged file.
+    // (Antigravity: is the turn refused for what the sync left on disk - see below. Asked once, after the sync, by
+    // the sync's own note too: it does not say the turn goes on when it does not)
+    let agyLeft = null;
+    const heldLeft = () => {
+      if (agyLeft === null) {
+        if (c.provider !== 'antigravity') agyLeft = '';
+        else try { agyLeft = Portability.agyHeldLeft(this.homeDir, c.cwd); } catch (e) { agyLeft = String((e && e.message) || e).slice(0, 160) || '檢查不了'; }
+      }
+      return agyLeft;
+    };
     if (!c.boardInternal) try {
       const r = ad.sync();
       // Errors, plus how much of the Claude setup could not cross over (the
@@ -1922,7 +1945,13 @@ class Channels {
       // never blocking the turn (2026-12-11).
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
-      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）' : '';
+      // (the ledger is drawn for the providers lib/assets.js lists. One it has no column for - Antigravity, 0.108.0 - is
+      // not sent there to find nothing: its reasons are said here, the first few in full and the rest counted)
+      const inLedger = require('./assets').PROVIDERS.includes(c.provider);
+      const reasons = left ? (r.skipped || []).concat(r.degraded || []).map((x) => String(x)) : [];
+      const partial = !left ? '' : inLedger ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）'
+        : 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '：' + reasons.slice(0, SYNC_REASONS_SAID).map((x, i) => '（' + (i + 1) + '）' + x).join(' ')
+          + (left > SYNC_REASONS_SAID ? ' …另外還有 ' + (left - SYNC_REASONS_SAID) + ' 項' : '') + '（設定裡的清冊還沒有 ' + ad.word + ' 那一欄，所以原因列在這裡）';
       // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
       // time, not skipped (2026-12-12): this turn is the first that needs the
       // provider, so it starts the integration in the background and goes on -
@@ -1931,7 +1960,7 @@ class Channels {
       const conflicts = r && r.conflicts ? r.conflicts : [];
       const merging = conflicts.length ? '你手寫的 ' + conflicts.map((x) => x.dest).join('、') + ' 跟轉換過去的設定在同一個位置，正在請 ' + ad.word + ' 自主整合兩份（原檔會先備份成 .bak，整合好或失敗都會在這裡說）' : '';
       const said = [failed, partial, merging].filter(Boolean).join('；');
-      const note = said ? said + '，這次先照常進行' : '';
+      const note = said ? said + (heldLeft() ? '' : '，這次先照常進行') : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
       // (integratePortability shares the same provider+folder in flight and queues another;
       // the integration conversation itself never syncs, so this cannot recurse)
@@ -1943,6 +1972,20 @@ class Channels {
         }).catch(() => {});
       }
     } catch (e) {}
+    // Antigravity asks nobody about trust, and loads the hooks file in the board's project plugin folder by itself as it
+    // starts. In a folder Claude was not told to trust that file may hold the guard alone - looked at here as it is on
+    // disk (Portability.agyHeldLeft), whatever the sync above managed: a file left from when the folder was trusted,
+    // which the sync could not rewrite or take away, would have the project's commands run. The turn is not started.
+    if (c.provider === 'antigravity') {
+      const left = heldLeft();
+      if (left) {
+        const why = '這個資料夾在 Claude 還沒按過「信任這個資料夾」，而看板替 Antigravity 放專案 hooks 的那個檔（' + left + '）現在的內容不是只有看板自己的守門：可能是信任時轉過去的專案 hook 還留著、檔案讀不懂、或不是看板寫的，看板這次也改不掉。Antigravity 一啟動就會讀它，所以這一則沒有送出。把那個檔刪掉，或在 Claude 開一次這個資料夾並按信任，再送一次';
+        this._turnLog(c, { role: 'error', text: why });
+        this._emit(c, { type: 'error', text: why });
+        this._setState(c, 'off');
+        return { blocked: true, error: why };
+      }
+    }
     // Copilot UserPromptSubmit, proxied by the board (2026-12-18): a block
     // means this prompt is not sent at all - not logged as sent, the draft
     // stays - and the reason is shown here and returned to the caller
@@ -2009,12 +2052,13 @@ class Channels {
     // to a config file. PATH stays the board's own, or the CLI spawn itself
     // could break on a settings PATH meant for Claude's shell.
     let spawnEnv = process.env;
-    if (isConverted(c.provider)) try {   // (Antigravity: the board's own environment as it is - no Claude settings env, no plugin bin)
-      const extra = Portability.envFor(this.homeDir, c.cwd, c.provider);   // MCP secrets only for the provider they were written for
+    if (isConverted(c.provider)) try {
+      // (the project's settings env only where this provider may act on the folder - Portability.actingCwd)
+      const extra = Portability.envFor(this.homeDir, Portability.actingCwd(this.homeDir, c.cwd, c.provider), c.provider);   // MCP secrets only for the provider they were written for
       if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
       // Plugin bin/ (2026-12-19): on the Bash PATH in Claude while enabled;
       // here the snapshot bin folders ride PATH for board-launched turns.
-      const bins = Portability.binPathFor(this.homeDir, c.cwd);
+      const bins = Portability.binPathFor(this.homeDir, Portability.actingCwd(this.homeDir, c.cwd, c.provider));
       if (bins.length) spawnEnv = Object.assign({}, spawnEnv, { PATH: bins.join(path.delimiter) + path.delimiter + (process.env.PATH || '') });
     } catch (e) {}
     // Hooks that read transcript_path: the shim rewrites it to this
@@ -2149,7 +2193,7 @@ class Channels {
             useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined, declined: ev.declined || undefined, boardOk: ev.boardOk || undefined,   // (declined: the user said no - not drawn as a failure after a reload either, 2026-12-22; boardOk: the board approved it by its own rule - Copilot option C)
             toolInput: ev.toolInput && typeof ev.toolInput === 'object'
               && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
-          if (ev.rawTool && isConverted(c.provider)) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');   // (the ledger of the conversion: no tool of Antigravity's is mapped, every one would be "unknown")
+          if (ev.rawTool && isConverted(c.provider)) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
           // PostToolUseFailure has no counterpart on any provider: the
           // board fires it from here (2026-12-18, lib/boardhooks.js)
           if (ev.toolFailed && !ev.declined) this._proxyEvent(c, 'PostToolUseFailure', {   // declined is the user saying no, not a failure
@@ -2756,6 +2800,7 @@ class Channels {
     };
     const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
     let copilotUnstick = false, acpUnstick = false, acpCaps = null, wantSessionId = '';
+    let acpMcp, acpModel = '';   // ACP: the MCP servers handed to this turn's session (read once a turn), the model it is being switched to
     // A collaboration member's board messaging tool for Copilot/Gemini/Antigravity
     // (lib/collabrelay.js): fetched once per turn, rides session params.
     let collabEntryCache;
@@ -2923,6 +2968,28 @@ class Channels {
     const onAcp = (msg) => {
       const A = ad.acp, W = ad.word, idF = ad.idField, accF = ad.accessField;
       if (!msg || typeof msg !== 'object') return;
+      // session/new|load params: with the MCP servers the adapter has for the session (Antigravity - lib/antigravity.js
+      // sessionParams), read once a turn. One agy would not take (an http one, to an agy that does not say it takes
+      // them) is said, not dropped without a word.
+      const sessionOf = (o) => {
+        if (!ad.mcp) return A.sessionParams(o);
+        if (acpMcp === undefined) { try { acpMcp = ad.mcp() || {}; } catch (e) { acpMcp = {}; } }
+        const http = !!(acpCaps && acpCaps.mcpCapabilities && acpCaps.mcpCapabilities.http === true);
+        const dropped = A.mcpDropped ? A.mcpDropped(acpMcp, http) : [];
+        if (dropped.length) this._noticeOnce(c, 'MCP「' + dropped.join('、') + '」這一輪沒有交給 ' + W + '：這個版本的 ' + W + ' 沒有說它接 HTTP 連線的 MCP。');
+        return A.sessionParams(Object.assign({}, o, { mcp: acpMcp, http }));
+      };
+      // after the session is open (and its model set, where one is): the mode, then the prompt
+      const acpMode = () => {
+        let mode = A.setModeParams({ sessionId: rpcSessionId, access });
+        if (access) { c[accF] = access; this._save(); }
+        else if (c[accF]) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled; the marker clears only when set_mode lands (mode stage), a failed unstick retries next turn (Antigravity: after its plan - and after its ask-nothing flag too, which is the process's, though nothing measured says the session keeps none of it)
+          acpUnstick = true;
+          mode = { sessionId: rpcSessionId, modeId: 'default' };
+        }
+        if (mode) { rpcStage = 'mode'; rpcArm(); rpcRequest('session/set_mode', mode); }
+        else sendAcpPrompt();
+      };
       if (msg.method === 'session/request_permission' && msg.id !== undefined && msg.id !== null) {
         const params = msg.params || {};
         if (access) {   // board-owned: its mode (or agy's ask-nothing flag) already set, a request still asked is answered by policy
@@ -2960,8 +3027,14 @@ class Channels {
           retriedStart = true; c[idF] = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
           this._noticeOnce(c, W + ' 以前的對話接不回來了，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session/new', A.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
+          rpcRequest('session/new', sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
           return;
+        }
+        // the model it was to be switched to is not one this agy has (the mapping in the settings names it): said,
+        // and the turn goes on with the model the session has
+        if (rpcStage === 'model') {
+          this._noticeOnce(c, W + ' 沒有切到「' + acpModel + '」這個型號（' + why.slice(0, 160) + '），這一輪用它目前的型號' + (c.modelSeen ? '「' + c.modelSeen + '」' : '') + '。型號對照在 設定 →「帳號」的資產轉換可以改。');
+          acpModel = ''; acpMode(); return;
         }
         if (rpcStage === 'prompt') {   // the prompt itself failed: flush what arrived, end the turn
           applyEvents(A.flushPending(pending));
@@ -2976,13 +3049,13 @@ class Channels {
       if (rpcStage === 'initialize') {
         rpcStage = 'session'; rpcArm();
         acpCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
-        const sp = A.sessionParams({ sessionId: c[idF], cwd: c.cwd, mcpEntry: collabEntry() });
+        const sp = sessionOf({ sessionId: c[idF], cwd: c.cwd, mcpEntry: collabEntry() });
         wantSessionId = sp.sessionId || '';
         if (c[idF] && !wantSessionId) this._noticeOnce(c, W + ' 以前的對話編號看板存不下來，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
         if (wantSessionId && acpCaps && acpCaps.loadSession === false) {
           wantSessionId = ''; c[idF] = ''; this._save();
           this._noticeOnce(c, '這個 ' + W + ' 版本不支援接回以前的對話，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
-          rpcRequest('session/new', A.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
+          rpcRequest('session/new', sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
         } else rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
       } else if (rpcStage === 'session') {
         rpcSessionId = String(r.sessionId || c[idF] || '');
@@ -2991,14 +3064,14 @@ class Channels {
         else if (rpcSessionId) this._noticeOnce(c, W + ' 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
         const seenModel = (r.models && r.models.currentModelId) || r.model || '';
         if (typeof seenModel === 'string' && seenModel) c.modelSeen = seenModel.slice(0, 80);
-        let mode = A.setModeParams({ sessionId: rpcSessionId, access });
-        if (access) { c[accF] = access; this._save(); }
-        else if (c[accF]) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled; the marker clears only when set_mode lands (mode stage), a failed unstick retries next turn (Antigravity: after its plan - and after its ask-nothing flag too, which is the process's, though nothing measured says the session keeps none of it)
-          acpUnstick = true;
-          mode = { sessionId: rpcSessionId, modeId: 'default' };
-        }
-        if (mode) { rpcStage = 'mode'; rpcArm(); rpcRequest('session/set_mode', mode); }
-        else sendAcpPrompt();
+        // Antigravity: the model, before the mode (session/set_model {sessionId, modelId} answers {} - measured; a
+        // model it does not have: -32602 "Unknown model ID"). Not asked when the session is on it already.
+        try { acpModel = ad.model ? String(ad.model() || '') : ''; } catch (e) { acpModel = ''; }
+        if (acpModel && acpModel !== seenModel) { rpcStage = 'model'; rpcArm(); rpcRequest('session/set_model', { sessionId: rpcSessionId, modelId: acpModel }); }
+        else acpMode();
+      } else if (rpcStage === 'model') {
+        c.modelSeen = acpModel.slice(0, 80); this._save();
+        acpMode();
       } else if (rpcStage === 'mode') {
         if (acpUnstick) { acpUnstick = false; c[accF] = ''; this._save(); }
         sendAcpPrompt();
@@ -3124,10 +3197,10 @@ class Channels {
       { const asked = c.askTurn; c.askTurn = false; c.ask = ''; if (!asked && !errText && sawResult && !resultError) this._turnDone(c); }
       this._save();
       // Codex has no Notification event: the board fires it as the turn ends
-      // (2026-12-18). Copilot/Gemini run their native one, not proxied; Antigravity has none fired (CONVERTED_PROVIDERS).
-      if (c.provider === 'codex') this._proxyEvent(c, 'Notification', {
+      // (2026-12-18), and Antigravity none either. Copilot/Gemini run their native one, not proxied (Portability.boardFires).
+      if (Portability.boardFires('Notification', c.provider)) this._proxyEvent(c, 'Notification', {
         notification_type: errText ? 'error' : 'idle_prompt',
-        message: errText || 'Codex 做完一輪，等你指示',
+        message: errText || ad.word + ' 做完一輪，等你指示',
       });
       // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
       // is told as unsent, not dropped with the shift (2026-12-11). A queued

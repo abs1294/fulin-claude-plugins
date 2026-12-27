@@ -66,9 +66,9 @@ const TURN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
 const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 // The providers the board can run once, headless, outside a conversation (/btw, a prompt hook's judge:
-// lib/hookhandlers.js JUDGE_PROVIDERS) and convert Claude's setup for (lib/assets.js PROVIDERS). Antigravity is a
-// turn provider that is neither yet (2026-12-27): asked for one of these it is told so, never run as another.
-const ONE_RUN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+// lib/hookhandlers.js JUDGE_PROVIDERS) and convert Claude's setup for (lib/assets.js PROVIDERS). A turn provider
+// that is not one of these is told so when asked for it, never run as another (Antigravity was not one before 0.108.0).
+const ONE_RUN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const NOT_YET = (provider, what) => PROVIDER_WORD[provider] + ' 還不支援' + what;
 // (lib/antigravity.js gives no install wording of its own yet: said without a command the board has not checked)
 const AGY_INSTALL_HINT = Antigravity.INSTALL_HINT || '這台電腦還沒裝 Antigravity CLI（指令是 agy）。照 Google Antigravity 官方的安裝說明裝好後回看板，到 設定 →「帳號」登入 Antigravity';
@@ -724,8 +724,7 @@ function createServer(token, port, deps = {}) {
   });
   // who is signed in: each Claude account's email and plan, and Codex's (lib/whoami.js) - asked of the CLIs
   // themselves, kept a few minutes. The default account is asked in the env the board started with ('').
-  // What Codex / Copilot / Gemini are asked in, and signed in from the board in: what their conversations start with
-  // (Antigravity likewise - and its conversations start with the board's own environment alone, so that is what it gets)
+  // What Codex / Copilot / Gemini / Antigravity are asked in, and signed in from the board in: what their conversations start with
   // (the board's environment and the env of the personal Claude settings - lib/portability.js cliEnv), so the answer
   // is about the CLI the conversations will run. (channels is made further down: only read when a CLI is started.)
   const cliEnv = (provider) => { let home = os.homedir(); try { home = channels.homeDir || home; } catch (e) {} return Portability.cliEnv(home, provider); };
@@ -735,7 +734,7 @@ function createServer(token, port, deps = {}) {
     codexBin: () => codexBin(), codexEnv: () => cliEnv('codex'), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
     geminiBin: () => geminiBin(), geminiEnv: () => geminiEnv(),
     copilotBin: () => copilotBin(), copilotEnv: () => cliEnv('copilot'),
-    agyBin: () => agyBin(), antigravityEnv: () => process.env,   // (its conversations get no Claude settings env - lib/chat.js - so neither does the asking)
+    agyBin: () => agyBin(), antigravityEnv: () => cliEnv('antigravity'),
   });
   // signing Codex in from the board (lib/codexlogin.js, 2026-12-14): Codex's device code, typed on any device
   const cxLogin = deps.cxLogin || new CodexLogin({
@@ -755,7 +754,7 @@ function createServer(token, port, deps = {}) {
   // signing Antigravity in from the board (lib/antigravitylogin.js, 2026-12-27): `agy login --no-browser` - Google's page
   // gives a code, pasted on any device; agy may then ask which plan (one: answered there; more: chosen on the page)
   const agLogin = deps.agLogin || new AntigravityLogin({
-    agyBin: () => agyBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => process.env, cwd: () => os.homedir(),   // (the board's own environment, as its conversations: lib/chat.js)
+    agyBin: () => agyBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('antigravity'), cwd: () => os.homedir(),   // (what its conversations start with, as the others' sign-ins)
   });
   // Adding a Codex / Copilot / Gemini / Antigravity plan is signing it in (asked 2026-12-13 for every kind; Codex and Gemini caught up
   // 2026-12-26, Copilot and Antigravity 2026-12-27):
@@ -3087,7 +3086,7 @@ function createServer(token, port, deps = {}) {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
           // Claude slash commands do not exist there; the board's own /btw does (2026-12-22, answered by that provider)
-          // (...where the board can run that provider once: not Antigravity yet - no command is offered that would be refused)
+          // (...where the board can run that provider once - no command is offered that would be refused)
           if (isTurnProvider(c.provider) && !ONE_RUN_PROVIDERS.includes(c.provider)) return send(res, 200, { commands: [], usage: {} });
           if (isTurnProvider(c.provider)) return send(res, 200, { commands: [{ name: 'btw', description: '順便問一句：用這個對話的內容回答，但不記進對話（由看板提供，' + PROVIDER_WORD[c.provider] + ' 回答）', argumentHint: '<要問的話>' }], usage: {} });
           const list = await channels.commandsFor(c.cwd);
@@ -3998,8 +3997,9 @@ function createServer(token, port, deps = {}) {
       // up, records the result in the manifest. Costs one short conversation.
       if (p === '/api/assets/verify') {
         const provider = String(body.provider || '');
-        // (the providers the conversion writes for, each named: Antigravity has no conversion to verify, and is not verified as Gemini)
-        if (provider === 'antigravity') return send(res, 400, { ok: false, error: NOT_YET(provider, '資產轉換：這一版沒有替它轉換設定和 skill，沒有東西可以驗證') });
+        // (the providers the ledger has a column for, each named. Antigravity's setup is converted since 0.108.0, but the
+        // ledger has no column for it yet: there is no row to record a check on, and it is not verified as Gemini)
+        if (provider === 'antigravity') return send(res, 400, { ok: false, error: NOT_YET(provider, '清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果') });
         if (!Assets.PROVIDERS.includes(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
         const bin = binFor(provider);
         if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });

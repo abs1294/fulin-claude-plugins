@@ -2,6 +2,38 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.108.0] - 2026-12-28
+### Added
+- **Antigravity 對話會帶著你在 Claude 的設定跑了。** 上一版的 Antigravity 對話只用它自己的設定；這一版起，送出訊息前看板會像對 Codex、Copilot、Gemini 那樣，把 Claude 這邊的東西轉一份給它：
+  - **說明檔（CLAUDE.md）、skills、agents、commands。** 專案的說明寫進專案的 `AGENTS.md`、個人的寫進 `~/.gemini/GEMINI.md`（這兩個檔 Antigravity 本來就會讀，跟別家共用同一份）；skills 放進 `.agents/skills`；agents 與它專屬的東西放在看板自己的一個 plugin 資料夾（個人的在 `~/.gemini/config/plugins/session-board-portability`，專案的在專案的 `.agents/plugins/session-board-portability`），不動你手寫的設定。
+  - **hooks。** 開場、工具執行前、工具執行後、結束這四種由 Antigravity 自己執行；送出訊息前（UserPromptSubmit）和通知（Notification）它沒有，由看板在送出前、做完一輪後代跑。settings 裡的 `permissions.deny`／`ask` 也轉成工具執行前的檢查。Antigravity 沒有的事件（對話結束、壓縮前、子代理相關）沒有對應，同步報告會寫。
+  - **MCP 伺服器。** 不寫進 Antigravity 的設定檔：每次開對話時由看板直接交給那個對話，設定裡的 `${變數}` 由看板代入。舊式 SSE 的伺服器經看板轉接。
+  - **模型。** settings 裡的 `model` 經對照表換成 Antigravity 的型號（opus → gemini-helium-xhigh、sonnet → gemini-helium-high、haiku → gemini-helium-low，可在設定 →「帳號」的模型對映改），每一輪開始時替這個對話切過去；它沒有那個型號時說一次、照它目前的型號繼續。
+  - **settings 的環境變數**照樣帶進 Antigravity 的程序，它自己跑的 hooks 也拿得到。
+- **Antigravity 對話可以「順便問」（`/btw`），`/` 清單裡有這一項。** 由 Antigravity 自己拿看板記的對話內容回答，不記進對話。提示型（prompt）與代理型（agent）的 hook 也改由 Antigravity 判斷，不再跳過。
+- **專案沒被信任時，專案帶來、會被拿去執行的東西都不交給 Antigravity。** Antigravity 自己不會問「要不要信任這個資料夾」，所以看板看 Claude 那邊：這個資料夾（或它的上層）在 Claude 按過信任，才把專案層的這些交過去——hooks（它自己跑的，和看板替它代跑的送出前、通知都算）、專案的 MCP 伺服器、專案 settings 的環境變數與 `model`、專案層 plugin（含這個資料夾的設定打開的個人 plugin）的 `bin/`、監看（monitors）與 channels。沒有就跳過並在對話裡說明。個人層的不受影響；個人 MCP 伺服器設定裡的 `${變數}` 也不會拿未信任專案設的值來代入。專案 settings 的 `permissions.deny`／`ask` 是例外，未信任時照樣生效（它只會多擋；那一條指令叫的是看板自己的檢查程式）。說明檔、skills、agents、commands 是文字，不受這個限制。
+- **信任拿掉之後，舊的專案 hooks 檔清不掉就不送出。** 資料夾原本信任過、看板已經把專案的 hooks 轉給 Antigravity，後來 Claude 那邊不再信任：下次送訊息時看板會把那個檔改成只剩 deny／ask 守門。改不掉（檔案唯讀、被別的程式占用）時，Antigravity 一啟動就會照舊檔執行專案的 hook，所以看板每次啟動它之前都看一次磁碟上那個檔的實際內容，裡面還有專案自己的 hook 就不啟動、這一則不送出，並在對話裡寫出檔案位置與兩種解法（刪掉那個檔，或在 Claude 開一次這個資料夾並按信任）。那個檔裡只有看板自己寫的守門那一條算數：看板照自己的寫法重新產生一次、整條一模一樣才認，其他的（包括長得像守門的指令）都當成專案的 hook。
+- **看板管的只有它自己轉過去的那一份。** 專案資料夾自己帶的 Antigravity 設定（例如 `.agents/plugins/` 底下別的 plugin 的 hooks）由 Antigravity 照它自己的規則處理；它不問信任，看板沒有擋、也不會提醒。Antigravity 會自己載入這個位置的 plugin 是用看板自己那一個量到的，別的名字的沒有另外測。看板自己那個資料夾也在這個邊界裡：守門那一條以 `node` 開頭、由 Antigravity 在那個資料夾裡執行，而 Windows 會先找同一個資料夾裡叫 node 的程式（實測放一個 `node.cmd` 就會先跑到它）；專案若在那裡放一個，跑到的就不是看板的檢查程式。
+
+### Changed
+- **看板代跑的 hook 現在拿得到 settings 裡設的環境變數（四家都是）。** 原本各家 CLI 自己跑的 hook 拿得到、看板代跑的（例如 Copilot 的 UserPromptSubmit）拿不到；PATH 仍用看板自己的。
+- **Antigravity 的同步提示直接列原因。** 別家寫「逐項原因在資產轉換清冊」；清冊目前還沒有 Antigravity 那一欄，所以它的提示把前 6 項原因直接寫在對話裡、其餘寫還有幾項。
+
+### 跟別家不一樣、要知道的地方
+- **Antigravity 的一次性執行沒有唯讀模式。** 實測它的「計畫」模式在這種執行下照樣寫了檔。所以順便問和 hook 判斷改在看板自己的一個資料夾裡跑（`~/.claude/session-board/agy-readonly`），那裡放一個「所有工具一律拒絕」的 hook：寫檔、執行指令、讀檔都會被擋（實測三種都擋下、沒有檔案被寫出）。代價是代理型 hook 在 Antigravity 上不能自己讀檔查證，只憑收到的內容判斷。那個資料夾準備不起來時，寧可不問、不判斷，並說明原因。這種執行擋的是模型的工具：實測（一則真訊息）它照樣會載入個人層的 plugin 資料夾（`~/.gemini/config/plugins`），開場與結束的 hook 會跑，hook 看得到 Antigravity 啟動時的環境變數。看板轉過去的個人 hook 靠那個環境變數認出這是一次性執行、直接結束，不會在順便問或判斷時再跑一次（守門照樣生效）；你自己另外裝在 Antigravity 的 plugin，它的 hook 在這種執行裡照跑，跟你在終端機開 Antigravity 時一樣。
+- **每次順便問或 hook 判斷，會在 Antigravity 自己的對話清單留一筆**（它沒有「不保留」的選項）。
+- **你手寫的說明檔跟看板轉過去的撞在同一個位置時，請 Antigravity 整合兩份也走這種一次性執行**，不像別家開一個看板內部的唯讀對話（它的對話即使在「計畫」模式也可能寫檔）。
+- **說明檔超過 24,000 bytes 的部分 Antigravity 讀不到**（它自己的上限，別家沒有）；專案同時有看板替 Gemini 鏡像的 `GEMINI.md` 時，同一份說明它會讀到兩次。兩種情況同步報告都會寫。
+- **「全部不問」模式下，hook 要求「先問」的那一步，Antigravity 仍會發授權請求，看板照這個模式的做法替你放行。**
+- **開場 hook 只在對話的第一則訊息跑一次**，之後每一輪接回同一個對話時不再跑。
+
+### 這一版還沒有的
+- 設定 →「帳號」的資產轉換清冊還沒有 Antigravity 那一欄與逐項驗證；編輯重送；戰情室的每月用量卡與花費；cc-statusline 蒐集它在終端機的用量；壓縮次數；記憶同步；登出。
+
+### 實測範圍
+- agy 1.6.4、Windows、一個已登入的帳號。用真的 Antigravity 跑過（共 8 則訊息）：一則多步驟訊息裡叫 MCP 工具成功、hook 擋下指令、hook 要求先問、`permissions.deny` 擋下指令，開場／送出前／工具後的補充內容和專案說明它都讀到，型號切到對照的那一個；同一對話第二輪的 MCP 授權卡與放行；順便問；提示型 hook 的判斷；全擋 hook 擋下寫檔；一次性執行時個人層 plugin 會載入、開場與結束的 hook 會跑、hook 看得到啟動時的環境變數。
+- 沒實測：手寫檔整合用真的 Antigravity 跑（走的是順便問那條已測過的一次性執行，整合本身只用替身測過）、「上層資料夾信任過就算信任」這一點是否與 Claude 自己的判斷一致、提示型／代理型 hook 在 Antigravity 自己跑的 hook 裡再請它判斷（單獨判斷那一段測過）、HTTP 型 MCP 伺服器的工具真的被呼叫（連線與列工具測過）、個人層 plugin 資料夾在看板的對話裡被讀到（一次性執行量過會讀，對話裡只量過專案層）、額度用完自動接力、macOS／Linux。
+
 ## [0.107.2] - 2026-12-27
 ### Fixed
 - **看板問「這些檔要交給你嗎」改在背景做，問題和回答都不再出現在對話裡。** 原本對話最後會多一張問題卡，和一句「這些不是交付檔」。現在照問，結果直接進「改了什麼」的交付檔清單。

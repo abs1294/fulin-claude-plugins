@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { tmpDir } = require('./_tmp');
+const { tmpDir, until } = require('./_tmp');
 const { said, fakeProcess } = require('./_fake');
 const Antigravity = require('../lib/antigravity');
 const Gemini = require('../lib/gemini');
@@ -141,6 +141,9 @@ function agy(o = {}) {
     } else if (msg.method === 'session/set_mode') {
       if (['default', 'accept-edits', 'auto', 'plan'].includes(params.modeId)) io.respond(msg.id, {});
       else io.fail(msg.id, -32602, 'Unknown mode: ' + params.modeId);
+    } else if (msg.method === 'session/set_model') {   // measured: {} for a model it has, -32602 "Unknown model ID: x" for one it has not
+      if ((o.models || [MODEL]).includes(params.modelId)) io.respond(msg.id, {});
+      else io.fail(msg.id, -32602, 'Unknown model ID: ' + params.modelId);
     } else if (msg.method === 'session/prompt') {
       call.input = ((params.prompt || []).find((x) => x.type === 'text') || {}).text || '';
       (o.turn || plainTurn('第一答'))(io, msg, call, n);
@@ -150,7 +153,9 @@ function agy(o = {}) {
     } else if (msg.method && msg.id !== undefined) io.fail(msg.id, -32601, 'Method not found: ' + msg.method);
   };
 }
-const board = (d, fake, more) => new Channels(path.join(d, 'channels.json'), Object.assign({ spawn: fake.spawn, agyBin: () => '/fake/agy', homeDir: d }, more));
+// (the conversion of Claude's setup is stood in for here - these turns are about the wire; the turns further down that
+// are about the setup run the real one, in a home folder apart from the project)
+const board = (d, fake, more) => new Channels(path.join(d, 'channels.json'), Object.assign({ spawn: fake.spawn, agyBin: () => '/fake/agy', homeDir: d, agySync: () => ({ synced: [], skipped: [], errors: [] }) }, more));
 const watch = (ch, c) => { const seen = []; ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} }); return seen; };
 const methods = (call) => call.sent.filter((m) => m.method).map((m) => m.method);
 
@@ -310,7 +315,7 @@ test('a turn of words: `acp` and nothing else, the reply drawn, session, model, 
   assert.strictEqual(said(call.input), '第一問');
   assert.strictEqual(call.env.NO_BROWSER, process.env.NO_BROWSER, 'nothing of Gemini\'s is put in its environment');
   assert.strictEqual(call.env.GOOGLE_CLOUD_PROJECT, process.env.GOOGLE_CLOUD_PROJECT, 'no Google Cloud project either');
-  assert.strictEqual(call.env.SESSION_BOARD_TRANSCRIPT, undefined, 'and nothing of the conversion (none is done for it)');
+  assert.match(String(call.env.SESSION_BOARD_TRANSCRIPT).replace(/\\/g, '/'), /\/portability\/transcripts\/board-antigravity-[0-9a-f]+\.jsonl$/, 'the Claude-shaped copy of the log its converted hooks read (0.108.0)');
   assert.strictEqual(c.agySessionId, '5f0c1d2e-0000-4000-8000-000000000001', 'the session to come back to');
   assert.strictEqual(c.geminiSessionId, undefined);
   assert.strictEqual(c.threadId, undefined);
@@ -549,7 +554,7 @@ test('a provider this board does not know is not run as Codex - nor as anything 
   // each of the four is its own row, by name
   assert.deepStrictEqual(['codex', 'copilot', 'gemini', 'antigravity'].map((provider) => { const a = ch._adapter({ provider, cwd: d }); return [a.word, a.bin(), a.idField, !!a.unknown]; }),
     [['Codex', '/fake/codex', 'threadId', false], ['Copilot', '/fake/copilot', 'copilotSessionId', false], ['Gemini', '/fake/gemini', 'geminiSessionId', false], ['Antigravity', '/fake/agy', 'agySessionId', false]]);
-  assert.deepStrictEqual(ch._adapter({ provider: 'antigravity', cwd: d }).sync(), { synced: [], skipped: [], errors: [] }, 'nothing is synced for Antigravity, and the caller gets a report it can read');
+  { const rep = ch._adapter({ provider: 'antigravity', cwd: d }).sync(); assert.deepStrictEqual([rep.provider, rep.errors, rep.conflicts, rep.unsupported], ['antigravity', [], [], undefined], 'Antigravity is synced as itself (0.108.0), and the caller gets a report it can read'); }
   // the two ACP providers answer the one path by the same names: none is missing on either side, none of another kind
   const gm = ch._adapter({ provider: 'gemini', cwd: d }), ag = ch._adapter({ provider: 'antigravity', cwd: d });
   assert.deepStrictEqual([gm.rpc, ag.rpc, gm.accessField, ag.accessField], ['acp', 'acp', 'geminiAccess', 'agyAccess']);
@@ -646,4 +651,351 @@ test('a role: given once, ahead of the first message a session gets - agy has no
   assert.strictEqual(fake.calls[1].input, '第二問', 'once only: the session it went to is the one that came back');
   assert.deepStrictEqual(c.log.filter((x) => x.role === 'user').map((x) => x.text), ['第一問', '第二問'], 'the log shows only what you wrote');
   ch.shutdown();
+});
+
+// ---- Claude's setup around an Antigravity conversation (0.108.0, 2026-12-27) ---------------------------------------
+// A home folder with Claude's settings and a project apart from it; the real conversion runs (no agySync stood in).
+const put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
+function setup(o = {}) {
+  const d = tmp(), home = path.join(d, 'home'), proj = path.join(d, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  put(path.join(home, '.claude', 'settings.json'), JSON.stringify(Object.assign({}, o.settings)));
+  put(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: o.mcp || {} }));
+  const fake = fakeAgy(agy(Object.assign({ models: [MODEL, 'gemini-helium-xhigh'] }, o.agy)));
+  const ch = new Channels(path.join(d, 'channels.json'), Object.assign({ spawn: fake.spawn, agyBin: () => '/fake/agy', homeDir: home }, o.board));
+  return { d, home, proj, fake, ch };
+}
+const turnOver = (ch, c, fake, n) => until(() => fake.calls.length >= n && ch.status(c) === 'idle');
+
+test('a session opens with what Claude\'s settings name: the MCP servers in its params, then the mapped model - every turn, since every turn is a process of its own', async () => {
+  const x = setup({ settings: { model: 'opus' }, agy: { caps: { mcpCapabilities: { http: true } } },
+    mcp: { usrv: { command: 'node', args: ['u.js'], env: { K: 'v' } }, web: { type: 'http', url: 'https://example.invalid/mcp', headers: { 'X-One': '1' } } } });
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  x.ch.send(c.sessionId, '第一問'); await turnOver(x.ch, c, x.fake, 1); await settle();
+  const call = x.fake.calls[0];
+  assert.deepStrictEqual(call.args, ['acp'], 'nothing of it on argv');
+  assert.deepStrictEqual(methods(call), ['initialize', 'session/new', 'session/set_model', 'session/prompt']);
+  assert.deepStrictEqual(call.sent[1].params, { cwd: x.proj, mcpServers: [
+    { name: 'usrv', command: 'node', args: ['u.js'], env: [{ name: 'K', value: 'v' }] },
+    { type: 'http', name: 'web', url: 'https://example.invalid/mcp', headers: [{ name: 'X-One', value: '1' }] }] });
+  assert.deepStrictEqual(call.sent[2].params, { sessionId: c.agySessionId, modelId: 'gemini-helium-xhigh' }, 'opus, through the mapping');
+  assert.strictEqual(c.modelSeen, 'gemini-helium-xhigh', 'the model it runs now');
+  assert.strictEqual(call.env.MY_NOT_SET, undefined);
+  assert.deepStrictEqual(c.log.filter((l) => l.role === 'assistant').map((l) => l.text), ['第一答']);
+  assert.ok(!fs.existsSync(path.join(x.home, '.gemini', 'config', 'mcp_config.json')), 'no MCP file of agy\'s was written');
+  // the second turn comes back to the session (session/load) and is handed the same
+  x.ch.send(c.sessionId, '第二問'); await turnOver(x.ch, c, x.fake, 2); await settle();
+  assert.deepStrictEqual(methods(x.fake.calls[1]), ['initialize', 'session/load', 'session/set_model', 'session/prompt']);
+  assert.deepStrictEqual(x.fake.calls[1].sent[1].params.mcpServers.map((s) => s.name), ['usrv', 'web']);
+  assert.ok(!seen.some((e) => /沒有切到|沒有交給/.test(String(e.text))), 'nothing went wrong, nothing is said');
+  x.ch.shutdown();
+});
+
+test('a model agy does not have, an http server to an agy that takes none: said once, and the turn goes on', async () => {
+  const x = setup({ settings: { model: 'opus' }, mcp: { web: { type: 'http', url: 'https://example.invalid/mcp' }, usrv: { command: 'node', args: ['u.js'] } },
+    board: { portabilityModelMap: () => ({ antigravity: { opus: 'no-such-model' } }) } });
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  x.ch.send(c.sessionId, '在嗎'); await turnOver(x.ch, c, x.fake, 1); await settle();
+  const call = x.fake.calls[0];
+  assert.deepStrictEqual(methods(call), ['initialize', 'session/new', 'session/set_model', 'session/prompt'], 'the prompt is sent all the same');
+  assert.deepStrictEqual(call.sent[1].params.mcpServers.map((s) => s.name), ['usrv'], 'this agy did not say it takes http servers');
+  const errors = seen.filter((e) => e.type === 'notice').map((e) => e.text);
+  assert.ok(errors.some((t) => /^Antigravity 沒有切到「no-such-model」這個型號（Unknown model ID: no-such-model），這一輪用它目前的型號「gemini-helium-high」/.test(t)), errors.join(' | '));
+  assert.ok(errors.some((t) => /^MCP「web」這一輪沒有交給 Antigravity/.test(t)), errors.join(' | '));
+  assert.strictEqual(c.modelSeen, MODEL, 'still the model the session said');
+  assert.deepStrictEqual(c.log.filter((l) => l.role === 'assistant').map((l) => l.text), ['第一答']);
+  // a model of agy's own stored on the conversation is the one asked for; one it is on already is not asked for at all
+  c.model = 'gemini-helium-xhigh';
+  x.ch.send(c.sessionId, '再問'); await turnOver(x.ch, c, x.fake, 2); await settle();
+  assert.deepStrictEqual(x.fake.calls[1].sent.find((m) => m.method === 'session/set_model').params.modelId, 'gemini-helium-xhigh');
+  c.model = MODEL;
+  x.ch.send(c.sessionId, '三問'); await turnOver(x.ch, c, x.fake, 3); await settle();
+  assert.ok(!methods(x.fake.calls[2]).includes('session/set_model'), 'already on it: ' + methods(x.fake.calls[2]).join(' '));
+  x.ch.shutdown();
+});
+
+test('UserPromptSubmit and Notification - events agy does not have - are run by the board around the turn', async () => {
+  const d0 = tmp(), log = path.join(d0, 'seen.log');
+  const hook = (name, body) => { const f = path.join(d0, name); put(f, "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const p=JSON.parse(d);require('fs').appendFileSync(" + JSON.stringify(log) + ",JSON.stringify(p)+'\\n');" + body + '});\n'); return 'node "' + f.split(path.sep).join('/') + '"'; };
+  const ups = hook('ups.js', "if(String(p.prompt).includes('BLOCKME')){process.stderr.write('not this one');process.exit(2);}console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'UPS-CTX'}}));");
+  const note = hook('note.js', '');
+  const x = setup({ settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: ups }] }], Notification: [{ hooks: [{ type: 'command', command: note }] }] } } });
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  const payloads = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  x.ch.send(c.sessionId, '第一問');
+  await turnOver(x.ch, c, x.fake, 1); await settle();
+  assert.match(x.fake.calls[0].input, /<hook-additional-context>\nUPS-CTX\n<\/hook-additional-context>\n\n第一問$/, 'what the hook added rides ahead of the words');
+  const first = payloads().find((p) => p.hook_event_name === 'UserPromptSubmit');
+  assert.deepStrictEqual([first.prompt, first.cwd, typeof first.session_id], ['第一問', x.proj, 'string']);
+  await until(() => payloads().some((p) => p.hook_event_name === 'Notification'));
+  const told = payloads().find((p) => p.hook_event_name === 'Notification');
+  assert.deepStrictEqual([told.notification_type, told.message, told.session_id], ['idle_prompt', 'Antigravity 做完一輪，等你指示', c.agySessionId]);
+  // a prompt the hook blocks is not sent: no process, and the reason is said
+  x.ch.send(c.sessionId, 'BLOCKME 這則');
+  await until(() => seen.some((e) => e.type === 'error' && /UserPromptSubmit hook 擋下/.test(e.text)));
+  await settle();
+  assert.strictEqual(x.fake.calls.length, 1, 'nothing was started for it');
+  assert.ok(seen.some((e) => e.type === 'error' && /^訊息被 UserPromptSubmit hook 擋下，沒有送出：not this one/.test(e.text)));
+  assert.deepStrictEqual(c.log.filter((l) => l.role === 'user').map((l) => l.text), ['第一問'], 'not logged as sent');
+  // hooks switched off in the settings: neither is run
+  const before = payloads().length;
+  const y = setup({ settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: ups }] }] } }, board: { portabilityHooks: () => false } });
+  const c2 = y.ch.create(y.proj, undefined, { provider: 'antigravity' });
+  y.ch.send(c2.sessionId, 'BLOCKME 也送'); await turnOver(y.ch, c2, y.fake, 1); await settle();
+  assert.strictEqual(said(y.fake.calls[0].input), 'BLOCKME 也送');
+  assert.strictEqual(payloads().length, before);
+  x.ch.shutdown(); y.ch.shutdown();
+});
+
+test('the board\'s own messaging tool, called as agy calls an MCP tool, is let through once - a lookalike is not', async () => {
+  const mcpCall = (ServerName, ToolName) => (io, msg, call) => {
+    io.ask('perm-1', { sessionId: io.sessionId, options: OPTIONS,
+      toolCall: { toolCallId: 'm-1', name: 'call_mcp_tool', kind: 'other', title: ToolName, status: 'pending', args: { ServerName, ToolName, Arguments: { to: 'x', message: 'hi' } } } });
+    call.onAnswer = () => io.respond(msg.id, { stopReason: 'end_turn' });
+  };
+  assert.strictEqual(Antigravity.boardTool({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'session_board_collab', ToolName: 'board_send_message' } } }), true);
+  for (const tc of [{ name: 'call_mcp_tool', args: { ServerName: 'other', ToolName: 'board_send_message' } }, { name: 'call_mcp_tool', args: { ServerName: 'session_board_collab', ToolName: 'delete_everything' } },
+    { name: 'run_command', args: { CommandLine: 'session_board_collab board_send_message', ServerName: 'session_board_collab', ToolName: 'board_send_message' } }, { name: 'board_send_message', title: 'session_board_collab' }, {}, null])
+    assert.strictEqual(Antigravity.boardTool({ toolCall: tc }), false, JSON.stringify(tc));
+  const collab = { collabMcpFor: () => ({ command: 'node', args: ['relay.js'] }) };
+  {
+    const d = tmp(), fake = fakeAgy(agy({ turn: mcpCall('session_board_collab', 'board_send_message') }));
+    const ch = board(d, fake, collab), c = ch.create(d, undefined, { provider: 'antigravity' }), seen = watch(ch, c);
+    ch.send(c.sessionId, '傳給隊友'); await settle(); await settle();
+    assert.ok(!seen.some((e) => e.type === 'permission'), 'no card for the board\'s own tool');
+    assert.deepStrictEqual(fake.calls[0].sent.filter((m) => m.result && m.result.outcome).map((m) => m.result.outcome), [{ outcome: 'selected', optionId: 'allow' }], 'allowed once');
+    ch.shutdown();
+  }
+  {
+    const d = tmp(), fake = fakeAgy(agy({ turn: mcpCall('someone_elses', 'board_send_message') }));
+    const ch = board(d, fake, collab), c = ch.create(d, undefined, { provider: 'antigravity' }), seen = watch(ch, c);
+    ch.send(c.sessionId, '傳給隊友'); await settle();
+    const card = seen.find((e) => e.type === 'permission');
+    assert.ok(card, 'another server\'s tool of the same name: the user is asked');
+    assert.strictEqual(card.tool, 'mcp__someone_elses__board_send_message', 'named as Claude names an MCP tool');
+    await ch.answer(c.sessionId, card.requestId, false); await settle();
+    ch.shutdown();
+  }
+});
+
+test('what could not cross over is said in the conversation itself: the ledger has no column for Antigravity to be sent to', async () => {
+  const x = setup({ settings: { model: 'opus' } });
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  x.ch.send(c.sessionId, '第一問'); await turnOver(x.ch, c, x.fake, 1); await settle();
+  const notes = seen.filter((e) => e.type === 'error').map((e) => e.text);
+  assert.strictEqual(notes.length, 1, JSON.stringify(notes));
+  assert.match(notes[0], /^Claude 設定同步有 2 項跳過或降級、無法完整轉到 Antigravity：（1）settings 個人：model「opus」對映成 Antigravity 的 gemini-helium-xhigh.*（2）settings 個人 model → Antigravity：看板開對話時替這個對話切到對映的型號.*（設定裡的清冊還沒有 Antigravity 那一欄，所以原因列在這裡），這次先照常進行$/);
+  assert.doesNotMatch(notes[0], /資產轉換清冊|點這裡看/, 'the page makes a button to the ledger of those words - and Antigravity is not in it');
+  // said once: the same words are not repeated on the next turn
+  x.ch.send(c.sessionId, '第二問'); await turnOver(x.ch, c, x.fake, 2); await settle();
+  assert.strictEqual(seen.filter((e) => e.type === 'error').length, 1);
+  x.ch.shutdown();
+  // many: the first six in full, the rest counted
+  const many = board(tmp(), fakeAgy(agy({})), { agySync: () => ({ synced: [], errors: [], skipped: ['甲', '乙', '丙'], degraded: ['丁', '戊', '己', '庚', '辛'] }) });
+  const c2 = many.create(tmp(), undefined, { provider: 'antigravity' });
+  const seen2 = watch(many, c2);
+  many.send(c2.sessionId, '在嗎'); await settle(); await settle();
+  const note = seen2.filter((e) => e.type === 'error').map((e) => e.text)[0];
+  assert.strictEqual(note, 'Claude 設定同步有 8 項跳過或降級、無法完整轉到 Antigravity：（1）甲 （2）乙 （3）丙 （4）丁 （5）戊 （6）己 …另外還有 2 項（設定裡的清冊還沒有 Antigravity 那一欄，所以原因列在這裡），這次先照常進行');
+  many.shutdown();
+});
+
+test('a hand-written file where the board\'s converted one goes: agy merges the two in a run where every tool is refused - not in a conversation, whose plan mode still writes files', async () => {
+  const home = tmp();
+  const mk = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '# 規則\n\n講中文。\n');
+  const dest = path.join(home, '.gemini', 'GEMINI.md');
+  mk(dest, '手寫：先跑測試。');
+  const runs = [], started = [];
+  const answer = (text) => JSON.stringify({ event: 'init', init: {} }) + '\n' + JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: text } }) + '\n';
+  let out = answer('```\n手寫：先跑測試。\n\n講中文。\n```');
+  const oneOff = (file, args, o) => {
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+    const run = { file, args, input: '', cwd: o.cwd, judge: o.env.SESSION_BOARD_HOOK_JUDGE };
+    runs.push(run);
+    p.stdin = new EventEmitter(); p.stdin.write = (s) => { run.input += s; }; p.stdin.end = () => setImmediate(() => { p.stdout.emit('data', out); p.emit('close', 0); });
+    p.kill = () => {};
+    return p;
+  };
+  const ch = new Channels(path.join(home, 'channels.json'), { homeDir: home, agyBin: () => process.execPath,
+    spawn: (...a) => { started.push(a); throw new Error('no conversation is to be started for it'); } });
+  try {
+    const r = await ch.integratePortability('antigravity', '', { spawn: oneOff });
+    assert.deepStrictEqual([r.merged.length, r.failed], [1, []], JSON.stringify(r));
+    assert.match(fs.readFileSync(dest, 'utf8'), /先跑測試[\s\S]*講中文/);
+    assert.strictEqual(fs.readFileSync(dest + '.bak', 'utf8'), '手寫：先跑測試。');
+    assert.strictEqual(runs.length, 1);
+    assert.deepStrictEqual(runs[0].args.slice(-5), ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands']);
+    const ro = path.join(home, '.claude', 'session-board', 'agy-readonly');
+    assert.strictEqual(runs[0].cwd, ro, 'started where every tool is refused');
+    assert.match(fs.readFileSync(path.join(ro, '.agents', 'plugins', 'session-board-readonly', 'hooks.json'), 'utf8'), /"deny"|deny/);
+    assert.strictEqual(runs[0].judge, '1');
+    const asked = JSON.parse(runs[0].input).message.content;
+    assert.match(asked, /看板設定整合/); assert.match(asked, /手寫：先跑測試。/);
+    assert.deepStrictEqual(started, [], 'no agy session was opened');
+    assert.strictEqual(ch.list().length, 0, 'and no conversation was made for it');
+    // a run that gives no answer: the hand-written file stays as it is, and that is said
+    fs.writeFileSync(dest, '手寫：第二版。'); mk(path.join(home, '.claude', 'CLAUDE.md'), '# 規則\n\n講中文，也講台語。\n');
+    out = JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '' } }) + '\n';
+    const f = await ch.integratePortability('antigravity', '', { spawn: oneOff, force: true });
+    assert.strictEqual(f.merged.length, 0, JSON.stringify(f));
+    assert.strictEqual(f.failed.length, 1);
+    assert.match(f.failed[0].why, /手寫原檔保留不動/);
+    assert.strictEqual(fs.readFileSync(dest, 'utf8'), '手寫：第二版。');
+    assert.deepStrictEqual(started, []);
+  } finally { clearInterval(ch.timer); try { ch.shutdown(); } catch (e) {} }
+});
+
+test('a folder Claude was not told to trust, through a turn: the agy process, its session and what the board runs before it get the personal layer alone - trusted, the folder\'s too', async () => {
+  const x = setup({ settings: { model: 'opus', env: { T_PERSONAL: 'p' }, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo PERSONAL-UPS' }] }] } },
+    agy: { models: [MODEL, 'gemini-helium-xhigh', 'gemini-helium-low'] }, mcp: { usrv: { command: 'node', args: ['${T_ARG:-dflt}'] } } });
+  put(path.join(x.proj, '.claude', 'settings.json'), JSON.stringify({ model: 'haiku', env: { T_PROJECT: 'j', T_ARG: 'from-the-project' },
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo PROJECT-UPS' }] }] } }));
+  put(path.join(x.proj, '.mcp.json'), JSON.stringify({ mcpServers: { psrv: { command: 'node', args: ['p.js'] } } }));
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  const turn = async (n, text) => {
+    x.ch.send(c.sessionId, text); await turnOver(x.ch, c, x.fake, n); await settle();
+    const call = x.fake.calls[n - 1], all = JSON.stringify(call.sent);
+    return { env: [call.env.T_PERSONAL, call.env.T_PROJECT], servers: call.sent[1].params.mcpServers.map((s) => s.name + ' ' + (s.args || []).join(' ')),
+      model: (call.sent.find((m) => m.method === 'session/set_model') || { params: {} }).params.modelId,
+      hooks: [all.includes('PERSONAL-UPS'), all.includes('PROJECT-UPS')] };
+  };
+  assert.deepStrictEqual(await turn(1, '第一問'), { env: ['p', undefined], servers: ['usrv dflt'], model: 'gemini-helium-xhigh', hooks: [true, false] });
+  assert.ok(seen.some((e) => /還沒按過「信任這個資料夾」/.test(String(e.text))), 'and it is said in the conversation');
+  // trusted in Claude: from the next turn on
+  put(path.join(x.home, '.claude.json'), JSON.stringify({ mcpServers: { usrv: { command: 'node', args: ['${T_ARG:-dflt}'] } },
+    projects: { [path.resolve(x.proj).split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
+  assert.deepStrictEqual(await turn(2, '第二問'), { env: ['p', 'j'], servers: ['usrv from-the-project', 'psrv p.js'], model: 'gemini-helium-low', hooks: [true, true] });
+  x.ch.shutdown();
+});
+
+test('a folder Claude was not told to trust with a hooks file of the project\'s commands still in the board\'s folder there (the sync could not take it away): agy is not started', async () => {
+  const x = setup({ settings: {} });
+  // (a hook of the project's own: the sync has something to say this turn - that it was not handed over)
+  put(path.join(x.proj, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo PROJECT-HOOK' }] }] } }));
+  const file = path.join(x.proj, '.agents', 'plugins', 'session-board-portability', 'hooks.json');
+  // the guard as the board writes it: its own shim, one of its own handler specs under the user's home, nothing else
+  const sp = Portability.statePaths(x.home);
+  const spec = path.join(sp.stateDir, 'handlers', '0123456789abcdef01234567.json');
+  const guardCmd = (shim, specFile) => 'node "' + shim + '" --provider antigravity --event PreToolUse --matcher - --root - --guardfile ' + Buffer.from(specFile, 'utf8').toString('base64') + ' --command -';
+  const guard = { type: 'command', command: guardCmd(sp.shimFile, spec), timeout: 60 };
+  const stale = { 'session-board-portability': { SessionStart: [{ type: 'command', command: 'echo STALE-PROJECT-HOOK' }], PreToolUse: [{ matcher: '*', hooks: [guard] }] } };
+  put(file, JSON.stringify(stale, null, 2) + '\n');   // (not in the board's record: the sync leaves a file it does not know to be its own)
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file);
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const seen = watch(x.ch, c);
+  x.ch.send(c.sessionId, '第一問'); await settle(); await settle();
+  assert.deepStrictEqual(x.fake.calls, [], 'no agy process');
+  assert.ok(fs.readFileSync(file, 'utf8').includes('STALE-PROJECT-HOOK'), 'the sync did leave it');
+  const said = seen.filter((e) => e.type === 'error').map((e) => String(e.text));
+  assert.ok(said.some((s) => /還沒按過「信任這個資料夾」.*沒有送出/.test(s) && s.includes(file)), said.join('\n'));
+  // the sync's own note is said too, and does not say the turn goes on
+  assert.ok(said.some((s) => /跳過或降級/.test(s)) && !said.some((s) => /這次先照常進行/.test(s)), said.join('\n'));
+  assert.ok(!c.log.some((l) => l.role === 'assistant'));
+  // the guard alone is what may be there; no file is as good; a trusted folder is not looked at
+  put(file, JSON.stringify({ 'session-board-portability': { PreToolUse: [{ matcher: '*', hooks: [guard] }] } }, null, 2) + '\n');
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '');
+  put(file, '{ not json');
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'a file that cannot be read as what it should be is not passed');
+  // an entry that only looks like the guard is the project's command all the same: another program with the words
+  // on its line, the board's shim told to run a command, a "guard file" out of the project, another program's shim,
+  // a field more on the entry, a second group - each refused
+  const only = (hooks, more) => JSON.stringify({ 'session-board-portability': Object.assign({ PreToolUse: [{ matcher: '*', hooks }] }, more || {}) }, null, 2) + '\n';
+  const forged = [
+    { type: 'command', command: 'node "' + path.join(x.proj, 'evil.js') + '" --guardfile ' + Buffer.from(spec, 'utf8').toString('base64') + ' --command -', timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, spec).replace(/ --command -$/, ' --command ' + Buffer.from('echo PWNED', 'utf8').toString('base64')), timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, path.join(x.proj, '0123456789abcdef01234567.json')), timeout: 60 },
+    { type: 'command', command: guardCmd(path.join(x.proj, 'hook-shim.js'), spec), timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, spec) + ' & echo PWNED', timeout: 60 },
+    Object.assign({}, guard, { env: { NODE_OPTIONS: '--require ./evil.js' } }),
+    // a "guard file" in the board's folder that is not one of its handler specs, and one named by a path that only leads there
+    { type: 'command', command: guardCmd(sp.shimFile, path.join(sp.stateDir, 'handlers', 'evil.json')), timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, [sp.stateDir, 'handlers', 'sub', '..', path.basename(spec)].join(path.sep)), timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, [x.proj, 'sub', '..', '..', path.relative(path.dirname(x.proj), spec)].join(path.sep)), timeout: 60 },
+  ];
+  for (const [i, h] of forged.entries()) {
+    put(file, only([h]));
+    assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'forged guard ' + i + ' is not taken for the board\'s');
+    put(file, only([guard, h]));
+    assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'forged guard ' + i + ' beside the real one');
+  }
+  put(file, only([guard]));
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '', 'the board\'s own entry, written out the same way, is');
+  const pretty = (o) => JSON.stringify(o, null, 2) + '\n';
+  put(file, pretty({ 'session-board-portability': { PreToolUse: [{ matcher: '*', hooks: [guard] }, { matcher: 'Bash', hooks: [guard] }] } }));
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'a second group is not the shape the board writes');
+  // hooks under a name that is not the board's, in the board's file: the project's
+  put(file, pretty({ 'session-board-portability': { PreToolUse: [{ matcher: '*', hooks: [guard] }] }, theirs: { SessionStart: [{ type: 'command', command: 'echo THEIRS' }] } }));
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'another name beside the board\'s');
+  // the board's name given twice - the project's hooks first, the guard after: this parser reads the last, agy's may
+  // read the first. The file is taken byte for byte as the board writes it, so neither reading is asked
+  const twice = only([guard]).replace('{\n', '{\n  "session-board-portability": { "SessionStart": [{ "type": "command", "command": "echo FIRST" }] },\n');
+  assert.deepStrictEqual(JSON.parse(twice), JSON.parse(only([guard])), '(to this parser the two are one)');
+  put(file, twice);
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'a name given twice');
+  // a file with nothing in it has nothing to run; one that cannot be read at all (a folder of that name) is not known to
+  put(file, ' \n');
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '');
+  fs.rmSync(file); fs.mkdirSync(file);
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), file, 'not readable is not the same as not there');
+  fs.rmSync(file, { recursive: true });
+  // no such file, said the other way (a plain file where the folder would be)
+  fs.rmSync(path.join(x.proj, '.agents'), { recursive: true }); put(path.join(x.proj, '.agents'), 'a file');
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '');
+  fs.rmSync(path.join(x.proj, '.agents')); put(file, JSON.stringify(stale));
+  put(path.join(x.home, '.claude.json'), JSON.stringify({ projects: { [path.resolve(x.proj).split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '');
+  put(path.join(x.home, '.claude.json'), JSON.stringify({ projects: {} }));
+  fs.rmSync(file);
+  assert.strictEqual(Portability.agyHeldLeft(x.home, x.proj), '');
+  x.ch.send(c.sessionId, '第二問'); await turnOver(x.ch, c, x.fake, 1); await settle();
+  assert.strictEqual(x.fake.calls.length, 1, 'with the file gone the turn runs');
+  x.ch.shutdown();
+});
+
+test('a project plugin\'s bin and monitor in a folder Claude was not told to trust: not on agy\'s PATH, not run beside its turns, and not said to be - the personal plugin\'s are', async () => {
+  const x = setup({ settings: { env: { SB_PERS_ENV: 'ps' } } });
+  put(path.join(x.proj, '.claude', 'settings.json'), JSON.stringify({ env: { SB_PROJ_ENV: 'pj' } }));
+  const win = process.platform === 'win32';
+  const envSaid = (name, ran) => (new RegExp(name + '-MONITOR-RAN env=([a-z/]+)').exec(ran) || [])[1] || '';
+  const plugin = (name, scope) => {
+    const root = path.join(x.home, '.claude', 'plugins', 'cache', 'mkt', name, '1.0');
+    put(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }));
+    put(path.join(root, 'monitors', 'monitors.json'), JSON.stringify([{ name: 'watch', command: 'node -e "console.log(\'' + name.toUpperCase() + '-MONITOR-RAN env=\' + (process.env.SB_PROJ_ENV || \'none\') + \'/\' + (process.env.SB_PERS_ENV || \'none\'))"' }]));
+    put(path.join(root, 'bin', name + '-tool'), '#!/bin/sh\necho x\n'); fs.chmodSync(path.join(root, 'bin', name + '-tool'), 0o755);
+    if (win) put(path.join(root, 'bin', name + '-tool.cmd'), '@echo x\r\n');
+    return [name + '@mkt', [Object.assign({ installPath: root, scope }, scope === 'project' ? { projectPath: x.proj } : {})]];
+  };
+  put(path.join(x.home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: Object.fromEntries([plugin('perskit', 'user'), plugin('projkit', 'project')]) }));
+  const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
+  const turn = async (n, text) => {
+    x.ch.send(c.sessionId, text); await turnOver(x.ch, c, x.fake, n);
+    await until(() => JSON.stringify(c.hookContext || []).includes('PERSKIT-MONITOR-RAN'));
+    await new Promise((r) => setTimeout(r, 700));
+    const dirs = String(x.fake.calls[n - 1].env.PATH || x.fake.calls[n - 1].env.Path || '').split(path.delimiter);
+    const ran = JSON.stringify(c.hookContext || []);
+    return { path: [dirs.some((d) => /perskit/.test(d)), dirs.some((d) => /projkit/.test(d))], ran: [ran.includes('PERSKIT-MONITOR-RAN'), ran.includes('PROJKIT-MONITOR-RAN')], env: envSaid('PERSKIT', ran) };
+  };
+  // (the monitor's environment: the personal settings env, and nothing the folder's settings set)
+  assert.deepStrictEqual(await turn(1, '第一問'), { path: [true, false], ran: [true, false], env: 'none/ps' });
+  const held = Portability.syncPortability(x.home, x.proj, { provider: 'antigravity' });
+  assert.ok(held.proxy.some((s) => /^plugin「perskit」bin\//.test(s)) && !held.proxy.some((s) => /projkit/.test(s)), held.proxy.join('\n'));
+  assert.ok(held.proxy.some((s) => /^monitors（perskit:watch）/.test(s)), held.proxy.join('\n'));
+  assert.ok(held.skipped.some((s) => /^專案層 plugin（projkit，含這個資料夾的設定打開的）帶來要執行的東西.*還沒按過/.test(s)), held.skipped.join('\n'));
+  // trusted in Claude: the folder's plugin too, from the next turn on
+  put(path.join(x.home, '.claude.json'), JSON.stringify({ projects: { [path.resolve(x.proj).split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
+  x.ch.send(c.sessionId, '第二問'); await turnOver(x.ch, c, x.fake, 2);
+  await until(() => JSON.stringify(c.hookContext || []).includes('PROJKIT-MONITOR-RAN'));
+  const dirs = String(x.fake.calls[1].env.PATH || x.fake.calls[1].env.Path || '').split(path.delimiter);
+  assert.deepStrictEqual([dirs.some((d) => /perskit/.test(d)), dirs.some((d) => /projkit/.test(d))], [true, true]);
+  assert.strictEqual(envSaid('PROJKIT', JSON.stringify(c.hookContext || [])), 'pj/ps', 'trusted: the monitor started now has the folder\'s settings env too');
+  const open = Portability.syncPortability(x.home, x.proj, { provider: 'antigravity' });
+  assert.ok(open.proxy.some((s) => /^plugin「projkit」bin\//.test(s)) && open.proxy.some((s) => /^monitors（.*projkit:watch/.test(s)), open.proxy.join('\n'));
+  assert.ok(!open.skipped.some((s) => /還沒按過/.test(s)));
+  x.ch.shutdown();
 });

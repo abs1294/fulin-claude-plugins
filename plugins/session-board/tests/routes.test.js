@@ -4441,19 +4441,21 @@ test('Antigravity is never opened, asked or verified as another provider; one no
     assert.strictEqual(channels.get(sid).provider, 'antigravity');
     const row = (await call('GET', '/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
     assert.deepStrictEqual([row.provider, row.providerId, row.agyUsage, row.geminiUsage, row.copilotUsage, row.codexUsage], ['antigravity', '', null, null, null, null], 'listed as itself, with nobody else\'s figures');
-    // the board's /btw is not offered there, and asked anyway it is told so - no provider is run for it
+    // the board's /btw is offered there as on the other three (0.108.0: agy's own one-off run answers it); a
+    // conversation with nothing said yet has nothing to answer from, and no provider is run for it
     r = await call('GET', '/api/commands?sid=' + sid);
-    assert.deepStrictEqual([r.status, r.json.commands], [200, []]);
+    assert.deepStrictEqual([r.status, r.json.commands.map((c) => c.name)], [200, ['btw']]);
+    assert.match(r.json.commands[0].description, /Antigravity 回答/);
     r = await call('POST', '/api/btw', { sessionId: sid, question: '剛剛說了什麼' });
-    assert.deepStrictEqual([r.status, r.json.error, btw], [400, 'Antigravity 還不支援「順便問」：看板還沒有接上它的一次性執行。要問的話直接在對話裡問', []]);
+    assert.deepStrictEqual([r.status, r.json.error, btw], [400, '這個對話還沒有內容，沒有東西可以拿來回答', []]);
     // (a Gemini conversation beside it still has its /btw)
     r = await call('POST', '/api/new', { cwd: WORK, provider: 'gemini' });
     opened.push(r.json.sessionId);
     r = await call('GET', '/api/commands?sid=' + r.json.sessionId);
     assert.deepStrictEqual(r.json.commands.map((c) => c.name), ['btw']);
-    // nothing is converted for it: there is nothing to verify, and it is not verified as Gemini
+    // the ledger has no column for it yet: nothing is verified under its name, and it is not verified as Gemini
     r = await call('POST', '/api/assets/verify', { provider: 'antigravity' });
-    assert.deepStrictEqual([r.status, r.json.error], [400, 'Antigravity 還不支援資產轉換：這一版沒有替它轉換設定和 skill，沒有東西可以驗證']);
+    assert.deepStrictEqual([r.status, r.json.error], [400, 'Antigravity 還不支援清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果']);
     r = await call('POST', '/api/assets/verify', { provider: 'newcomer' });
     assert.deepStrictEqual([r.status, r.json.error], [400, '要給 provider：codex、copilot 或 gemini']);
     // its model is its own to choose, as every turn provider's

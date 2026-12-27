@@ -45,7 +45,9 @@ const { Channels } = require(SB + '/lib/chat');
 const { whyNot } = require(SB + '/lib/antigravitylogin');
 const { INSTALL_HINT } = require(SB + '/lib/antigravity');
 const TOKEN = 'ab'.repeat(24);
+const asides = [];
 const out = {
+  btw: async (sid, cwd, question, o) => { asides.push({ sid, question, provider: o && o.provider, log: o && (o.log || []).length }); return /找不到/.test(question) ? { ok: false, error: '找不到 Antigravity 這個程式' } : { ok: true, answer: '欄位叫 **made_up_field**', ms: 2000, cost: 0 }; },
   spawn: () => { throw new Error('no program is started in this test'); }, focusWindow: async () => ({ state: 'hit' }), closeWindow: async () => ({}), pickFolder: async () => HOME, openTerminal: () => {}, powershell: async () => ({ line: '{}' }), procTable: async () => [], procTree: async () => ({}),
   openUrl: () => {}, kill: () => {}, exit: () => {}, gitRun: (c, a, o, cb) => cb(new Error('no'), '', ''),
   autostart: { isOn: () => false, set: () => ({ ok: true }), refresh: () => {}, startupDir: () => HOME, NAME: 'x.vbs' },
@@ -721,19 +723,34 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     for (const c of d.chips) assert.doesNotMatch(c.text + c.title.replace(/戰情室的 Claude 帳/, ''), /Claude|Codex|Copilot|Gemini/, 'no other provider is named on its figures: ' + JSON.stringify(c));
     assert.ok(!d.acts.includes('開分身') && !d.acts.includes('移到終端機'), 'neither is offered on it: ' + JSON.stringify(d.acts));
     assert.ok(d.wide <= 1, 'the page is not wider than the window: ' + d.wide);
-    // the "/" list: the board has no commands for it - said, not left spinning
+    // the "/" list: the board's own /btw, answered by Antigravity - and none of Claude Code's commands
     await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.focus(); ta.value = '/'; ta.setSelectionRange(1, 1); ta.dispatchEvent(new Event('input', { bubbles: true })); });
-    await p.waitForFunction(() => { const c = document.querySelector('.cmds'); return !!c && !c.hidden && /沒有符合的指令/.test(c.textContent); }, null, { timeout: 15000 })
-      .catch(async (e) => { throw new Error('the "/" list never said it is empty: ' + JSON.stringify(await p.evaluate(() => { const c = document.querySelector('.cmds'), ta = document.querySelector('#foot textarea'); return { there: !!c, hidden: c && c.hidden, text: c && c.textContent, box: ta && ta.value, cached: cmdCache.get(active) }; })) + ' / ' + e.message); });
-    const cmds = await p.evaluate(() => { const c = document.querySelector('.cmds'); return { rows: c.querySelectorAll('.cmd').length, text: c.textContent }; });
-    assert.deepStrictEqual(cmds, { rows: 0, text: '沒有符合的指令' }, 'an empty list, said: none of Claude Code\'s own commands (/login, /mcp, /vim … 只能在終端機用) are listed in it');
+    await p.waitForFunction(() => { const c = document.querySelector('.cmds'); return !!c && !c.hidden && c.querySelectorAll('.cmd').length > 0; }, null, { timeout: 15000 })
+      .catch(async (e) => { throw new Error('the "/" list never drew a row: ' + JSON.stringify(await p.evaluate(() => { const c = document.querySelector('.cmds'), ta = document.querySelector('#foot textarea'); return { there: !!c, hidden: c && c.hidden, text: c && c.textContent, box: ta && ta.value, cached: cmdCache.get(active) }; })) + ' / ' + e.message); });
+    const cmds = await p.evaluate(() => { const c = document.querySelector('.cmds'), w = document.documentElement.clientWidth; return { rows: c.querySelectorAll('.cmd').length, text: c.textContent, over: c.getBoundingClientRect().right > w + 1 }; });
+    assert.strictEqual(cmds.rows, 1, 'one row, the board\'s own: none of Claude Code\'s commands (/login, /mcp, /vim … 只能在終端機用) are listed: ' + cmds.text);
+    assert.match(cmds.text, /\/btw/); assert.match(cmds.text, /由看板提供，Antigravity 回答/, cmds.text);
+    assert.doesNotMatch(cmds.text, /Claude|Codex|Copilot|Gemini/, cmds.text);
+    assert.strictEqual(cmds.over, false, 'the list stays inside the window');
     // (...which a conversation of Claude Code's own still lists: the page's own rule, asked both ways)
     assert.deepStrictEqual(await p.evaluate(() => [matchCommands('', [], {}, false, true).length, matchCommands('', [], {}, false, false).some((c) => c.terminalOnly)]), [0, true]);
-    // /btw: the board has no one-off run for it - its own words are on the card, and the question is back in the box
-    await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value = '/btw 剛剛那個欄位叫什麼'; ta.setSelectionRange(ta.value.length, ta.value.length); ta.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#foot .sendbtn').click(); });
+    // /btw: answered from the board's log of this conversation by Antigravity's own one-off run (stood in for here) - the
+    // answer is on a card, the box is empty, and what the board was asked says who answers and with what
+    const ask = (q) => p.evaluate((v) => { const ta = document.querySelector('#foot textarea'); ta.value = v; ta.setSelectionRange(ta.value.length, ta.value.length); ta.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#foot .sendbtn').click(); }, q);
+    asides.length = 0; // kept by the file, and this test runs once a browser
+    await ask('/btw 剛剛那個欄位叫什麼');
+    await p.waitForFunction(() => { const c = document.querySelector('.card.aside'); return !!c && !!c.querySelector('.ab .msg'); }, null, { timeout: 15000 })
+      .catch(async (e) => { throw new Error('no answer on the card: ' + JSON.stringify(await p.evaluate(() => { const c = document.querySelector('.card.aside'); return c ? [c.className, c.textContent] : null; })) + ' / ' + e.message); });
+    const aside = await p.evaluate(() => { const c = document.querySelector('.card.aside'), w = document.documentElement.clientWidth; return { failed: c.classList.contains('failed'), q: c.querySelector('.aq').textContent, body: c.querySelector('.ab').textContent, bold: (c.querySelector('.ab strong') || {}).textContent || '', top: c.querySelector('.ah span').textContent, foot: c.querySelector('.foot').textContent, box: document.querySelector('#foot textarea').value, over: c.getBoundingClientRect().right > w + 1 }; });
+    assert.deepStrictEqual(aside, { failed: false, q: '剛剛那個欄位叫什麼', body: '欄位叫 made_up_field', bold: 'made_up_field', top: '不記進這個對話，Antigravity 之後不會知道你問過', foot: '2 秒 · 重新整理後這張卡就不在了', box: '', over: false });
+    assert.deepStrictEqual(asides, [{ sid: AID, question: '剛剛那個欄位叫什麼', provider: 'antigravity', log: 2 }], 'asked of Antigravity, with the board\'s log of this conversation');
+    // ...and one that could not be answered: the board's words in red on its card, the question back in the box
+    await p.evaluate(() => document.querySelectorAll('.card.aside').forEach((c) => c.remove()));
+    await ask('/btw 找不到的話會怎樣');
     await p.waitForSelector('.card.aside.failed', { state: 'attached', timeout: 15000 });
-    const aside = await p.evaluate(() => { const c = document.querySelector('.card.aside.failed'), w = document.documentElement.clientWidth; return { body: c.querySelector('.ab').textContent, top: c.querySelector('.ah span').textContent, box: document.querySelector('#foot textarea').value, over: c.getBoundingClientRect().right > w + 1 }; });
-    assert.deepStrictEqual(aside, { body: 'Antigravity 還不支援「順便問」：看板還沒有接上它的一次性執行。要問的話直接在對話裡問', top: '不記進這個對話，Antigravity 之後不會知道你問過', box: '/btw 剛剛那個欄位叫什麼', over: false });
+    const failed = await p.evaluate(() => { const c = document.querySelector('.card.aside.failed'), w = document.documentElement.clientWidth; return { body: c.querySelector('.ab').textContent, red: getComputedStyle(c.querySelector('.ab')).color === getComputedStyle(c).borderTopColor, box: document.querySelector('#foot textarea').value, over: c.getBoundingClientRect().right > w + 1 }; });
+    assert.deepStrictEqual(failed, { body: '找不到 Antigravity 這個程式', red: true, box: '/btw 找不到的話會怎樣', over: false });
+    await p.evaluate(() => { document.querySelectorAll('.card.aside').forEach((c) => c.remove()); const ta = document.querySelector('#foot textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); });
     // the approval card for what it asks: 是 (this step only) or 否 - drawn by the page's own card from what the board sends for agy
     const perm = await p.evaluate(() => { const e = permCard({ requestId: 'x', tool: 'Bash', text: 'ls', where: 'C:\\proj', scopes: [{ id: 'once', label: '是', note: '只放行這一步。' }] }); return { text: e.textContent, btns: [...e.querySelectorAll('button')].map((b) => b.textContent) }; });
     assert.deepStrictEqual(perm.btns, ['是', '否'], 'allow this once, or refuse: ' + perm.text);
@@ -760,16 +777,17 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     assert.strictEqual(d.modelBtn, 1, 'and its model is chosen here');
     assert.doesNotMatch(d.sub, /Antigravity|newcomer/, d.sub);
 
-    // ── the settings: the asset ledger converts nothing for Antigravity and does not list it; asked directly, the board says so ──
+    // ── the settings: the asset ledger has no column for Antigravity yet (its settings are converted, lib/portability.js);
+    // asked directly to verify, the board says so ──
     await p.evaluate(() => goPlace('settings'));
     await p.waitForFunction(() => { const h = document.getElementById('setAssets'); return !!h && !/讀取清冊中/.test(h.parentElement.textContent) && h.parentElement.textContent.length > 200; }, null, { timeout: 30000 });
     const ledger = await p.evaluate(() => document.getElementById('setAssets').parentElement.textContent);
     assert.doesNotMatch(ledger, /Antigravity/, 'not one of the providers the ledger is drawn for');
     const asked = await p.evaluate(async (sid) => {
       const v = await api('/api/assets/verify', { provider: 'antigravity' }), c = await api('/api/commands?sid=' + sid);
-      return { verify: [v.status, v.data && v.data.error], commands: c.data && c.data.commands };
+      return { verify: [v.status, v.data && v.data.error], commands: ((c.data && c.data.commands) || []).map((x) => x.name) };
     }, AID);
-    assert.deepStrictEqual(asked, { verify: [400, 'Antigravity 還不支援資產轉換：這一版沒有替它轉換設定和 skill，沒有東西可以驗證'], commands: [] });
+    assert.deepStrictEqual(asked, { verify: [400, 'Antigravity 還不支援清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果'], commands: ['btw'] });
     // ── the war room. The board counts no monthly usage for Antigravity: its conversations make no row (asked of the board's own
     // counting, with a conversation that has usage). The cards are drawn from the rows the board sends - so, were one sent for
     // Antigravity or for a provider the page does not know, each card is named for its own provider, never lent another's name ──

@@ -89,7 +89,7 @@ function explainPrompt(x, before) {
   ].filter((l) => l !== '').concat(again).join('\n');
 }
 
-// /btw in a Codex/Copilot/Gemini conversation (2026-12-22: it was answered from Claude's transcript, which such a
+// /btw in a Codex/Copilot/Gemini/Antigravity conversation (2026-12-22; Antigravity 2026-12-27: it was answered from Claude's transcript, which such a
 // conversation does not have - "這個對話還沒有內容"). Answered by the same provider, once, from the log the board keeps
 // for the conversation (what you and it said; a tool step as one short line), the newest part when it is long. The
 // same headless argv the board's hook judge uses (lib/hookhandlers.js judgeArgs, a prompt judge: read-only, no tools
@@ -111,15 +111,22 @@ function logPrompt(log, question) {
     '', '=== 對話內容 ===', body || '（沒有內容）', '=== 對話內容結束 ===', '', '使用者順便問：' + String(question || ''),
   ].join('\n');
 }
-function askLog(provider, cwd, log, question, o = {}) {
+function askLog(provider, cwd, log, question, o = {}) { return askOnce(provider, cwd, logPrompt(log, question), o); }
+// One question to a provider's CLI with no conversation behind it and no tools: the prompt as it stands, the answer as
+// text. 順便問 over a board log (askLog) and the board's own settings integration for Antigravity (lib/chat.js) ask this way.
+function askOnce(provider, cwd, prompt, o = {}) {
   const H = require('./hookhandlers');
-  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || provider;
+  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' }[provider] || provider;
   const started = Date.now();
   const bin = o.bin || H.findCli(provider, o.env);
   if (!bin) return Promise.resolve({ ok: false, error: '找不到 ' + word + ' 這個程式', ms: 0 });
   const args = H.judgeArgs(provider, { type: 'prompt' });
   if (provider === 'codex') args.splice(args.length - 1, 0, '--ephemeral');   // before the closing "-" (prompt on stdin)
   const plan = H.spawnPlan(bin, args, o.env || process.env);
+  // (Antigravity: started in the board's own folder where every tool is refused - lib/hookhandlers.js judgeCwd; a
+  // folder that cannot be made is a run that is not started)
+  try { cwd = H.judgeCwd(provider, cwd, { home: o.home }); }
+  catch (e) { return Promise.resolve({ ok: false, error: '準備不了 ' + word + ' 不用工具的執行資料夾（' + String((e && e.message) || e).slice(0, 300) + '），所以沒有問它', ms: 0 }); }
   return new Promise((resolve) => {
     let p, timer, out = '', err = '', done = false;   // timer first: a spawn that throws ends before it is set
     const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(Object.assign({ ms: Date.now() - started }, r)); };
@@ -137,11 +144,11 @@ function askLog(provider, cwd, log, question, o = {}) {
       end({ ok: true, answer: text, cost: 0 });
     });
     p.stdin.on('error', () => {});
-    try { p.stdin.write(logPrompt(log, question)); p.stdin.end(); } catch (e) {}
+    try { p.stdin.write(H.judgeInput(provider, String(prompt || ''))); p.stdin.end(); } catch (e) {}
   });
 }
 
 // The same run with the arguments given (lib/skillwish.js: the 找外掛 search, with its own tools)
 function runWith(args, cwd, prompt, o = {}) { return run(args, cwd, prompt, o); }
 
-module.exports = { ask, askLog, logPrompt, explain, runWith, explainPrompt, argsFor, explainArgs, TIME_LIMIT_MS, QUESTION_MAX };
+module.exports = { ask, askLog, askOnce, logPrompt, explain, runWith, explainPrompt, argsFor, explainArgs, TIME_LIMIT_MS, QUESTION_MAX };

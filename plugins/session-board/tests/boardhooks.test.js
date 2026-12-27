@@ -226,3 +226,68 @@ test('matcher mapping: provider spellings fold to Claude names; unknown tools re
   assert.ok(B.unknownTools(home).some((u) => u.provider === 'gemini' && u.tool === 'quantum_leap'),
     'shim-recorded unknown tool reaches the ledger');
 });
+
+test('a hook the board runs has Claude\'s settings env, as one the CLI runs itself has - and the board\'s own PATH (measured 2026-12-27, a real agy turn)', async () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, 'env.js'), "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',"
+    + "additionalContext:[process.env.BH_PERSONAL,process.env.BH_PROJECT,String(process.env.PATH).toLowerCase().includes(process.env.BH_NODE_DIR.toLowerCase()),/nowhere/.test(process.env.PATH),process.env.SESSION_BOARD_HOOK_PROXY].join('|')}}));});");
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { BH_PERSONAL: 'p-1', PATH: '/nowhere' },
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(home, 'env.js') }] }] } }));
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env: { BH_PROJECT: 'j-2' } }));
+  mk(path.join(home, '.claude.json'), JSON.stringify({ projects: { [path.resolve(proj).split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
+  // (the hook runs through a shell, which may rewrite PATH in its own form: what is asked is whether node's own folder -
+  // on the board's PATH, or this test could not run - is still on it, and the settings' PATH is not)
+  const was = process.env.BH_NODE_DIR; process.env.BH_NODE_DIR = path.dirname(process.execPath);
+  try {
+    const payload = { session_id: 's', cwd: proj, hook_event_name: 'UserPromptSubmit', prompt: '好' };
+    for (const provider of ['copilot', 'antigravity']) {
+      const sync = B.runHooksSync(home, 'UserPromptSubmit', payload, { provider });
+      assert.deepStrictEqual(sync.contexts, ['p-1|j-2|true|false|1'], provider + ', run in step');
+      const later = await B.runHooks(home, 'UserPromptSubmit', payload, { provider, sequential: true });
+      assert.deepStrictEqual(later.contexts, ['p-1|j-2|true|false|1'], provider + ', run aside');
+    }
+    // no project folder: the personal settings alone
+    const bare = B.runHooksSync(home, 'UserPromptSubmit', { session_id: 's', cwd: '', hook_event_name: 'UserPromptSubmit', prompt: '好' }, { provider: 'copilot' });
+    assert.deepStrictEqual(bare.contexts, ['p-1||true|false|1']);
+  } finally { if (was === undefined) delete process.env.BH_NODE_DIR; else process.env.BH_NODE_DIR = was; }
+});
+
+test('a folder Claude was not told to trust: what the board runs for agy there is the personal layer alone - hooks, settings env - while the others, which ask about trust themselves, are as before', async () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, 'env.js'), "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',"
+    + "additionalContext:'personal hook sees '+(process.env.BH_PERSONAL||'-')+'|'+(process.env.BH_PROJECT||'-')}}));});");
+  mk(path.join(proj, 'proj.js'), "console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'PROJECT HOOK RAN'}}));");
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { BH_PERSONAL: 'p-1' },
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(home, 'env.js') }] }],
+      Notification: [{ hooks: [{ type: 'command', command: hookCmd(home, 'env.js') }] }] } }));
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env: { BH_PROJECT: 'j-2' },
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(proj, 'proj.js') }] }],
+      Notification: [{ hooks: [{ type: 'command', command: hookCmd(proj, 'proj.js') }] }] } }));
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ env: { BH_LOCAL: 'l-3' } }));
+  const slashed = path.resolve(proj).split(path.sep).join('/');
+  const trust = (yes) => mk(path.join(home, '.claude.json'), JSON.stringify({ projects: yes ? { [slashed]: { hasTrustDialogAccepted: true } } : { [slashed]: { hasTrustDialogAccepted: false } } }));
+  const ask = async (provider, event) => {
+    const payload = { session_id: 's', cwd: proj, hook_event_name: event, prompt: '好' };
+    const a = B.runHooksSync(home, event, payload, { provider }).contexts;
+    const b = (await B.runHooks(home, event, payload, { provider, sequential: true })).contexts;
+    assert.deepStrictEqual(b, a, provider + ' ' + event + ': in step and aside agree');
+    return a;
+  };
+  trust(false);
+  assert.strictEqual(P.actingCwd(home, proj, 'antigravity'), '');
+  assert.strictEqual(P.actingCwd(home, proj, 'copilot'), proj);
+  for (const event of ['UserPromptSubmit', 'Notification']) {
+    assert.deepStrictEqual(await ask('antigravity', event), ['personal hook sees p-1|-'], event + ': no project hook, no project env');
+    assert.deepStrictEqual(await ask('copilot', event), ['personal hook sees p-1|j-2', 'PROJECT HOOK RAN'], event + ': Copilot as before');
+  }
+  assert.deepStrictEqual(B.hooksFor(home, 'UserPromptSubmit', proj, { provider: 'antigravity' }).map((h) => h.scope), ['personal']);
+  assert.deepStrictEqual(P.envFor(home, P.actingCwd(home, proj, 'antigravity'), 'antigravity'), { BH_PERSONAL: 'p-1' }, 'what the agy process itself is given');
+  assert.deepStrictEqual(P.envFor(home, P.actingCwd(home, proj, 'codex'), 'codex'), { BH_PERSONAL: 'p-1', BH_PROJECT: 'j-2', BH_LOCAL: 'l-3' });
+  // trusted in Claude: the project layer is acted on for agy too
+  trust(true);
+  assert.strictEqual(P.actingCwd(home, proj, 'antigravity'), proj);
+  assert.deepStrictEqual(await ask('antigravity', 'UserPromptSubmit'), ['personal hook sees p-1|j-2', 'PROJECT HOOK RAN']);
+  assert.deepStrictEqual(P.envFor(home, P.actingCwd(home, proj, 'antigravity'), 'antigravity'), { BH_PERSONAL: 'p-1', BH_PROJECT: 'j-2', BH_LOCAL: 'l-3' });
+  // no folder at all: nothing to hold back
+  assert.strictEqual(P.actingCwd(home, '', 'antigravity'), '');
+});

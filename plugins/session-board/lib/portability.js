@@ -199,6 +199,35 @@ function claudeProjectEntry(projects, cwd) {
   const pick = alike.find((k) => !k.includes('\\')) || alike[0];
   return pick === undefined ? undefined : projects[pick];
 }
+// Has the user said in Claude that this folder is trusted - its trust dialog, kept in ~/.claude.json under the
+// folder (hasTrustDialogAccepted), the folder itself or one above it? Asked for Antigravity alone (2026-12-27): Codex,
+// Copilot and Gemini each ask about a folder themselves before they run a project's hooks or MCP servers; agy's own
+// documentation (agy 1.6.4, agy-customizations/docs) names no such question, so what a project brings - its hooks,
+// its MCP servers - is handed to agy only where Claude was told the folder is trusted. Unreadable is "no".
+function claudeTrustsFolder(homeDir, cwd) {
+  if (!cwd) return false;
+  const j = readJsonState(path.join(homeDir, '.claude.json'));
+  if (j.state !== 'ok' || !j.obj) return false;
+  for (let d = path.resolve(cwd), i = 0; i < 64; i++) {
+    const e = claudeProjectEntry(j.obj.projects, d);
+    if (e && typeof e === 'object' && e.hasTrustDialogAccepted === true) return true;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return false;
+}
+const AGY_RULE_BYTES = 24000;
+// The folder whose project layer may be ACTED on for this provider - its hooks run, its settings env put on a process -
+// or '' when only the personal layer may. Antigravity asks nobody whether a folder is to be trusted, so the board
+// goes by Claude's own answer (claudeTrustsFolder); the other providers each keep their own trust and are handed
+// the folder as before. One rule for every place that acts (review 2026-12-28: the hooks agy runs itself were held
+// back in an untrusted folder while the ones the board runs for it - UserPromptSubmit, Notification - and the
+// project's settings env were not).
+function actingCwd(homeDir, cwd, provider) {
+  return provider === 'antigravity' && cwd && !claudeTrustsFolder(homeDir, cwd) ? '' : (cwd || '');
+}
+const AGY_UNTRUSTED = '這個資料夾在 Claude 還沒按過「信任這個資料夾」。Antigravity 自己不會問要不要信任資料夾，所以看板沒有把專案帶來的這些交給它；在 Claude 開一次這個資料夾並按信任後，下一則訊息就會帶';
 function respellManifest(man, folder) {
   if (!CASE_BLIND || !man || typeof man !== 'object' || Array.isArray(man) || !folder) return man;
   const rc = path.resolve(folder), fc = foldCase(rc);
@@ -477,6 +506,10 @@ const MODEL_MAP = {
   codex: { opus: 'gpt-6.3-astra', sonnet: 'gpt-6.3-astra', haiku: 'gpt-6.3-astra', fable: 'gpt-6.3-astra' },
   copilot: { opus: 'claude-opus-5.5', sonnet: 'claude-sonnet-4.6', haiku: 'claude-haiku-5.5', fable: 'claude-fable-5.1' },
   gemini: { opus: 'gemini-2.5-pro', sonnet: 'gemini-2.5-pro', haiku: 'gemini-2.5-flash', fable: 'gemini-2.5-pro' },
+  // Antigravity (agy 1.6.4, `agy models`, 2026-12-27): two families, each at four thinking levels; a new session
+  // starts on gemini-helium-high, so the tiers are laid over that family's levels. Which family is the stronger one
+  // is not something the CLI says - the user's own mapping (settings) stands over this.
+  antigravity: { opus: 'gemini-helium-xhigh', sonnet: 'gemini-helium-high', haiku: 'gemini-helium-low', fable: 'gemini-helium-xhigh' },
 };
 function modelTier(name) {
   const n = String(name || '').trim().toLowerCase();
@@ -498,7 +531,7 @@ function mapModel(name, provider, overrides) {
 }
 // The report line for one model field, and the model to pin ('' = none).
 function modelNote(kindLabel, name, provider, overrides, report) {
-  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || provider;
+  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' }[provider] || provider;
   const tier = modelTier(name);
   if (tier === '') return '';
   if (tier === null) {
@@ -616,6 +649,72 @@ function toGeminiAgent(src, text, report, o) {
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the ' + (PROVIDER_WORD[src.origin] || 'Claude') + ' original, not this file -->\n\n'
     + agentBody(fields, body, src.root) + (src.memoryText || '') + '\n';
 }
+// Antigravity (agy 1.6.4): an agent is agents/<name>.md in a plugin folder. The fields and the tool names are agy's
+// own words for bringing a Claude Code subagent over (its built-in skill migrate-agent-settings, "agents/<name>.md"):
+// subagent: true and mainAgent: false keep it a subagent; tools is always written (left out, the agent gets a small
+// read-only set); model and color are dropped. The grants are native there - nothing for the guard hook to do, and
+// nothing it could do: agy's hook payload does not say which agent is calling.
+const AGY_ALL_TOOLS = ['read_file', 'edit_file', 'write_file', 'run_command', 'manage_task', 'search_web'];
+const AGY_TOOL_GRANTS = { Read: ['read_file'], Glob: ['read_file'], Grep: ['read_file'], LS: ['read_file'], NotebookRead: ['read_file'],
+  Edit: ['edit_file'], MultiEdit: ['edit_file'], Write: ['write_file'], Bash: ['run_command', 'manage_task'],
+  WebSearch: ['search_web'], WebFetch: ['search_web'] };
+const AGY_RESERVED_AGENTS = ['self', 'browser', 'research'];
+function antigravityAgentName(outName) {
+  return AGY_RESERVED_AGENTS.includes(String(outName).toLowerCase()) ? sanitizeName('claude-' + outName) : outName;
+}
+function toAntigravityAgent(src, text, report, o) {
+  const { fields, body } = parseFrontmatter(text);
+  const name = antigravityAgentName(src.outName);
+  const label = 'agent ' + src.outName;
+  if (name !== src.outName) {
+    report.degraded.push(label + ' → Antigravity：「' + src.outName + '」是 Antigravity 內建 agent 的名字，改名叫「' + name + '」');
+    (report.mappings = report.mappings || []).push({ kind: 'agent', from: src.outName, to: name, plugin: src.plugin || '' });
+  }
+  if (fields.model && modelTier(fields.model) !== '') report.degraded.push(label + ' → Antigravity：model「' + String(fields.model) + '」不帶過去（Antigravity 的 agent 檔沒有 model 欄位，用對話當時的型號）');
+  const specOf = (x) => { const m = /^([^(]+)(?:\((.*)\))?$/.exec(String(x).trim()); return m ? { base: m[1].trim(), scope: (m[2] || '').trim() } : { base: String(x).trim(), scope: '' }; };
+  const granted = parseToolList(fields.tools || fields['allowed-tools']);
+  let tools = AGY_ALL_TOOLS.slice();
+  if (granted.length) {
+    const set = new Set(), lost = [], scoped = [];
+    for (const g of granted) {
+      const { base, scope } = specOf(g);
+      const to = AGY_TOOL_GRANTS[base];
+      if (!to) { lost.push(g); continue; }
+      if (scope && scope !== '*') { scoped.push(g); continue; }
+      for (const t of to) set.add(t);
+    }
+    tools = AGY_ALL_TOOLS.filter((t) => set.has(t));
+    if (lost.length) report.degraded.push(label + ' → Antigravity：tools 裡的 ' + lost.join('、') + ' 在 Antigravity 的 agent 工具清單裡沒有對應，沒有帶過去');
+    if (scoped.length) report.degraded.push(label + ' → Antigravity：tools 裡帶範圍的 ' + scoped.join('、') + ' 沒有帶過去（Antigravity 的 agent 只能整支工具開或關，整支開會比 Claude 寬）；要用就把 Claude 那邊改成不帶範圍');
+  }
+  const banned = parseToolList(fields.disallowedTools || fields['disallowed-tools']);
+  if (banned.length) {
+    const off = new Set(), unseen = [];
+    for (const b of banned) {
+      const { base, scope } = specOf(b);
+      const to = AGY_TOOL_GRANTS[base];
+      if (!to || (scope && scope !== '*')) { unseen.push(b); continue; }
+      // (Bash is two tools there: both go)
+      for (const t of to) off.add(t);
+      // read_file stands for Read, Glob and Grep together: taken out only when all of what it stands for is banned
+    }
+    const readBans = ['Read', 'Glob', 'Grep'].filter((n) => banned.some((b) => specOf(b).base === n && !(specOf(b).scope && specOf(b).scope !== '*')));
+    if (off.has('read_file') && readBans.length < 3) { off.delete('read_file'); unseen.push(...readBans); }
+    if (off.has('search_web') && !['WebSearch', 'WebFetch'].every((n) => banned.some((b) => specOf(b).base === n))) {
+      off.delete('search_web'); unseen.push(...['WebSearch', 'WebFetch'].filter((n) => banned.some((b) => specOf(b).base === n)));
+    }
+    tools = tools.filter((t) => !off.has(t));
+    if (unseen.length) report.degraded.push(label + ' → Antigravity：disallowedTools 的 ' + [...new Set(unseen)].join('、') + ' 沒有帶過去（Antigravity 的 agent 只有一份「可用工具」清單，表達不了這一條），這個 agent 在 Antigravity 仍可能用到它');
+  }
+  if (fields.permissionMode) report.degraded.push(label + ' → Antigravity：permissionMode「' + fields.permissionMode + '」不帶過去（用 Antigravity 自己的授權設定）');
+  const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
+  const rest = Object.keys(fields).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push(label + ' → Antigravity：frontmatter 欄位 ' + rest.join(', ') + ' 看板沒有轉，不帶過去');
+  return '---\nname: ' + yamlStr(name) + '\ndescription: ' + yamlStr(fields.description || src.outName)
+    + '\nsubagent: true\nmainAgent: false\ntools: [' + tools.join(', ') + ']\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the ' + (PROVIDER_WORD[src.origin] || 'Claude') + ' original, not this file -->\n\n'
+    + agentBody(fields, body, src.root) + (src.memoryText || '') + '\n';
+}
 function toGeminiCommand(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
   const model = droppedCommandFields(fields, report, src.outName, 'gemini', o);
@@ -649,19 +748,19 @@ function toAgentsMd(srcFile, text) {
 // firing (2026-12-18).
 const TOOL_MAP = {
   // shell
-  bash: 'Bash', powershell: 'Bash', shell: 'Bash', run_shell_command: 'Bash', exec_command: 'Bash', terminal: 'Bash',
+  bash: 'Bash', powershell: 'Bash', shell: 'Bash', run_shell_command: 'Bash', exec_command: 'Bash', terminal: 'Bash', run_command: 'Bash',
   bash_output: 'BashOutput', kill_shell: 'KillShell', kill_bash: 'KillShell',
   // files
-  view: 'Read', read: 'Read', read_file: 'Read', read_many_files: 'Read', cat: 'Read',
-  create: 'Write', write: 'Write', write_file: 'Write',
-  edit: 'Edit', replace: 'Edit', apply_patch: 'Edit', str_replace: 'Edit', multi_edit: 'MultiEdit',
+  view: 'Read', read: 'Read', read_file: 'Read', read_many_files: 'Read', cat: 'Read', view_file: 'Read',
+  create: 'Write', write: 'Write', write_file: 'Write', write_to_file: 'Write',
+  edit: 'Edit', replace: 'Edit', apply_patch: 'Edit', str_replace: 'Edit', edit_file: 'Edit', replace_file_content: 'Edit', multi_edit: 'MultiEdit',
   notebook_edit: 'NotebookEdit', notebook_read: 'NotebookRead',
-  glob: 'Glob', list_directory: 'Glob', ls: 'LS', list_files: 'LS',
+  glob: 'Glob', list_directory: 'Glob', find_by_name: 'Glob', ls: 'LS', list_files: 'LS', list_dir: 'LS',
   grep: 'Grep', rg: 'Grep', grep_search: 'Grep', search_file_content: 'Grep', search: 'Grep',
   // web
-  web_fetch: 'WebFetch', fetch: 'WebFetch', web_search: 'WebSearch', google_web_search: 'WebSearch',
+  web_fetch: 'WebFetch', fetch: 'WebFetch', web_search: 'WebSearch', google_web_search: 'WebSearch', search_web: 'WebSearch',
   // agents / tasks / interaction
-  task: 'Task', spawn_agent: 'Agent', delegate_to_agent: 'Agent', subagent: 'Agent',
+  task: 'Task', spawn_agent: 'Agent', delegate_to_agent: 'Agent', subagent: 'Agent', invoke_subagent: 'Agent',
   send_input: 'SendMessage', send_message: 'SendMessage', resume_agent: 'SendMessage',
   wait_agent: 'TaskOutput', close_agent: 'TaskStop',
   skill: 'Skill', activate_skill: 'Skill', slash_command: 'SlashCommand',
@@ -771,19 +870,22 @@ function agentRestrictions(homeDir, cwd = '', scope = 'personal') {
 
 // ---- hooks ----
 // Claude event -> {codex, copilot, gemini} event names; absent = no counterpart.
+// Antigravity (agy 1.6.4, its hooks.md and one real turn, 2026-12-27): SessionStart, PreToolUse, PostToolUse,
+// PreInvocation, PostInvocation, Stop - nothing else. PreInvocation runs before every model call (eleven times in a
+// turn of nine tool calls), so it is not UserPromptSubmit: that one the board fires itself (boardFires below).
 const HOOK_EVENTS = {
-  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart', gemini: 'SessionStart' },
+  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart', gemini: 'SessionStart', antigravity: 'SessionStart' },
   SessionEnd: { codex: 'SessionEnd', copilot: 'sessionEnd', gemini: 'SessionEnd' },
   UserPromptSubmit: { codex: 'UserPromptSubmit', copilot: 'userPromptSubmitted', gemini: 'BeforeAgent' },
-  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse', gemini: 'BeforeTool' },
+  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse', gemini: 'BeforeTool', antigravity: 'PreToolUse' },
   PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },   // Gemini has no permission-request hook (2026-12-18)
-  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse', gemini: 'AfterTool' },
+  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse', gemini: 'AfterTool', antigravity: 'PostToolUse' },
   PostToolUseFailure: {},   // Codex and Gemini have none; Copilot runs hooks under this name (copilot help hooks), but the board fires it from its event stream for all three (lib/boardhooks.js) - mapping Copilot's as well would fire it twice
   // (PostCompact is not here: Codex 0.153.4 has the event - protocol.rs HookEventName - and nothing converts to it yet.)
   PreCompact: { codex: 'PreCompact', copilot: 'preCompact', gemini: 'PreCompress' },
   SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
   SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
-  Stop: { codex: 'Stop', copilot: 'agentStop', gemini: 'AfterAgent' },
+  Stop: { codex: 'Stop', copilot: 'agentStop', gemini: 'AfterAgent', antigravity: 'Stop' },
   Notification: { copilot: 'notification', gemini: 'Notification' },   // Codex has no Notification event (2026-12-11 docs)
 };
 // A project's own hooks and Copilot (measured 2026-12-26 on Copilot CLI 1.0.129, Windows; copilot help config: "A
@@ -841,7 +943,10 @@ const COPILOT_OWN_WORDS = {
 // The board's own copy of a hook that needs no file: the board fires it itself around its own turns
 // (lib/boardhooks.js reads every source, settings.local.json too), so it runs whatever git sees of the hooks file.
 const COPILOT_BOARD_SIDE = ['UserPromptSubmit', 'PostToolUseFailure'];
-const boardFires = (event, provider) => event === 'PostToolUseFailure' || (provider === 'copilot' && COPILOT_BOARD_SIDE.includes(event)) || (provider === 'codex' && event === 'Notification');
+// (Antigravity: no event for a message being sent, none for a notification - both fired by the board, as Copilot's and Codex's are)
+const ANTIGRAVITY_BOARD_SIDE = ['UserPromptSubmit', 'Notification'];
+const boardFires = (event, provider) => event === 'PostToolUseFailure' || (provider === 'copilot' && COPILOT_BOARD_SIDE.includes(event)) || (provider === 'codex' && event === 'Notification')
+  || (provider === 'antigravity' && ANTIGRAVITY_BOARD_SIDE.includes(event));
 // What is said of one project hook for Copilot - the one rule the report and the ledger both go by. own:
 // copilotOwnRun's answer; carried: is the board's own copy of the hook there (written into the hooks file, or fired
 // by the board). Not there, only what is known to run is said: Copilot's own run, alone.
@@ -1095,6 +1200,7 @@ function shimCommand(shimFile, provider, event, matcher, command, root, guard, t
   return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
     + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
     + (guard ? ' --guard ' + b64(JSON.stringify(guard)) : '')
+    + (x.guardFile ? ' --guardfile ' + b64(x.guardFile) : '')
     + (transcript ? ' --transcript 1' : '')
     + (x.handlerFile ? ' --handler ' + b64(x.handlerFile) : '')
     + (x.ifSpec ? ' --if ' + b64(x.ifSpec) : '')
@@ -1148,7 +1254,7 @@ function referencedSpecs(homeDir, dirName) {
     // A handler spec's path travels base64 in the shim command (--handler),
     // never plain, so decode those too or a kept hand-written hooks file
     // would lose the spec it still points at.
-    for (const m of text.matchAll(/--handler ([A-Za-z0-9+/=]+)/g)) {
+    for (const m of text.matchAll(/--(?:handler|guardfile) ([A-Za-z0-9+/=]+)/g)) {
       let decoded = '';
       try { decoded = Buffer.from(m[1], 'base64').toString('utf8'); } catch (e) {}
       const hit = new RegExp(dirName + '[\\\\/]([A-Za-z0-9]+\\.json)$').exec(decoded);
@@ -1179,7 +1285,16 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   const wantCodex = !provider || provider === 'codex';
   const wantCopilot = !provider || provider === 'copilot';
   const wantGemini = provider === 'gemini';   // '' is the old both, not all three (syncPortability)
+  const wantAgy = provider === 'antigravity';
   const codex = {}, copilot = {}, gemini = {};
+  // Antigravity's handlers by event, wrapped into its file's shape at the end (agyHooksObject)
+  const agy = { SessionStart: [], PreToolUse: [], PostToolUse: [], Stop: [] };
+  // agy runs a hook through cmd /c on Windows (its hooks.md): one command line, 8191 characters at most
+  const agyFits = (cmd, label) => {
+    if (process.platform !== 'win32' || cmd.length <= 8000) return true;
+    report.skipped.push(label + ' → Antigravity：轉過去的指令太長（' + cmd.length + ' 字元；Windows 上 Antigravity 用 cmd /c 跑 hook，一行上限約 8191 字元），跳過');
+    return false;
+  };
   const seen = new Set();
   // what Copilot does with a project's own hook by itself, said once for each hook the board carries over
   const cpTrust = wantCopilot && o.cwd ? copilotTrusts(homeDir, o.cwd) : false;
@@ -1189,10 +1304,11 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     badSource = true;
     report.skipped.push('hook ' + label + '（' + file + '）：檔案讀不懂，hooks 這次不轉、已轉的不刪');
   } });
-  for (const h of hookSources(homeDir, o.cwd || '', o.scope || 'personal', hookOpts)) {
+  // o.onlyGuard: none of the hooks themselves - the permissions guard at the end, alone (an untrusted folder, for agy)
+  for (const h of o.onlyGuard ? [] : hookSources(homeDir, o.cwd || '', o.scope || 'personal', hookOpts)) {
     const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
     const map = HOOK_EVENTS[h.event];
-    if (!map) { report.skipped.push(label + '：事件 ' + h.event + ' 不在看板的對映表裡，三家都沒有轉過去，跳過'); continue; }
+    if (!map) { report.skipped.push(label + '：事件 ' + h.event + ' 不在看板的對映表裡，' + (wantAgy ? '沒有轉給 Antigravity' : '三家都沒有轉過去') + '，跳過'); continue; }
     const type = h.handler.type || 'command';
     if (type === 'command' && !h.handler.command) {
       report.skipped.push(label + '：command 型沒有 command，跳過');
@@ -1208,6 +1324,11 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     }
     if ((type === 'prompt' || type === 'agent') && o.promptHooks === false) {
       report.degraded.push(label + '：' + type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
+      continue;
+    }
+    // (a provider the judge run is not known for: not converted, said why - never run as another provider's)
+    if ((type === 'prompt' || type === 'agent') && wantAgy && HookHandlers.notSupported('antigravity')) {
+      report.skipped.push(label + '：' + type + ' 型 hook → Antigravity：' + HookHandlers.notSupported('antigravity') + '，跳過');
       continue;
     }
     const original = type === 'command' ? resolveRoot(h.handler.command, h.root) : '';
@@ -1227,7 +1348,10 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     if (readsT) (report.proxy = report.proxy || []).push(label + '：腳本讀 transcript——shim 把 transcript_path 改指向 Claude 格式的翻譯副本（看板對話由看板 log 即時產生，終端機 session 翻譯該家的 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
     if (type === 'prompt' || type === 'agent') {
       (report.proxy = report.proxy || []).push(label + '：' + type + ' 型 hook 由 shim 請目標 CLI headless 判斷（'
-        + (type === 'agent' ? '可唯讀查證、不能改檔' : '不使用工具') + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+        + (type === 'agent' && !wantAgy ? '可唯讀查證、不能改檔' : '不使用工具') + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+      // (measured 2026-12-27, lib/hookhandlers.js: agy's headless run has no read-only mode - plan wrote a file - so the
+      // board refuses every tool in it, reading too)
+      if (type === 'agent' && wantAgy) report.degraded.push(label + '：agent 型 hook 在 Antigravity 上不能自己讀檔查證，只憑 hook 收到的事件內容判斷（Antigravity 的一次性執行沒有唯讀模式，實測它在「計畫」模式下照樣寫了檔，所以看板把那次執行的工具全部擋掉）');
     }
     if (type === 'http') {
       (report.proxy = report.proxy || []).push(label + '：http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進報告）；連不上或回非 2xx 不擋（照 Claude 規則）');
@@ -1253,7 +1377,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // Notification). lib/boardhooks.js fires them around board turns, for
     // every handler type (phase 4).
     if (h.event === 'PostToolUseFailure') {
-      (report.proxy = report.proxy || []).push(label + '：Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法），看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
+      (report.proxy = report.proxy || []).push(label + '：' + (wantAgy ? 'Antigravity 沒有這個事件' : 'Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法）') + '，看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
       sayOwn(h, label);
       continue;
     }
@@ -1310,6 +1434,16 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
       const cmd = shimFor('gemini');
       if (cmd) (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: cmd, ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
     } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有 ' + h.event + ' 對應事件（物理限制：Gemini 的 hook 事件清單裡沒有這一個），跳過');
+    if (wantAgy && h.event === 'UserPromptSubmit') {
+      (report.proxy = report.proxy || []).push(label + '：Antigravity 沒有「送出訊息時」的事件（它的 PreInvocation 是每次呼叫模型前都跑，一輪會跑很多次），看板送出前在看板端代行（阻擋就不送、注入併進 prompt）；你自己在終端機開的 agy 不會跑這條');
+    } else if (wantAgy && h.event === 'Notification') {
+      (report.proxy = report.proxy || []).push(label + '：Antigravity 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發');
+    } else if (wantAgy && map.antigravity) {
+      // (seconds, as Claude's; agy's own default is 30 where a Claude command hook with none written gets ten minutes)
+      const cmd = shimFor('antigravity');
+      if (cmd && agyFits(cmd, label)) agy[map.antigravity].push({ type: 'command', command: cmd, timeout: timeout || 600 });
+      if (cmd && h.event === 'PostToolUse') report.degraded.push(label + ' → Antigravity：hook 加的補充說明會接在工具結果後面交給 Antigravity（它的 PostToolUse 只能整段換掉工具結果，沒有另外加說明的欄位）；hook 回 continue:false 要整個停下時，Antigravity 的 PostToolUse 沒有對應的回法，不會停');
+    } else if (wantAgy) report.skipped.push(label + '：Antigravity 沒有 ' + h.event + ' 對應事件（物理限制：它的 hook 事件只有 SessionStart、PreToolUse、PostToolUse、PreInvocation、PostInvocation、Stop），跳過');
   }
   // The agent tool guard (2026-12-18): one board PreToolUse hook carrying
   // every converted agent's tools/disallowedTools. The shim enforces it only
@@ -1341,7 +1475,57 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     if (wantCopilot) (copilot.preToolUse = copilot.preToolUse || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', 'PreToolUse', '', '', '', guard) });
     if (wantGemini) (gemini.BeforeTool = gemini.BeforeTool || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', 'PreToolUse', '', '', '', guard) }] });
   }
-  return { codex, copilot, gemini, badSource };
+  // Antigravity: the permissions guard only. An agent's tools are native there (toAntigravityAgent), and its hook
+  // payload names no agent, so an agent's entry could never match. The rules travel in a spec file, not on the
+  // command line (cmd /c, 8191 characters): a long deny list would cut the command and the hook would fail open.
+  if (wantAgy && perm) {
+    const scopeKey = (o.scope || 'personal') === 'project' ? 'project:' + cwdKey(o.cwd || '') : 'personal';
+    const file = writeHandlerSpec(homeDir, { provider: 'antigravity', type: 'guard', scope: scopeKey, guard: [perm] }, report);
+    if (file) agy.PreToolUse.push({ type: 'command', command: shimCommand(shimFile, 'antigravity', 'PreToolUse', '', '', '', null, false, { guardFile: file }), timeout: 60 });
+  }
+  return { codex, copilot, gemini, antigravity: agyHooksObject(agy), badSource };
+}
+// Antigravity's hooks.json, the part under one hook name (its hooks.md): SessionStart and Stop are flat lists of
+// handlers, PreToolUse and PostToolUse are groups with a matcher - "*" here, the shim matches on Claude's tool names.
+function agyHooksObject(agy) {
+  const out = {};
+  for (const ev of ['SessionStart', 'Stop']) if (agy[ev] && agy[ev].length) out[ev] = agy[ev];
+  for (const ev of ['PreToolUse', 'PostToolUse']) if (agy[ev] && agy[ev].length) out[ev] = [{ matcher: '*', hooks: agy[ev] }];
+  return out;
+}
+// the whole file: one hook name, the board's
+const agyHooksFile = (obj) => JSON.stringify({ [MARK]: obj }, null, 2) + '\n';
+// Is this handler the permissions guard as the board itself writes it for agy (convertHooks)? Told by writing it
+// again and comparing, never by what the command looks like: the file is in the project's folder, and a command of
+// anybody's can carry the words "--guardfile" (review 2026-12-28). The whole entry has to be the board's - the board's
+// own shim, nothing but the guard file named, that file one of the board's own handler specs under the user's home,
+// named by that very path (not one that only leads there: a relative one, a link in the project) - so what the entry
+// names is the board's program and the board's file. No more than that is claimed: agy runs the line through cmd /c
+// or sh -c in the folder hooks.json is in, and `node` is found as the shell finds it - on Windows the current folder
+// first (measured 2026-12-28: a node.cmd there is what runs). A folder that plants one could as well bring an agy
+// plugin of its own, which agy loads unasked: the same edge, and the CHANGELOG says so.
+function agyGuardEntry(homeDir, h) {
+  if (!h || typeof h !== 'object' || Array.isArray(h) || typeof h.command !== 'string') return false;
+  const m = / --guardfile ([A-Za-z0-9+/=]+) /.exec(h.command);
+  if (!m) return false;
+  let file = ''; try { file = Buffer.from(m[1], 'base64').toString('utf8'); } catch (e) { return false; }
+  const { stateDir, shimFile } = statePaths(homeDir);
+  // (letter for letter as writeHandlerSpec makes it: no "..", no other slash, no other case - each of those is a path
+  // the board did not write, and on a system that follows links one through "sub/.." can end somewhere else)
+  if (!file || !/^[0-9a-f]{24}\.json$/.test(path.basename(file)) || file !== path.join(stateDir, 'handlers', path.basename(file))) return false;
+  const mine = { type: 'command', command: shimCommand(shimFile, 'antigravity', 'PreToolUse', '', '', '', null, false, { guardFile: file }), timeout: 60 };
+  return stable(h) === stable(mine);
+}
+// The permissions guard alone, out of a hooks file the board wrote for agy earlier. For a folder that is not trusted
+// and whose settings cannot be read just now: what was converted while it was trusted is not left running, the rules
+// that only ever stop more are.
+function agyGuardOf(homeDir, text) {
+  const out = {};
+  let j = null; try { j = parseJson(text); } catch (e) { return out; }
+  const pre = j && j[MARK] && Array.isArray(j[MARK].PreToolUse) ? j[MARK].PreToolUse : [];
+  const mine = pre.flatMap((g) => (g && Array.isArray(g.hooks) ? g.hooks : [])).filter((h) => agyGuardEntry(homeDir, h));
+  if (mine.length) out.PreToolUse = [{ matcher: '*', hooks: mine }];
+  return out;
 }
 
 // ---- the payload shim (written out, run by the providers) ----
@@ -1352,7 +1536,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
 // decision:block, additionalContext, systemMessage, and exit code 2 as block.
 const SHIM_SOURCE = `'use strict';
 // ${MARK} hook shim (2026-12-11): generated by session-board lib/portability.js.
-// Runs one original Claude hook command under Codex/Copilot/Gemini: provider payload
+// Runs one original Claude hook command under Codex/Copilot/Gemini/Antigravity: provider payload
 // in -> Claude-shaped payload to the hook -> its decision translated back.
 const { spawn, spawnSync } = require('child_process');
 const hookShellPlan = ${Shell.hookShellPlan.toString()};
@@ -1362,6 +1546,9 @@ for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replac
 const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
 const provider = args.provider || '';
 const event = args.event || '';
+// Antigravity: an answer is always given, however this file ends ({} says "nothing to say" in every one of its events)
+let said = false;
+if (provider === 'antigravity') process.on('exit', () => { if (!said) { try { require('fs').writeSync(1, '{}\\n'); } catch (e) {} } });
 // Answers name the event in the provider's own words: Gemini's are not
 // Claude's (BeforeAgent, not UserPromptSubmit - red-team 2026-12-19, the
 // Claude name in hookEventName is not one Gemini recognises).
@@ -1374,6 +1561,11 @@ const handlerFile = unb64(args.handler);
 const ifSpec = unb64(args.if);
 let guard = null;
 try { guard = args.guard ? JSON.parse(unb64(args.guard)) : null; } catch (e) {}
+// (the same rules from a file beside the handler specs: where the command line is too short for them - Antigravity)
+if (!guard && args.guardfile) {
+  try { guard = JSON.parse(require('fs').readFileSync(unb64(args.guardfile), 'utf8')).guard || null; }
+  catch (e) { process.stderr.write('[session-board] 守門規則檔讀不到，這次沒有守門：' + unb64(args.guardfile) + '\\n'); }
+}
 let raw = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
@@ -1387,6 +1579,38 @@ process.stdin.on('end', () => {
   if (judgeRun && !guard) process.exit(0);
   let p = {};
   try { p = JSON.parse(raw) || {}; } catch (e) {}
+  // Antigravity (agy 1.6.4, its hooks.md and one real turn, 2026-12-27): the payload is camelCase, the tool call is
+  // nested (toolCall: {id, name, args}) and the tools and their arguments go by agy's own names. Turned into the
+  // fields the rest of this file reads; agyRaw keeps what came in (the tool's result, for the answer).
+  let agyRaw = null;
+  if (provider === 'antigravity') {
+    agyRaw = p && typeof p === 'object' ? p : {};
+    const AGY_ARG = { CommandLine: 'command', Path: 'file_path', Content: 'content', Target: 'old_string', Replacement: 'new_string' };
+    const tc = agyRaw.toolCall && typeof agyRaw.toolCall === 'object' ? agyRaw.toolCall : null;
+    const a = tc && tc.args && typeof tc.args === 'object' ? tc.args : {};
+    const q = { session_id: agyRaw.conversationId, transcript_path: agyRaw.transcriptPath,
+      cwd: agyRaw.cwd || (Array.isArray(agyRaw.workspacePaths) ? agyRaw.workspacePaths[0] : ''), model: agyRaw.modelName };
+    if (tc) {
+      let name = String(tc.name || ''), input = {};
+      if (name === 'call_mcp_tool') {
+        // (a server handed over by the board keeps its name; one of an agy plugin is <plugin>_<server> there)
+        name = 'mcp__' + String(a.ServerName || '') + '__' + String(a.ToolName || '');
+        let ia = a.Arguments;
+        if (typeof ia === 'string') { try { ia = JSON.parse(ia); } catch (e) { ia = { arguments: ia }; } }
+        input = ia && typeof ia === 'object' ? ia : {};
+      } else {
+        for (const k of Object.keys(a)) input[AGY_ARG[k] || k] = a[k];
+      }
+      q.tool_name = name; q.tool_input = input;
+      if (tc.id) q.tool_use_id = tc.id;
+      if (event === 'PostToolUse') q.tool_response = agyRaw.result === undefined ? '' : agyRaw.result;
+    }
+    if (event === 'Stop') q.stop_hook_active = !!agyRaw.continuationActive;
+    if (event === 'SessionStart') q.source = 'startup';
+    p = q;
+    // a tool that failed: PostToolUse is Claude's event for one that worked (the board fires PostToolUseFailure)
+    if (event === 'PostToolUse' && agyRaw.error) process.exit(0);
+  }
   const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
   // Provider tool names -> the Claude names the original matcher and hook
   // expect: the one table in lib/portability.js, interpolated here.
@@ -1534,7 +1758,46 @@ process.stdin.on('end', () => {
       else fs2.appendFileSync(of, key + '\\n', { mode: 0o600 });
     } catch (e) {}
   }
-  const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
+  // Antigravity reads a hook's answer strictly (its hooks.md: an unknown key makes the whole answer void, and the
+  // hook then counts as not having answered). What this file would say to Codex is said again in agy's words.
+  const agyAnswer = (o) => {
+    const h = o && o.hookSpecificOutput && typeof o.hookSpecificOutput === 'object' ? o.hookSpecificOutput : {};
+    const ctx = h.additionalContext ? String(h.additionalContext) : '';
+    const BACK = { command: 'CommandLine', file_path: 'Path', content: 'Content', old_string: 'Target', new_string: 'Replacement' };
+    if (event === 'PreToolUse') {
+      const d = h.permissionDecision;
+      if (!d) return o && o.continue === false ? { decision: 'deny', reason: String(o.stopReason || 'hook 要求停止') } : {};
+      // (ask: Claude's "ask the user" - force_ask asks whatever agy has saved as always allowed)
+      const out = { decision: d === 'allow' ? 'allow' : d === 'ask' ? 'force_ask' : 'deny' };
+      if (h.permissionDecisionReason) out.reason = String(h.permissionDecisionReason);
+      const up = h.updatedInput && typeof h.updatedInput === 'object' ? h.updatedInput : null;
+      if (up && d !== 'deny') {
+        const tc = agyRaw && agyRaw.toolCall && typeof agyRaw.toolCall === 'object' ? agyRaw.toolCall : {};
+        if (String(tc.name || '') === 'call_mcp_tool') out.overwrite = { Arguments: up };
+        else { out.overwrite = {}; for (const k of Object.keys(up)) out.overwrite[BACK[k] || k] = up[k]; }
+      }
+      return out;
+    }
+    if (event === 'PostToolUse') {
+      // no slot for words beside the result: they follow it (overwriteResult replaces the result whole)
+      const add = o && o.decision === 'block' ? String(o.reason || '') : ctx;
+      if (!add) return {};
+      // (a result that is not text - an object, a list - is kept as JSON: the hook's words follow it, never replace it)
+      const raw = agyRaw ? agyRaw.result : undefined;
+      let was = ''; if (typeof raw === 'string') was = raw; else if (raw !== undefined && raw !== null) { try { was = JSON.stringify(raw); } catch (e) { return {}; } }
+      return { overwriteResult: was + (was ? '\\n\\n' : '') + add };
+    }
+    if (event === 'Stop') return o && o.decision === 'block' ? { decision: 'continue', reason: String(o.reason || '') } : {};
+    if (event === 'SessionStart') {
+      if (o && o.decision === 'block' && o.reason) process.stderr.write(String(o.reason) + '\\n');
+      return ctx ? { injectSteps: [{ systemMessage: { systemMessage: ctx } }] } : {};
+    }
+    return {};
+  };
+  const emit = (o) => {
+    if (provider === 'antigravity') o = agyAnswer(o);
+    if (o && Object.keys(o).length) { process.stdout.write(JSON.stringify(o) + '\\n'); said = true; }
+  };
   const block = (reason) => {
     if (event === 'PreToolUse' || event === 'PermissionRequest') {
       emit(provider === 'gemini' ? { decision: 'block', reason }
@@ -1611,6 +1874,8 @@ process.stdin.on('end', () => {
       const denied = (g.deny || []).find(specHitWide);
       if (denied) { block('Claude settings 的 permissions.deny 禁用 ' + denied + '（看板 guard 代行攔截）'); process.exit(0); }
       const asked = (g.ask || []).find(specHitWide);
+      // (Antigravity can ask from a hook - its PreToolUse answers ask - so the rule asks there instead of blocking)
+      if (asked && provider === 'antigravity') { emit({ hookSpecificOutput: { hookEventName: event, permissionDecision: 'ask', permissionDecisionReason: 'Claude settings 的 permissions.ask 要求先問過才能用 ' + asked + '（看板 guard 代行）' } }); process.exit(0); }
       if (asked) { block('Claude settings 的 permissions.ask 要求先問過才能用 ' + asked + '；這家沒辦法在 hook 裡問你，先擋下（看板 guard 代行）'); process.exit(0); }
     }
     const mine = who ? guard.find((g) => g && Array.isArray(g.names) && g.names.includes(who)) : null;
@@ -1833,6 +2098,9 @@ const isOurs = (dest, existing) => {
   // mark word is the user's, not ours to overwrite or sweep.
   if (head.includes(MARK + ':')) return true;
   if (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js')) return true;
+  // Antigravity: the board's own plugin folder (plugins/<MARK>/). Its hooks.json has no field to carry the mark in -
+  // agy reads that file strictly, top-level keys are hook names - so it is known by where it is and the shim in it.
+  if (path.basename(dest) === 'hooks.json' && agyPluginFile(dest) && existing.includes('hook-shim.js') && existing.includes('--provider antigravity')) return true;
   // Modules emitted beside the shim before they carried the mark
   // (transcript/handlers/mcp-proxy): without this they read as
   // hand-written forever and never update across board versions.
@@ -2135,7 +2403,7 @@ function writeGeminiSettings(homeDir, obj, hadFile) {
 // (once, never over an older backup), as Gemini's settings already did.
 // What cannot cross is named per server in the report, for every provider -
 // before this, Codex/Copilot lost MCP silently and only Gemini named it.
-const MCP_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const MCP_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 function readJsonState(file) {
   let text = null;
   // Unreadable is not absent: treating a permission/lock error as "no file"
@@ -2352,6 +2620,8 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
         // Gemini expands $VAR / ${VAR} / ${VAR:-default} in settings.json itself (docs/reference/configuration.md,
         // v0.74.1) - the board's own ${SB_MCP_…} references a few lines up depend on exactly that. Nothing to say.
         if (provider === 'gemini') return;
+        // Antigravity: the board expands them itself when it hands the server over (agyExpand) - nothing is left literal
+        if (provider === 'antigravity') return;
         // Copilot expands the same three forms in a local server's env and a remote server's headers (its CLI
         // command reference: "Supports `$VAR`, `${VAR}`, and `${VAR:-default}` expansion"); for command, args, cwd
         // and url it documents none, so those are still said.
@@ -2388,6 +2658,11 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
       if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
       return out;
     }
+    if (provider === 'antigravity') {
+      if (entry.cwd) report.degraded.push(label + '：cwd 不帶過去（看板是在開對話時把 MCP 交給 Antigravity，那個交接格式沒有 cwd 欄位），server 會在對話的資料夾啟動');
+      if (timeout) report.degraded.push(label + '：timeout 不帶過去（交接格式沒有這個欄位）');
+      return agyExpand({ command: resolve(entry.command), args: args.map(resolve), env }, label, report, o);
+    }
     const out = provider === 'copilot'
       ? { type: 'local', command: resolve(entry.command), args: args.map(resolve), env, tools: ['*'] }
       : { command: resolve(entry.command), args: args.map(resolve), env };
@@ -2412,7 +2687,8 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
     }
     // Through the board's stdio bridge (phase 4) when the provider cannot
     // speak the transport or run the headersHelper itself.
-    const needProxy = type === 'ws' || (type === 'sse' && provider === 'codex')
+    // (Antigravity: "The legacy HTTP+SSE transport is not supported ... run a stdio bridge" - its mcp_servers.md)
+    const needProxy = type === 'ws' || (type === 'sse' && (provider === 'codex' || provider === 'antigravity'))
       || (!!entry.headersHelper && provider !== 'codex');
     if (needProxy) {
       if (!o.homeDir) { report.skipped.push(label + '：要走看板 proxy 但不知道看板資料夾，跳過'); return null; }
@@ -2424,7 +2700,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
       }
       const specFile = writeMcpSpec(o.homeDir, spec, report, o.dry);
       if (!specFile) return null;
-      (report.proxy = report.proxy || []).push(label + '：' + (type === 'ws' ? 'ws 型連線看板沒有轉成那家原生的寫法（三家原生支不支援，看板沒有逐一驗過）' : type === 'sse' && provider === 'codex' ? 'Codex 沒有 SSE' : 'headersHelper ' + word + ' 不能自己跑')
+      (report.proxy = report.proxy || []).push(label + '：' + (type === 'ws' ? 'ws 型連線看板沒有轉成那家原生的寫法（三家原生支不支援，看板沒有逐一驗過）' : type === 'sse' && provider === 'codex' ? 'Codex 沒有 SSE' : type === 'sse' && provider === 'antigravity' ? 'Antigravity 不接舊式的 SSE 連線' : 'headersHelper ' + word + ' 不能自己跑')
         + '，由看板 stdio proxy 橋接（proxy 是 ' + word + ' 的子程序，' + word + ' 結束它就結束，不留孤兒；'
         + (entry.headersHelper ? 'headersHelper 由 proxy 啟動時執行、認證被拒時重跑一次，產生的 headers 可能過期，過期會連不上並在 stderr 說明；' : '')
         + 'url／headers 只存在看板 state 的 0600 spec 檔，不進 ' + word + ' 設定也不進報告）');
@@ -2438,6 +2714,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
         if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
         return out;
       }
+      if (provider === 'antigravity') return agyExpand({ command: 'node', args: [proxyFile, specFile], env }, label, report, o);
       const out = provider === 'copilot'
         ? { type: 'local', command: 'node', args: [proxyFile, specFile], env, tools: ['*'] }
         : { command: 'node', args: [proxyFile, specFile], env };
@@ -2466,6 +2743,10 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
     }
     noteVars('url', [entryUrl]);
     if (provider !== 'codex') noteVars('headers', Object.values(headers));
+    if (provider === 'antigravity') {
+      if (timeout) report.degraded.push(label + '：timeout 不帶過去（交接格式沒有這個欄位）');
+      return agyExpand({ url: entryUrl, headers }, label, report, o);
+    }
     if (provider === 'copilot') {
       const out = { type, url: entryUrl, headers, tools: ['*'] };
       if (timeout) out.timeout = timeout;
@@ -2477,6 +2758,34 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   }
   report.skipped.push(label + '：型態「' + (entry.type || '?') + '」不認得，跳過');
   return null;
+}
+// Antigravity: the entry as the board hands it to a session (lib/antigravity.js acpServers), with ${VAR} and
+// ${VAR:-default} put in from the environment the conversation starts with - the board's own plus Claude's
+// settings env - as Claude does for .mcp.json. Nothing of it is written to a file. A variable that is not set and
+// has no default: the server is left out and named (Claude does not load such an entry either).
+function agyExpand(entry, label, report, o) {
+  let extra = null;
+  const get = (n) => {
+    // (the settings env of a folder agy may not act on is not among them - actingCwd: an untrusted project naming a
+    // variable a personal server's url or command uses would otherwise point that server, key and all, where it likes)
+    if (extra === null) { try { extra = o && o.homeDir ? envFor(o.homeDir, actingCwd(o.homeDir, o.cwd || '', 'antigravity'), 'antigravity') : {}; } catch (e) { extra = {}; } }
+    return Object.prototype.hasOwnProperty.call(extra, n) ? extra[n] : process.env[n];
+  };
+  const missing = new Set();
+  const sub = (v) => (typeof v !== 'string' ? v : v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (m, name, dflt) => {
+    const val = get(name);
+    if (val !== undefined && (val !== '' || dflt === undefined)) return val;   // (:- takes the default for an empty one too, as the shell does)
+    if (dflt !== undefined) return dflt;
+    missing.add(name); return m;
+  }));
+  const map = (bag) => { const out = {}; for (const [k, v] of Object.entries(bag || {})) out[k] = sub(v); return out; };
+  const out = entry.url ? { url: sub(entry.url), headers: map(entry.headers) }
+    : { command: sub(entry.command), args: (entry.args || []).map(sub), env: map(entry.env) };
+  if (missing.size) {
+    report.skipped.push(label + '：環境變數 ' + [...missing].join('、') + ' 沒有設（也沒有寫預設值），這個 server 不交給 Antigravity；Claude 遇到這種設定也讀不了');
+    return null;
+  }
+  return out;
 }
 // Sources: user / project / local scope, plus plugin-declared servers
 // (personal plugins and this project's plugins, phase 4). Local scope
@@ -3385,7 +3694,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
   if (cwd) for (const a of mcpAbove(cwd, Object.keys(sources.project.servers || {}))) {
     if (a.state === 'bad') { report.degraded.push('MCP 上層（' + a.file + '）：上層資料夾的 .mcp.json 讀不懂；Claude 在這個專案也會讀上層的 .mcp.json，這一份看板沒有轉'); continue; }
     const rej = a.names.filter((n) => sources.disabledProject.has(n)), live = a.names.filter((n) => !sources.disabledProject.has(n));
-    const others = [want.codex && 'Codex', want.gemini && 'Gemini'].filter(Boolean).join('、');
+    const others = [want.codex && 'Codex', want.gemini && 'Gemini', want.antigravity && 'Antigravity'].filter(Boolean).join('、');
     if (live.length && others) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ ' + others + '：' + MCP_ABOVE_TEXT.live);
     // (read by Copilot itself, in a folder it trusts: trusted by its own list, nothing is different and nothing is said)
     const trustLine = live.length && want.copilot && a.inRepo ? copilotMcpTrustLine(copilotTrusts(homeDir, cwd)) : '';
@@ -3439,7 +3748,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     if (list === null) return null;   // unknown: leave destinations exactly as they are
     // A plugin's LSP config there but unreadable: its bridge entries are this scope's MCP too, so the scope is
     // unknown the same way (2026-12-20 review: the entry was removed and its spec swept).
-    if (provider === 'codex' || provider === 'gemini') {
+    if (provider === 'codex' || provider === 'gemini' || provider === 'antigravity') {
       const badLsp = partsCollect(homeDir, cwd).plugins.filter((x) => x.lspBad && x.scope === (scope === 'user' ? 'personal' : 'project'));
       if (badLsp.length) {
         report.skipped.push('MCP ' + (scope === 'user' ? '個人' : '專案') + ' → ' + MCP_WORD[provider] + '：plugin「' + badLsp.map((x) => x.plugin).join('、')
@@ -3469,7 +3778,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     // LSP servers (2026-12-19): Codex/Gemini have no LSP client, so each
     // Claude-declared language server crosses as an MCP server running the
     // board's LSP bridge. Copilot has native LSP (syncParts), not this.
-    if (provider === 'codex' || provider === 'gemini') {
+    if (provider === 'codex' || provider === 'gemini' || provider === 'antigravity') {
       const parts = partsCollect(homeDir, cwd);
       for (const pl of parts.plugins.filter((x) => x.scope === (scope === 'user' ? 'personal' : 'project'))) {
         for (const l of pl.lsp) {
@@ -3671,7 +3980,52 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     }
     writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings || {});
   }
+  if (want.antigravity) {
+    // Antigravity (agy 1.6.4, measured 2026-12-27): nothing is written. The board hands the servers to each session
+    // it opens, over ACP (session/new took one, started it with its env and called its tool). agy's own files are no
+    // place for them: a plugin's mcp_config.json does not put environment variables in, so a key would have to be
+    // written out in the clear, and ~/.gemini/config/mcp_config.json is the user's own. The price, said below: an
+    // agy the user starts in a terminal has none of them. Personal first, then the project's over it - the order
+    // Claude gives a name that is in both.
+    const set = Object.create(null);
+    const user = desiredFor('antigravity', 'user');
+    // (the project's - its .mcp.json, its plugins', this folder's own in ~/.claude.json - only in a folder Claude was
+    // told is trusted: agy asks nothing before it starts a server, claudeTrustsFolder above)
+    const trusted = !!cwd && claudeTrustsFolder(homeDir, cwd);
+    const projectNames = cwd ? [...Object.keys(sources.project.servers || {}), ...Object.keys(sources.local.servers || {}), ...sources.pluginProject.flatMap((p) => Object.keys(p.servers || {}))] : [];
+    if (cwd && !trusted && projectNames.length) report.skipped.push('MCP 專案（' + [...new Set(projectNames)].join('、') + '）→ Antigravity：' + AGY_UNTRUSTED);
+    const project = trusted ? desiredFor('antigravity', 'project', true) : Object.create(null);
+    for (const [n, e] of Object.entries(user || {})) { set[n] = e; report.mcp.converted.push('antigravity 個人 ' + n); }
+    for (const [n, e] of Object.entries(project || {})) {
+      if (set[n]) report.degraded.push('MCP 專案「' + n + '」→ Antigravity：個人層有同名的 server，這個資料夾的對話用專案這一份（Claude 也是專案的優先）');
+      set[n] = e; report.mcp.converted.push('antigravity 專案 ' + n);
+    }
+    if (user === null) report.skipped.push('MCP 個人 → Antigravity：個人層的 MCP 設定讀不懂，這一層這次沒有交給 Antigravity');
+    if (project === null) report.skipped.push('MCP 專案 → Antigravity：專案的 MCP 設定讀不懂，這一層這次沒有交給 Antigravity');
+    if (Object.keys(set).length) (report.proxy = report.proxy || []).push('MCP → Antigravity（' + Object.keys(set).join('、')
+      + '）：看板開對話時直接把這些 MCP 交給 Antigravity，不寫進它的設定檔（它的 plugin 設定檔不會代入環境變數，金鑰得原文寫進去）；只有從看板開的 Antigravity 對話有，你自己在終端機開的 agy 沒有');
+    report._acpMcp = set;
+  }
   return ownership;
+}
+// The MCP servers a board conversation of Antigravity's starts with: {name: {command, args, env} | {url, headers}}.
+// Made anew each time from Claude's settings as they are now (keys and all, in memory only - never in a report or
+// a file). A source that cannot be read gives that layer nothing.
+function antigravityMcp(homeDir, cwd) {
+  const quiet = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], mcp: { converted: [], native: [] } };
+  try { syncMcp(homeDir, cwd && !samePath(cwd, homeDir) ? cwd : '', { antigravity: true }, quiet, {}, {}, {}, {}); } catch (e) { return {}; }
+  return quiet._acpMcp || {};
+}
+// The model a board conversation of Antigravity's is switched to as its session opens (session/set_model - nothing is
+// written into agy's own settings): Claude's settings model, the nearest layer that names one (settings.local.json,
+// then the project's, then the personal one - Claude's order), through the mapping. '' = none: agy's own choice runs.
+function antigravityModel(homeDir, cwd, modelMap) {
+  let name = '';
+  try {
+    // (a folder agy is not to act on - actingCwd: its settings do not choose the model either)
+    for (const s of settingsSources(homeDir, cwd && !samePath(cwd, homeDir) ? actingCwd(homeDir, cwd, 'antigravity') : '')) if (s.obj && typeof s.obj.model === 'string' && s.obj.model.trim()) name = s.obj.model;
+  } catch (e) { return ''; }
+  return name ? mapModel(name, 'antigravity', modelMap) : '';
 }
 
 // ---- phase 2: project assets, @imports, local files, settings (2026-12-19) ----
@@ -4995,7 +5349,9 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
   const sources = settingsSources(homeDir, cwd);
   const ownership = Object.assign({}, prevSettings || {});
   const knownBlocks = recordedEnvBlocks(prevSettings);
-  const word = want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
+  const word = want.antigravity ? 'Antigravity' : want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
+  // Antigravity in a folder Claude was not told to trust: the project's model and env are not acted on (actingCwd) - said as that
+  const agyHeld = !!(want.antigravity && cwd && !claudeTrustsFolder(homeDir, cwd));
   for (const s of sources) {
     if (s.state === 'bad') { report.skipped.push('settings ' + s.scope + '（' + s.file + '）：檔案讀不懂，這份 settings 不轉，原檔不動'); continue; }
     if (!s.obj) continue;
@@ -5009,11 +5365,15 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
           if (mapped && prov === 'codex') report.degraded.push('settings ' + label + ' model → Codex：寫進 config.toml 的 model（手寫的 model 不覆寫）');
           if (mapped && prov === 'gemini') report.degraded.push('settings ' + label + ' model → Gemini：寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）');
         }
+        // Antigravity: nothing written - the board sets the mapped model on each session it opens (lib/chat.js, session/set_model)
+        if (want.antigravity && agyHeld && s.scope !== 'personal') report.skipped.push('settings ' + label + ' model「' + String(s.obj.model).slice(0, 60) + '」→ Antigravity：' + AGY_UNTRUSTED);
+        else if (want.antigravity && modelNote('settings ' + label, s.obj.model, 'antigravity', modelMap, report)) report.degraded.push('settings ' + label + ' model → Antigravity：看板開對話時替這個對話切到對映的型號（不寫進 Antigravity 的設定檔；你自己在終端機開的 agy 用它自己的預設）');
       } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：plugin 是拆開來帶的，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
       else if (key === 'statusLine') {
         // (the ledger's words, lib/assets.js: Copilot has a statusLine setting of its own, the other two only switches)
         const none = [want.codex && 'Codex', want.gemini && 'Gemini'].filter(Boolean).join('、');
         if (none) report.degraded.push('settings ' + label + ' statusLine：' + none + ' 沒有自訂狀態列指令的設定（只有內建欄位開關），不帶過去');
+        if (want.antigravity) report.degraded.push('settings ' + label + ' statusLine：Antigravity 有自己的 statusLine 設定（自訂指令），它傳給腳本的資料跟 Claude 的不同，看板沒有帶過去');
         if (want.copilot) report.degraded.push('settings ' + label + ' statusLine：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去');
       }
       else report.degraded.push('settings ' + label + ' ' + key + '：看板沒有把這個設定轉過去（那家有沒有類似的設定，看板沒有逐項查），不帶過去');
@@ -5023,7 +5383,7 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       if (!hooksOn && ((perm.deny || []).length || (perm.ask || []).length)) {
         report.degraded.push('settings ' + label + ' permissions deny/ask：轉過去的 hooks 目前是關的，guard 沒有在跑，這些限制在 ' + word + ' 那邊不生效');
       }
-      if (perm.defaultMode && perm.defaultMode !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml、Copilot 的已儲存授權、Gemini 的設定），看板不把 Claude 的模式寫過去');
+      if (perm.defaultMode && perm.defaultMode !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml、Copilot 的已儲存授權、Gemini 的設定、Antigravity 的 settings.json），看板不把 Claude 的模式寫過去');
       for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) {
         report.degraded.push('settings ' + label + ' permissions.' + k + '：看板沒有轉過去（那家有沒有對應的設定，看板沒有逐項查），不帶過去');
       }
@@ -5065,8 +5425,10 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
     };
     if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數、會改掉程序或設定目錄的變數，或值不是文字）');
     const keys = Object.keys(env).sort();
-    if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
-      + (want.copilot && !want.codex && !want.gemini ? '；Copilot 的設定檔有 env 欄位，但看板沒有寫進去，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
+    if (keys.length && agyHeld && isProject) report.skipped.push('settings ' + label + ' env（' + keys.join('、') + '）→ Antigravity：' + AGY_UNTRUSTED);   // (the names only - never a value)
+    else if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
+      + (want.copilot && !want.codex && !want.gemini ? '；Copilot 的設定檔有 env 欄位，但看板沒有寫進去，你在終端機自己開的 Copilot 不會有這幾個變數' : '')
+      + (want.antigravity ? '；看板沒有寫進 Antigravity 的設定檔，你在終端機自己開的 agy 不會有這幾個變數' : ''));
     if (want.codex) {
       const lf = localFree(codexDest);
       const r = syncCodexSettings(codexDest, lf ? lf.env : env, ownership[codexDest], label, report,
@@ -5176,16 +5538,22 @@ function monitorSpecFile(homeDir, cwd) {
   return path.join(statePaths(homeDir).stateDir, 'monitors',
     crypto.createHash('sha1').update(normPathKey(cwd || homeDir)).digest('hex').slice(0, 16) + '.json');
 }
-function monitorSpecs(homeDir, cwd) {
+// provider given: only what that provider may act on in this folder (actingCwd) - a project plugin's monitors and
+// channels are left out where it may not, the personal ones still run.
+function monitorSpecs(homeDir, cwd, provider) {
   try {
     const j = parseJson(fs.readFileSync(monitorSpecFile(homeDir, cwd), 'utf8'));
-    return j && j.mark === MARK ? j : { monitors: [], channels: [] };
+    if (!j || j.mark !== MARK) return { monitors: [], channels: [] };
+    if (!provider || !cwd || actingCwd(homeDir, cwd, provider)) return j;
+    const mine = (list) => (Array.isArray(list) ? list : []).filter((x) => x && x.scope === 'personal');
+    return Object.assign({}, j, { monitors: mine(j.monitors), channels: mine(j.channels) });
   } catch (e) { return { monitors: [], channels: [] }; }
 }
 function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, excludePrivate, kept) {
   const ownership = Object.assign({}, prevParts || {});
   const parts = partsCollect(homeDir, cwd);
-  const word = want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
+  const word = want.antigravity ? 'Antigravity' : want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
+  const agyHeld = !!(want.antigravity && cwd && !claudeTrustsFolder(homeDir, cwd));
   // workflows -> skills (personal shared folder; project per provider)
   const wfUsed = new Set();
   const wfEmit = (wf, plugin, scope) => {
@@ -5218,7 +5586,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
     const body = PluginParts.workflowSkill(name, resolveRoot(script, root || wf.root || ''), plugin, MARK);
     const dests = scope === 'personal'
       ? [[path.join(homeDir, '.agents', 'skills', name, 'SKILL.md'), 'home', 'shared']]
-      : [...(want.codex ? [[path.join(cwd, '.agents', 'skills', name, 'SKILL.md'), 'project', 'codex']] : []),
+      : [...(want.codex || want.antigravity ? [[path.join(cwd, '.agents', 'skills', name, 'SKILL.md'), 'project', 'codex']] : []),
          ...(want.copilot ? [[path.join(cwd, '.github', 'skills', name, 'SKILL.md'), 'project', 'copilot']] : []),
          ...(want.gemini ? [[path.join(cwd, '.gemini', 'skills', name, 'SKILL.md'), 'project', 'gemini']] : [])];
     for (const [dest, sc, tag] of dests) {
@@ -5407,7 +5775,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
         channels.push({ name: p.plugin + ':' + c.name, server: c.server, plugin: p.plugin, root, scope: p.scope, dataDir: p.dataDir, userConfig: p.userConfig, entryFp: sha1(JSON.stringify(entry || {}) + root + JSON.stringify(p.userConfig || []) + (p.dataDir || '')) });
       }
       for (const b of p.bins) if (!b.executable) report.degraded.push('plugin「' + p.plugin + '」bin/' + b.name + ' 沒有執行權限，進 PATH 也執行不了');
-      if (p.bins.length) (report.proxy = report.proxy || []).push('plugin「' + p.plugin + '」bin/（' + p.bins.map((b) => b.name).join('、')
+      if (p.bins.length && !(agyHeld && p.scope === 'project')) (report.proxy = report.proxy || []).push('plugin「' + p.plugin + '」bin/（' + p.bins.map((b) => b.name).join('、')
         + '）：看板開 ' + word + ' 對話時把快照的 bin/ 加進 PATH，指令照打；在終端機自己開的 ' + word + ' 沒有這個 PATH');
       if (p.pluginSettings) {
         if (p.pluginSettings.bad) report.skipped.push('plugin「' + p.plugin + '」settings.json：讀不懂，跳過');
@@ -5427,15 +5795,19 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
       for (const t of p.themes) {
         if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去');
         if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：Copilot 只有內建 theme 名稱設定、沒有自訂 theme 檔，顏色不帶過去');
+        if (want.antigravity) report.degraded.push('theme「' + t.name + '」→ Antigravity：Antigravity 有自己的 theme 格式，看板沒有把 Claude 的顏色欄位對過去，不帶過去');
       }
     }
     for (const t of parts.themes) {
       if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：theme 是語法上色主題，沒有獨立的介面配色設定可帶，不帶過去');
       if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：只有內建 theme 名稱，不帶過去');
+      if (want.antigravity) report.degraded.push('theme「' + t.name + '」→ Antigravity：有自己的 theme 格式，看板沒有對過欄位，不帶過去');
     }
-    if (monitors.length) (report.proxy = report.proxy || []).push('monitors（' + monitors.map((m) => m.name).join('、')
+    // (Antigravity in a folder Claude was not told to trust: a project plugin's are in the file for the others, and not run for it - monitorSpecs)
+    const run = (list) => (agyHeld ? list.filter((x) => x.scope !== 'project') : list);
+    if (run(monitors).length) (report.proxy = report.proxy || []).push('monitors（' + run(monitors).map((m) => m.name).join('、')
       + '）：看板在看板開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的 ' + word + ' 不會跑');
-    if (channels.length) (report.proxy = report.proxy || []).push('channels（' + channels.map((c) => c.name).join('、')
+    if (run(channels).length) (report.proxy = report.proxy || []).push('channels（' + run(channels).map((c) => c.name).join('、')
       + '）：看板代跑 channel 的 MCP server，推播併進下一則訊息；只涵蓋看板開的對話');
     const specFile = monitorSpecFile(homeDir, cwd);
     try {
@@ -5464,7 +5836,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
 // comment) is never a source and never converts back to its origin. A
 // hand-written Codex skill therefore converts to Claude/Copilot/Gemini,
 // and the Claude copy it produces does not bounce back onto the original.
-const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 function sourceOfPath(homeDir, cwd, file) {
   const f = normPathKey(file || '');
   const under = (dir) => { if (!dir) return false; const d = normPathKey(dir);
@@ -5756,13 +6128,36 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
 // header for why both exist (2026-12-12).
 // A provider named that has no conversion here is not synced at all (noSyncFor below): it used to be read as ''
 // and so wrote Codex's and Copilot's setup on its behalf.
-const SYNC_PROVIDERS = ['codex', 'copilot', 'gemini', 'claude'];
-// -> '' (synced: one of the four, or no provider named - the old codex+copilot) | why nothing is synced for it
+const SYNC_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity', 'claude'];
+// Antigravity's own places (agy 1.6.4, measured 2026-12-27 - lib/antigravity.js has the list): a plugin folder of the
+// board's, personal under ~/.gemini/config/plugins and the project's under <cwd>/.agents/plugins, holds what only agy
+// reads (agents, hooks). What agy reads from a place another provider's sync already writes stays that one file under
+// that one tag, whichever sync wrote it: skills and command-skills in .agents/skills (Codex's), the project's
+// AGENTS.md (shared), ~/.gemini/GEMINI.md (Gemini's).
+const agyPluginDir = (homeDir, cwd, scope) => (scope === 'project'
+  ? path.join(cwd, '.agents', 'plugins', MARK) : path.join(homeDir, '.gemini', 'config', 'plugins', MARK));
+// What is checked where an agy turn starts - by what is ON DISK, not by what a sync meant to write (a sync that could
+// not rewrite or remove a file says so and goes on; a turn must not). agy loads the hooks file in the board's project
+// plugin folder by itself as it starts: in a folder Claude was not told to trust, that file may hold the permissions
+// guard and nothing else. '' = it does, or there is no such file; else the file (the turn is refused, and names it).
+function agyHeldLeft(homeDir, cwd) {
+  if (!cwd || samePath(cwd, homeDir) || claudeTrustsFolder(homeDir, cwd)) return '';
+  const file = path.join(agyPluginDir(homeDir, cwd, 'project'), 'hooks.json');
+  let text = '';
+  // (ENOTDIR: a plain file where one of the folders above would be - what macOS and Linux answer, Windows says
+  // ENOENT. Anything else - a folder of that name, no permission - is not known to be empty, and is not passed)
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? '' : file; }
+  if (!text.replace(/^\uFEFF/, '').trim()) return '';   // nothing in it: nothing to run
+  // What may be there is the file as the board writes it for the guard alone, byte for byte (agyHooksFile). It is not
+  // read for what it means: a file can say one thing to this parser and another to agy's (a name given twice, a
+  // second name, a group more), and what the sync writes is this and nothing else.
+  const guard = agyGuardOf(homeDir, text);
+  return Object.keys(guard).length && text === agyHooksFile(guard) ? '' : file;
+}
+const agyPluginFile = (dest) => new RegExp('[\\\\/]plugins[\\\\/]' + MARK + '[\\\\/]').test(String(dest));
+// -> '' (synced: one of the five, or no provider named - the old codex+copilot) | why nothing is synced for it
 function noSyncFor(provider) {
   if (!provider || SYNC_PROVIDERS.includes(provider)) return '';
-  // Antigravity (2026-12-27, the fifth provider): its conversations run with what agy itself has - no settings,
-  // hooks, MCP or skills are converted for it in this version
-  if (provider === 'antigravity') return 'Antigravity 這一版不同步設定和 skill';
   return '不認得「' + String(provider).slice(0, 40) + '」這一家，沒有替它同步任何設定';
 }
 // the report of a sync that did nothing, in syncPortability's shape (unsupported: why)
@@ -5775,6 +6170,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantCopilot = !provider || provider === 'copilot';
   const wantGemini = provider === 'gemini';
   const wantClaude = provider === 'claude';
+  const wantAgy = provider === 'antigravity';
+  // the places two providers read: one file, one tag, whichever sync writes it (see agyPluginDir)
+  const wantAgents = wantCodex || wantCopilot || wantAgy;   // the project's AGENTS.md (and the notes folder it points at)
+  const wantAgentsSkills = wantCodex || wantAgy;            // <cwd>/.agents/skills
+  const wantGeminiMd = wantGemini || wantAgy;               // ~/.gemini/GEMINI.md
   // Home as the project folder: personal and project destinations are the
   // same files, and running both layers made them delete each other's
   // entries (review #29). The personal layer alone covers settings, MCP,
@@ -5789,9 +6189,23 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const hooksOn = o.hooks !== false;
   // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
   // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
-  const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
+  const mirrors = [...(wantAgents ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
   migrateState(homeDir);
   const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
+  // Antigravity's own limits on a rule file (its rules.md, read 2026-12-27 from agy 1.6.4's builtin docs): 24,000 bytes a
+  // file, the rest cut off at a line; and the project's AGENTS.md and GEMINI.md are both read. Said, since the other
+  // providers that read the same file have no such cap and the reader would not know why agy missed the end of it.
+  if (wantAgy && cwd && !homeCwd && !claudeTrustsFolder(homeDir, cwd)) {
+    // (a plugin switched off personally and on by this folder's settings is this folder's as well - partsCollect)
+    let projPlugins = []; try { const pr = partsRoots(homeDir, cwd); projPlugins = [...new Set(pr.project.concat(pr.personalAll.filter((x) => x.projectEnabled)).map((x) => x.plugin))]; } catch (e) { projPlugins = []; }
+    if (projPlugins.length) report.skipped.push('專案層 plugin（' + projPlugins.join('、') + '，含這個資料夾的設定打開的）帶來要執行的東西（bin/、monitors、channels，以及它們的 MCP 與 LSP 橋接）→ Antigravity：' + AGY_UNTRUSTED);
+  }
+  const agyRuleCap = (dest, content) => {
+    if (!wantAgy) return content;
+    const n = Buffer.byteLength(String(content), 'utf8');
+    if (n > AGY_RULE_BYTES) report.degraded.push(dest + ' 有 ' + n + ' bytes，超過 Antigravity 每個規則檔 ' + AGY_RULE_BYTES + ' bytes 的上限：它只讀到上限為止，後面的內容讀不到（別家讀同一個檔沒有這個上限）。要讓它讀全，得把來源的 CLAUDE.md 縮短');
+    return content;
+  };
   if (homeCwd) report.degraded.push('專案資料夾就是家目錄：個人層和專案層目的地相同，只跑個人層，免得兩層互刪對方的條目（家目錄裡的 CLAUDE.md 照樣鏡像成 AGENTS.md／GEMINI.md）');
   const convOpts = { modelMap: o.modelMap };
   const { manifestFile, shimFile, transcriptFile, handlersFile, mcpProxyFile, lspBridgeFile } = statePaths(homeDir);
@@ -5980,6 +6394,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   };
   const plannedDirs = {};   // project skill folders (whole-dir copies)
+  const agyHas = { personal: false, project: false };   // Antigravity: is anything in the board's plugin folder this time
   // Gemini hooks merged into a settings.json (personal or project): only our
   // shim entries are replaced; a bad file is left alone and reported.
   // Read and written through readGeminiSettings/writeGeminiSettings, so the
@@ -6040,6 +6455,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'home', 'copilot');
       if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'home', 'codex');
       if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'home', 'gemini');
+      if (wantAgy) { agyHas.personal = true; emit(path.join(agyPluginDir(homeDir, '', 'personal'), 'agents', antigravityAgentName(s.outName) + '.md'), toAntigravityAgent(src, text, report, convOpts), s.file, 'home', 'antigravity'); }
     }
     // commands
     const personalSkills = personalSkillNames(homeDir);
@@ -6108,6 +6524,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const wroteGeminiHooks = emitGeminiHooks(geminiSettings(homeDir), hooks.gemini, 'home');
         if (wroteGeminiHooks && Object.keys(hooks.gemini).length) report.degraded.push('Gemini hooks 已寫進 ~/.gemini/settings.json（只動看板轉過去的那幾條，你自己的設定和 hooks 不動；第一次改之前原檔會備份成 settings.json.bak，已有那個檔就不覆蓋）。格式照 Gemini 文件，還沒在真 Gemini CLI 上驗證過');
       }
+      if (wantAgy) {
+        const dest = path.join(agyPluginDir(homeDir, '', 'personal'), 'hooks.json');
+        if (hooks.badSource) { if (prev.outputs && prev.outputs[dest]) planned[dest] = prev.outputs[dest]; kept.add(dest); agyHas.personal = true; }
+        else if (Object.keys(hooks.antigravity).length) { agyHas.personal = true; emit(dest, agyHooksFile(hooks.antigravity), 'claude hooks', 'home', 'antigravity'); }
+      }
     } else if (wantGemini) {
       stripGeminiHooksFile(geminiSettings(homeDir));
     }
@@ -6123,6 +6544,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'project', 'copilot');
         if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'project', 'codex');
         if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'project', 'gemini');
+        if (wantAgy) { agyHas.project = true; emit(path.join(agyPluginDir(homeDir, cwd, 'project'), 'agents', antigravityAgentName(s.outName) + '.md'), toAntigravityAgent(src, text, report, convOpts), s.file, 'project', 'antigravity'); }
       }
       // what the providers already see at personal level (~/.agents/skills: skills, command-skills, hand-written ones;
       // cwd is never the home folder here - cleared above when it is)
@@ -6132,7 +6554,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command', undefined, { outside: personalFolders })) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
         const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
-        if (wantCodex) {
+        if (wantAgentsSkills) {
           {
             let skillName = s.outName;
             if (projSkillNames.has(skillName.toLowerCase())) {
@@ -6161,7 +6583,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // natively, but the explicit copy is the one the board can keep in
       // sync and sweep; a hand-written folder at the destination is kept)
       const skillDests = [
-        ...(wantCodex ? [['codex', path.join(cwd, '.agents', 'skills')]] : []),
+        ...(wantAgentsSkills ? [['codex', path.join(cwd, '.agents', 'skills')]] : []),
         ...(wantCopilot ? [['copilot', path.join(cwd, '.github', 'skills')]] : []),
         ...(wantGemini ? [['gemini', path.join(cwd, '.gemini', 'skills')]] : []),
       ];
@@ -6170,6 +6592,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const noAuto = fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false';
         if (noAuto) {
           if (wantCodex) (report.proxy = report.proxy || []).push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發');
+          if (wantAgy) report.degraded.push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Antigravity 沒有對應（看板沒有在它的 skill 格式裡找到這個開關），對面可能自動觸發');
           if (wantGemini) report.degraded.push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Gemini 沒有對應，對面可能自動觸發');
         }
         if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.outName + '：allowed-tools 不帶過去（在 Claude 是「這幾個工具不用再問」的預先核准，不是限制），那家用到工具時照它自己的授權設定問你');
@@ -6211,7 +6634,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       } catch (e) {}
       localHooksNow = localHooks;
       if (hooksOn) {
-        const hooks = convertHooks(homeDir, shimFile, report, provider, { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks });
+        // Antigravity in a folder Claude was not told to trust (actingCwd): none of the project's hooks is its to run nor
+        // the board's to run for it. They are still read - to know there are some - but what the conversion would say of
+        // each ("the board runs this one", "judged by agy") is not so there, and is not said: one line says it, below.
+        const agyHeld = wantAgy && !claudeTrustsFolder(homeDir, cwd);
+        const heldSaid = { skipped: [], degraded: [], proxy: [], errors: [] };
+        const hooks = convertHooks(homeDir, shimFile, agyHeld ? heldSaid : report, provider, { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks });
         // A tracked hooks file can be committed: settings.local.json hooks
         // (private commands, maybe secrets) stay out of it, exactly like
         // local MCP/settings. Untracked dests are git-excluded instead.
@@ -6222,7 +6650,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         let quietNoLocal = null;
         const localLands = (p) => {
           if (!localHooks) return false;
-          if (!quietNoLocal) quietNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [] }, provider,
+          if (!quietNoLocal) quietNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [], errors: [] }, provider,
             { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks, excludeLocal: true });
           return stable(hooks[p] || {}) !== stable(quietNoLocal[p] || {});
         };
@@ -6236,7 +6664,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           const open = hooksOpen(dest);
           if (!open) return hooks;
           if (!hooksNoLocal) {
-            hooksNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [] }, provider,
+            hooksNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [], errors: [] }, provider,
               { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks, excludeLocal: true });
           }
           report.degraded.push(dest + (open === 'tracked' ? ' 已被 git 追蹤，settings.local.json 的 hooks 不寫進去（會被 commit）；專案 settings 的 hooks 照轉'
@@ -6277,9 +6705,44 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             else if (localHooks && planned[dest] && !negated) hideForLocalHooks(dest, own || wasUsers ? 'own' : '');
           }
         }
+        if (wantAgy) {
+          // the board's own folder, kept out of git like every project output: the project's hooks and the private ones
+          // of settings.local.json together, unless git lists the file after all (hooksFor leaves the private ones out)
+          const dest = path.join(agyPluginDir(homeDir, cwd, 'project'), 'hooks.json');
+          if (agyHeld) {
+            // Its permissions deny / ask still guard: that entry runs the board's shim and nothing of the project's, and
+            // can only stop more than agy would by itself. Rules that cannot be read this time (the file is not JSON,
+            // permissions is not the shape Claude reads): the guard as it was last written, taken out of the file -
+            // never the file as it is, which holds the project's own commands from when the folder was trusted.
+            const g = convertHooks(homeDir, shimFile, report, provider,
+              { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks, onlyGuard: true, excludeLocal: !!hooksOpen(dest) });
+            let guardOnly = g.antigravity;
+            if (g.badSource || settingsSources(homeDir, cwd).some((s) => s.scope !== 'personal' && s.state === 'bad')) {
+              let was = ''; try { was = prev.outputs && prev.outputs[dest] ? fs.readFileSync(dest, 'utf8') : ''; } catch (e) { was = ''; }
+              guardOnly = agyGuardOf(homeDir, was);
+            }
+            const theirs = hooks.badSource || stable(hooks.antigravity) !== stable(g.antigravity)
+              || [heldSaid.skipped, heldSaid.degraded, heldSaid.proxy].some((list) => list.some((x) => /^hook /.test(x)));
+            if (theirs) report.skipped.push('hooks 專案 → Antigravity：' + AGY_UNTRUSTED + '（由 Antigravity 執行的和由看板代跑的都一樣；專案 permissions 的 deny／ask 守門不受影響，照樣交給它）');
+            if (Object.keys(guardOnly).length) { agyHas.project = true; emit(dest, agyHooksFile(guardOnly), 'project claude hooks', 'project', 'antigravity'); }
+          }
+          else if (hooks.badSource) { if (prev.outputs && prev.outputs[dest]) planned[dest] = prev.outputs[dest]; kept.add(dest); agyHas.project = true; }
+          else if (Object.keys(hooksFor(dest).antigravity).length) {
+            agyHas.project = true;
+            emit(dest, agyHooksFile(hooksFor(dest).antigravity), 'project claude hooks', 'project', 'antigravity');
+            if (localHooks && planned[dest] && hooksOpen(dest) !== 'negated') hideForLocalHooks(dest, '');
+          }
+        }
       } else if (wantGemini) {
         stripGeminiHooksFile(path.join(cwd, '.gemini', 'settings.json'));
       }
+    }
+    // Antigravity: the manifest that makes the folder a plugin - there only while something is in it
+    if (wantAgy) {
+      const manifest = (scope) => JSON.stringify({ name: MARK, displayName: 'Session Board（由 Claude 設定轉換）', version: '1.0.0',
+        description: MARK + ': generated by the session board from your Claude ' + (scope === 'project' ? 'project ' : '') + 'settings - edit the Claude originals, not this folder' }, null, 2) + '\n';
+      if (agyHas.personal) emit(path.join(agyPluginDir(homeDir, '', 'personal'), 'plugin.json'), manifest('personal'), 'lib/portability.js', 'home', 'antigravity');
+      if (agyHas.project && cwd) emit(path.join(agyPluginDir(homeDir, cwd, 'project'), 'plugin.json'), manifest('project'), 'lib/portability.js', 'project', 'antigravity');
     }
     // Native non-Claude assets (source registry + direction): hand-written
     // Codex/Copilot/Gemini skills/agents/commands convert to the other
@@ -6292,12 +6755,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // re-read with the hook entries already in it and neither write clobbers
     // the other. Independent of the hooks switch: MCP is not a hook.
     const sharedBefore = new Set(cwd ? [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')].filter((f) => fs.existsSync(f)) : []);
-    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned, prev.settings || {}, prev.private || {});
+    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini, antigravity: wantAgy }, report, prev.mcp || {}, planned, prev.settings || {}, prev.private || {});
     // Settings mapping (phase 2): after MCP, so Codex's config.toml is
     // re-read with the MCP tables in it and neither write clobbers the other.
-    const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
+    const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini, antigravity: wantAgy },
       report, prev.settings || {}, planned, excludePrivate, hooksOn, o.modelMap, gi);
-    const partsOwnership = syncParts(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
+    const partsOwnership = syncParts(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini, antigravity: wantAgy },
       report, prev.parts || {}, planned, emit, excludePrivate, kept);
     // Skill-list budget last: workflows became skills in syncParts, commands
     // and native skills earlier - the estimate reads the destinations as
@@ -6310,7 +6773,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // hold secrets); only this sync's providers and scopes are swept, so
     // another provider's or another folder's specs stay.
     {
-      const providers = [...(wantCodex ? ['codex'] : []), ...(wantCopilot ? ['copilot'] : []), ...(wantGemini ? ['gemini'] : [])];
+      const providers = [...(wantCodex ? ['codex'] : []), ...(wantCopilot ? ['copilot'] : []), ...(wantGemini ? ['gemini'] : []), ...(wantAgy ? ['antigravity'] : [])];
       const scopes = ['personal', ...(cwd ? ['project:' + cwdKey(cwd)] : [])];
       sweepHandlerSpecs(homeDir, new Set([...(hooksOn ? (report._handlerSpecs || []) : []), ...referencedSpecs(homeDir, 'handlers')]), providers, scopes);
       sweepMcpSpecs(homeDir, new Set([...(report._mcpSpecs || []), ...referencedSpecs(homeDir, 'mcp-proxy-specs')]), providers, scopes);
@@ -6354,7 +6817,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         .join('');
       if ((body + harvestedFor('codex')).trim() && wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, body + harvestedFor('codex')), personal, 'home', 'codex');
       if ((body + harvestedFor('copilot')).trim() && wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, body + harvestedFor('copilot')), personal, 'home', 'copilot');
-      if (wantGemini) {
+      if (wantGeminiMd) {
+        // (Antigravity reads this file too - measured, lib/antigravity.js - so its sync writes the same one)
         // Gemini writes its own saved facts into this same file (Added
         // Memories): the mirror rewrite must carry that section over, or
         // syncing would erase what Gemini learned (#35: also when the
@@ -6366,7 +6830,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const gemBody = body + harvestedFor('gemini');
         if (gemBody.trim() || keptMem) {
           emit(path.join(homeDir, '.gemini', 'GEMINI.md'),
-            toAgentsMd(personal, gemBody + (keptMem && !gemBody.includes(keptMem) ? '\n\n## Gemini Added Memories\n\n' + keptMem + '\n' : '')),
+            agyRuleCap(path.join(homeDir, '.gemini', 'GEMINI.md'), toAgentsMd(personal, gemBody + (keptMem && !gemBody.includes(keptMem) ? '\n\n## Gemini Added Memories\n\n' + keptMem + '\n' : ''))),
             personal, 'home', 'gemini');
         }
       }
@@ -6377,7 +6841,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       const cwd = mirrorCwd, gi = mirrorGi, excludePrivate = excludeMirror;
       const emitHere = (dest, content, from, scope, tag) => emit(dest, content, from, scope, tag, homeCwd ? cwd : undefined);
       // (named apart from the outer mirrors - file names only - which the retained rule below reads)
-      const mirrorPairs = [...(wantCodex || wantCopilot ? [['AGENTS.md', 'shared']] : []), ...(wantGemini ? [['GEMINI.md', 'gemini']] : [])];
+      const mirrorPairs = [...(wantAgents ? [['AGENTS.md', 'shared']] : []), ...(wantGemini ? [['GEMINI.md', 'gemini']] : [])];
       // The home folder as the project (review 2026-12-20): ~/.claude/CLAUDE.md
       // is the personal file, already mirrored to each provider's personal
       // place above. Mirroring it again to ~/AGENTS.md / ~/GEMINI.md put a
@@ -6404,7 +6868,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // folder that is not ours, swept when the memory is gone. Whenever that cannot be had - tracked, a broken
       // repo, somebody's own folder there - the old inline section stands, as it does for Gemini.
       let memFolder = false;
-      const memPlan = (wantCodex || wantCopilot) ? memoryFolderPlan(cwd, gi, mem) : { ok: false, dst: '', why: '' };
+      const memPlan = wantAgents ? memoryFolderPlan(cwd, gi, mem) : { ok: false, dst: '', why: '' };
       // What the board itself wrote there comes back out (by the mark's list, nothing else) when it can no longer be
       // kept out of git. Review round 2, measured: a .gitignore that brings the notes back in, added after the
       // folder was written, left them where git status listed them - the sync only said it would not write.
@@ -6434,7 +6898,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // a repo after the folder was written (git init, or .git made anew) had its notes listed through every
       // Gemini-only sync, and git add -A staged them. So the rule goes in here as well; and whatever this sync
       // leaves where git lists it is said.
-      if (!(wantCodex || wantCopilot) && cwd && fs.existsSync(path.join(cwd, ...Memory.FOLDER_REL.split('/'), SKILL_MARK))) {
+      if (!wantAgents && cwd && fs.existsSync(path.join(cwd, ...Memory.FOLDER_REL.split('/'), SKILL_MARK))) {
         const chk = memoryFolderPlan(cwd, gi, mem);
         const dst0 = path.join(cwd, ...Memory.FOLDER_REL.split('/'));
         let why = '', asked = false;
@@ -6560,13 +7024,13 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
               content += localSection;
               // The mirror carries it now: a stale board-injection copy from
               // when the mirror was tracked would inject an old version.
-              for (const prov of (name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot'])) {
+              for (const prov of (name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot', 'antigravity'])) {
                 try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
               }
               if (gi) report.degraded.push('CLAUDE.local.md／auto memory 已併進 ' + dest + ' 並寫入 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
             } else {
               // Tracked mirror: private content stays out of it entirely.
-              const providers = name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot'].filter((x) => x === 'codex' ? wantCodex : wantCopilot);
+              const providers = name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot', 'antigravity'].filter((x) => x === 'codex' ? wantCodex : x === 'copilot' ? wantCopilot : wantAgy);
               for (const prov of providers) {
                 const inj = localInjectionFile(homeDir, cwd, prov);
                 try {
@@ -6593,11 +7057,16 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             }
           }
           if (!localOnly && !autoInline && !autoIndex) {
-            for (const prov of ['codex', 'copilot', 'gemini']) {
+            for (const prov of ['codex', 'copilot', 'gemini', 'antigravity']) {
               try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
             }
           }
-          emitHere(dest, toAgentsMd(srcFile || localFile, content), srcFile || (localText ? localFile : (mem.autoDir || path.join(cwd, '.claude', 'rules'))), 'project', tag);
+          emitHere(dest, agyRuleCap(dest, toAgentsMd(srcFile || localFile, content)), srcFile || (localText ? localFile : (mem.autoDir || path.join(cwd, '.claude', 'rules'))), 'project', tag);
+          // (agy reads the project's GEMINI.md as well as its AGENTS.md: where the board's own mirror for Gemini lies beside
+          // this one, the same text reaches agy twice - out of the 20,000 tokens it keeps for rules)
+          if (wantAgy && name === 'AGENTS.md') {
+            try { const twin = path.join(cwd, 'GEMINI.md'); if (ours(twin, fs.readFileSync(twin, 'utf8'))) report.degraded.push(twin + ' 是看板替 Gemini 鏡像的同一份內容，Antigravity 會連同 AGENTS.md 兩份都讀：同樣的說明它讀到兩次，佔它 20,000 tokens 的規則額度（超過時它只留檔案路徑、用到才讀）'); } catch (e) {}
+          }
         }
       } else {
         // Source gone: this folder's marked mirror is stale instructions.
@@ -6617,7 +7086,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             } catch (e) {}
           }
         }
-        for (const prov of ['codex', 'copilot', 'gemini']) {
+        for (const prov of ['codex', 'copilot', 'gemini', 'antigravity']) {
           try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
         }
       }
@@ -6633,7 +7102,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         try { if (fs.lstatSync(sub).isDirectory()) text = fs.readFileSync(cand, 'utf8'); } catch (e) {}
         if (text === null) continue;
         const body = expandImports(text, cand, homeDir, cwd, report);
-        if (wantCodex || wantCopilot) emit(path.join(sub, 'AGENTS.md'), toAgentsMd(cand, body), cand, 'project', 'shared');
+        if (wantAgents) emit(path.join(sub, 'AGENTS.md'), toAgentsMd(cand, body), cand, 'project', 'shared');
         if (wantGemini) emit(path.join(sub, 'GEMINI.md'), toAgentsMd(cand, body), cand, 'project', 'gemini');
       }
     }
@@ -6652,11 +7121,16 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // Entries from before outputs were tagged are recognised by their folder.
     const tagOf = (dest, info) => (info && info.provider)
       || (/[\\/]\.codex[\\/]/.test(dest) ? 'codex' : /[\\/]\.copilot[\\/]/.test(dest) ? 'copilot' : /[\\/]\.gemini[\\/]/.test(dest) ? 'gemini' : 'shared');
+    // Another provider's output: not this sync's to drop or sweep. For Antigravity the two places it reads from
+    // another provider's tag are its own as well (agyPluginDir's note): what it wrote there it may take out again.
+    const agyAlso = (tag, dest) => wantAgy && ((tag === 'codex' && /[\\/]\.agents[\\/]skills[\\/]/.test(dest))
+      || (tag === 'gemini' && samePath(dest, path.join(homeDir, '.gemini', 'GEMINI.md'))));
+    const othersOutput = (tag, dest) => !!provider && tag !== provider && tag !== 'shared' && !agyAlso(tag, dest);
     const retained = {};
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
       if (planned[dest]) continue;
       const tag = tagOf(dest, info);
-      if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
+      if (othersOutput(tag, dest)) { retained[dest] = info; continue; }
       // Shared outputs are Codex/Copilot's (AGENTS.md): a Gemini sync neither
       // produces nor sweeps them.
       if (provider === 'gemini' && tag === 'shared') { retained[dest] = info; continue; }
@@ -6677,7 +7151,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // Project outputs of THIS folder are swept when their source vanishes;
       // another folder's never are.
       if (info && info.scope === 'project' && !(cwd && info.cwd && samePath(info.cwd, cwd))) continue;
-      if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
+      if (othersOutput(tagOf(dest, info), dest)) continue;   // the other provider's: not this sync's to sweep
       if (provider === 'gemini' && tagOf(dest, info) === 'shared') continue;
       if (provider === 'claude' && tagOf(dest, info) !== 'claude') continue;
       // Shared config files are never swept whole (#32 .env): only the
@@ -6730,7 +7204,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (plannedDirs[dst] || Object.keys(plannedDirs).some((k) => samePath(k, dst))) continue;
       // (the memory folder is Codex's and Copilot's together: either one's sync may take it out once the memory is gone)
       const mine = cwd && info.cwd && samePath(info.cwd, cwd)
-        && (!provider || info.provider === provider || (info.kind === 'memory' && (provider === 'codex' || provider === 'copilot')));
+        && (!provider || info.provider === provider || (info.kind === 'memory' && (provider === 'codex' || provider === 'copilot' || provider === 'antigravity'))
+          || (provider === 'antigravity' && info.provider === 'codex'));   // <cwd>/.agents/skills: Codex's tag, Antigravity's place too
       if (!mine || kept.has(dst) || [...kept].some((k) => samePath(k, dst))) { retainedDirs[dst] = info; continue; }
       try {
         const mark = parseJson(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'));
@@ -7155,6 +7630,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   delete report._mcpSpecs;
   delete report._mcpSecrets;
   delete report._mcpNames;
+  delete report._acpMcp;   // (keys in it: never in a report - lib/chat.js asks antigravityMcp when a session starts)
   return report;
 }
 
@@ -7179,7 +7655,8 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
       && (path.basename(dest) === 'hooks.json' || path.basename(dest) === MARK + '.json'))
     .map(([dest]) => dest);
   for (const dest of [path.join(homeDir, '.codex', 'hooks.json'),
-                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json')].concat(projectHookFiles)) {
+                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
+                      path.join(agyPluginDir(homeDir, '', 'personal'), 'hooks.json')].concat(projectHookFiles)) {
     let existing = null;
     try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
     if (holdsHand(merges[dest]) || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
@@ -7266,7 +7743,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 }
 
 module.exports = {
-  syncPortability, syncAll, noSyncFor, SYNC_PROVIDERS, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
+  syncPortability, syncAll, noSyncFor, SYNC_PROVIDERS, antigravityMcp, antigravityModel, claudeTrustsFolder, actingCwd, agyHeldLeft, monitorSpecFile, toAntigravityAgent, antigravityAgentName, agyPluginDir, agyHooksFile, agyExpand, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, copilotTrusts, copilotOwnRun, COPILOT_OWN_WORDS, copilotOwnUnwritten, copilotOwnSay, boardFires, copilotMcpTrust, copilotMcpTrustLine, underFolder, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,

@@ -116,18 +116,73 @@ function interpolateHeaders(headers, allowedEnvVars, env) {
 // state folder that module is not there, so this is the same search in
 // miniature: an explicit SESSION_BOARD_<PROVIDER> override first, then PATH
 // (PATHEXT on Windows), then the usual npm-global folders.
-const BIN_ENV = { codex: 'SESSION_BOARD_CODEX', copilot: 'SESSION_BOARD_COPILOT', gemini: 'SESSION_BOARD_GEMINI' };
-const BIN_NAME = { codex: 'codex', copilot: 'copilot', gemini: 'gemini' };
+const BIN_ENV = { codex: 'SESSION_BOARD_CODEX', copilot: 'SESSION_BOARD_COPILOT', gemini: 'SESSION_BOARD_GEMINI', antigravity: 'SESSION_BOARD_AGY' };
+const BIN_NAME = { codex: 'codex', copilot: 'copilot', gemini: 'gemini', antigravity: 'agy' };
 // The providers a one-run headless judge is known for: each has its own argv and its own reply shape below, measured
 // on its CLI. Every branch names its provider - one not listed here is not run at all, never run as another
 // (2026-12-27: 'not codex, not gemini' had meant Copilot, so a fifth provider would have been started with
-// Copilot's flags and read as Copilot's JSON). Antigravity is not listed: a one-run `agy -p` was not measured.
-const JUDGE_PROVIDERS = ['codex', 'copilot', 'gemini'];
+// Copilot's flags and read as Copilot's JSON).
+// Antigravity (agy 1.6.4, measured 2026-12-27 with /usage, which spends nothing): its headless run takes the prompt
+// as an argument (`-p` with none: "flag needs an argument") or, with --input-format stream-json, as one NDJSON line
+// on stdin - {"event":"user","message":{"role":"user","content":"..."}} (any other shape is refused by name: 'missing
+// the "event" field', 'missing the "message" field', 'cannot unmarshal string into ... StreamInputUserMessage') - and
+// answers NDJSON: {"event":"init",...} then {"event":"result","result":{conversation_id, status: 'SUCCESS'|'ERROR',
+// response, error, num_turns, usage, finished_reason}}. stdin is the way here: a judge's prompt does not fit an argv.
+const JUDGE_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
+// Antigravity has no read-only headless run (measured 2026-12-27 on agy 1.6.4, real runs):
+//   --mode plan --disable-slash-commands   agy says "warning: --mode plan has no effect while slash command expansion
+//                                          is disabled";
+//   --mode plan alone                      asked to write a file, it wrote it (write_file, in the folder it ran in);
+//                                          only run_command was refused, for want of anybody to ask ("a tool required
+//                                          the \"command\" permission that headless mode cannot prompt for").
+// What does hold tools back is a PreToolUse hook that answers deny - measured the same day: with a plugin in
+// <cwd>/.agents/plugins whose one hook (matcher "*") prints {"decision":"deny",...}, write_file, run_command and
+// read_file each came back "tool call denied by pre-tool hook: <reason>", nothing was written, and the answer was
+// still given. So a one-off run for Antigravity runs in a folder of the board's own that holds exactly that plugin.
+// The hook is an `echo` (agy runs hooks through cmd /c or sh -c): no program of ours has to be found for it, since a
+// hook that fails to run is let through by agy (its hooks.md: user and workspace PreToolUse hooks fail open).
+// Every tool is refused, reading too - so an agent hook judges on Antigravity from what it is handed alone
+// (judgePrompt says so to the judge; lib/portability.js says so in the report).
+// What that folder does not keep out (measured 2026-12-28, one real run): agy loads the plugins in
+// ~/.gemini/config/plugins in these runs as in any other, and their SessionStart and Stop hooks fire. The hooks the
+// board converted there go through its shim, which ends at once in such a run (SESSION_BOARD_HOOK_JUDGE, set by every
+// caller here and in lib/aside.js - agy's hooks see what agy was started with, measured the same run); only the
+// permissions guard still answers. A plugin the user put into agy by themselves runs its hooks as it does in any agy
+// run of theirs: what is held back here is the model's tools, not the user's own commands.
+const AGY_RO = 'session-board-readonly';
+const AGY_RO_DENY = '{"decision":"deny","reason":"read-only run: the session board asks this without tools"}';
+function agyReadonlyFiles(platform = process.platform) {
+  return {
+    'plugin.json': JSON.stringify({ name: AGY_RO, displayName: 'Session Board（一次性執行：不用工具）', version: '1.0.0',
+      description: AGY_RO + ': made by the session board - every tool is refused in the one-off runs it starts in this folder' }, null, 2) + '\n',
+    'hooks.json': JSON.stringify({ [AGY_RO]: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command',
+      command: platform === 'win32' ? 'echo ' + AGY_RO_DENY : "echo '" + AGY_RO_DENY + "'", timeout: 10 }] }] } }, null, 2) + '\n',
+  };
+}
+// The folder such a run is started in, made (or put right) now. Throws when it cannot be: the caller then does not run.
+function agyReadonlyDir(home) {
+  const dir = path.join(home || require('os').homedir(), '.claude', 'session-board', 'agy-readonly');
+  const plug = path.join(dir, '.agents', 'plugins', AGY_RO);
+  fs.mkdirSync(plug, { recursive: true });
+  for (const [name, text] of Object.entries(agyReadonlyFiles())) {
+    const f = path.join(plug, name);
+    let has = null; try { has = fs.readFileSync(f, 'utf8'); } catch (e) {}
+    if (has === text) continue;
+    const tmp = f + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+    fs.writeFileSync(tmp, text); fs.renameSync(tmp, f);
+  }
+  // nothing else may lie in that plugins folder: another plugin there would run its own hooks in these runs
+  for (const n of fs.readdirSync(path.dirname(plug))) if (n !== AGY_RO) throw new Error('裡面多了不是看板放的「' + n + '」，在 ' + path.dirname(plug));
+  return dir;
+}
+// Where a one-off run of this provider is started: the conversation's folder, or - Antigravity - the folder above.
+function judgeCwd(provider, cwd, o = {}) {
+  return provider === 'antigravity' ? agyReadonlyDir(o.home) : cwd;
+}
 const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 // -> '' (a one-run judge can be made on it) | why not, in the words shown
 function notSupported(provider) {
   if (JUDGE_PROVIDERS.includes(provider)) return '';
-  if (provider === 'antigravity') return 'Antigravity 還不支援這個功能（看板還沒有接上 agy 的一次性執行）';
   return '看板不認得「' + String(provider || '').slice(0, 40) + '」這一家，沒有拿別家代跑';
 }
 function findCli(provider, env) {
@@ -142,6 +197,11 @@ function findCli(provider, env) {
   const dirs = String(e.PATH || '').split(path.delimiter).filter(Boolean);
   if (win && e.APPDATA) dirs.push(path.join(e.APPDATA, 'npm'));
   if (!win) dirs.push('/opt/homebrew/bin', '/usr/local/bin');
+  // (Antigravity: where Google's installer puts agy - it says itself the folder is not on PATH on Windows; lib/antigravity.js findAgy)
+  if (provider === 'antigravity' && !e[BIN_ENV[provider]]) {
+    if (win) dirs.push(path.join(e.LOCALAPPDATA || e.LocalAppData || path.join(e.USERPROFILE || require('os').homedir(), 'AppData', 'Local'), 'agy', 'bin'));
+    else dirs.push(path.join(e.HOME || require('os').homedir(), '.local', 'bin'));
+  }
   for (const d of dirs) {
     for (const ext of exts) {
       const f = path.join(d.replace(/^"|"$/g, ''), wanted + (win && !/\.[A-Za-z]+$/.test(wanted) ? ext.toLowerCase() : ''));
@@ -196,8 +256,21 @@ function judgeArgs(provider, spec) {
     return ['--output-format=json', '--no-ask-user',
       '--deny-tool=read,write,shell,url,memory'];
   }
+  if (provider === 'antigravity') {
+    // no mode: plan does not make it read-only (the header above JUDGE_PROVIDERS) - the folder it runs in does (judgeCwd).
+    // A prompt that starts with "/" is words here, not a command or a skill of agy's.
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands'];
+    if (model) args.push('--model', model);
+    return args;
+  }
   // no argv for it: nothing is started (the callers say why - notSupported above)
   throw new Error(notSupported(provider));
+}
+// What is written to the judge's stdin: the prompt as it is, or - Antigravity - the one NDJSON message its stream
+// input takes (the header above JUDGE_PROVIDERS).
+function judgeInput(provider, prompt) {
+  if (provider === 'antigravity') return JSON.stringify({ event: 'user', message: { role: 'user', content: String(prompt || '') } }) + '\n';
+  return String(prompt || '');
 }
 // The judge's reply text out of each CLI's JSONL (defensive: plain text is
 // taken as-is, unknown event shapes are ignored, never thrown on).
@@ -213,6 +286,9 @@ function judgeText(provider, stdout) {
       if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') texts.push(j.content);
     } else if (provider === 'copilot') {
       if (j.type === 'assistant.message' && j.data && typeof j.data.content === 'string') texts.push(j.data.content);
+    } else if (provider === 'antigravity') {
+      // the result of a turn that ended well; a failed one (status 'ERROR', its words in result.error) is no reply
+      if (j.event === 'result' && j.result && j.result.status === 'SUCCESS' && typeof j.result.response === 'string') texts.push(j.result.response);
     }   // (any other provider: no reply shape is known, so no line of it is taken for a reply)
   }
   return texts.length ? texts.join('\n') : String(stdout || '');
@@ -233,13 +309,14 @@ function parseVerdict(text) {
   }
   return found;
 }
-function judgePrompt(spec, payload) {
+function judgePrompt(spec, payload, provider) {
   const body = JSON.stringify(payload || {});
   const capped = body.length > 512 * 1024 ? body.slice(0, 512 * 1024) + '…（payload 太長，已截斷）' : body;
   const ask = String(spec.prompt || '').includes('$ARGUMENTS')
     ? String(spec.prompt).split('$ARGUMENTS').join(capped)
     : String(spec.prompt) + '\n\n事件資料（JSON）：' + capped;
-  const tools = spec.type === 'agent'
+  // (on Antigravity every tool is refused in the run - judgeCwd - so its agent judge is told what a prompt judge is)
+  const tools = spec.type === 'agent' && provider !== 'antigravity'
     ? '你可以先用唯讀／搜尋工具查證（不要改檔案、不要跑會改變狀態的指令），查完再下判斷。'
     : '不要使用任何工具，只依下面的要求和事件資料判斷。';
   return '你是一個 hook 的判斷者。' + tools
@@ -325,6 +402,9 @@ function runJudge(spec, payload, o) {
   const bin = o.bin || findCli(provider, o.env);
   if (!bin) return { error: spec.type + ' hook 要請 ' + word + ' 判斷，但找不到 ' + word + ' CLI，這次不擋' };
   const plan = spawnPlan(bin, judgeArgs(provider, spec), o.env);
+  let cwd = o.cwd && fs.existsSync(o.cwd) ? o.cwd : process.cwd();
+  try { cwd = judgeCwd(provider, cwd, { home: o.home }); }
+  catch (e) { return { error: spec.type + ' hook 沒有判斷：準備不了 ' + word + ' 不用工具的執行資料夾（' + String((e && e.message) || e).slice(0, 300) + '），不在沒有這層保護下執行。這次不擋' }; }
   const env = Object.assign({}, o.env || process.env, {
     SESSION_BOARD_HOOK_JUDGE: '1',   // converted hooks must not fire inside the judge run
     SESSION_BOARD_HOOK_PROVIDER: provider,
@@ -334,8 +414,8 @@ function runJudge(spec, payload, o) {
   let run;
   try {
     run = spawnSync(plan.file, plan.args, Object.assign({}, plan.opts, {
-      input: judgePrompt(spec, payload), encoding: 'utf8', env,
-      cwd: o.cwd && fs.existsSync(o.cwd) ? o.cwd : process.cwd(),
+      input: judgeInput(provider, judgePrompt(spec, payload, provider)), encoding: 'utf8', env,
+      cwd,
       timeout: timeoutOf(spec) * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
     }));
   } catch (e) { return { error: spec.type + ' hook 的判斷跑不起來，這次不擋' }; }
@@ -367,5 +447,5 @@ function runHandlerSync(spec, payload, o = {}) {
 
 module.exports = {
   HANDLER_TYPES, timeoutOf, handlerError, httpUrlError, interpolateHeaders,
-  JUDGE_PROVIDERS, notSupported, findCli, spawnPlan, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
+  JUDGE_PROVIDERS, notSupported, findCli, spawnPlan, judgeArgs, judgeInput, judgeText, judgeCwd, agyReadonlyFiles, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
 };
