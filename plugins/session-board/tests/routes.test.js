@@ -3458,7 +3458,8 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   assert.strictEqual(led.json.cwd, WORK, 'the folder it used is said');
   const agent = led.json.rows.find((r) => r.kind === 'agent' && r.name === 'reviewer');
   assert.ok(agent, 'the project agent is listed');
-  assert.deepStrictEqual(Object.keys(agent.providers).sort(), ['claude', 'codex', 'copilot', 'gemini']);
+  assert.deepStrictEqual(Object.keys(agent.providers).sort(), ['antigravity', 'claude', 'codex', 'copilot', 'gemini']);   // (Antigravity's column: 2026-12-28)
+  assert.deepStrictEqual([led.json.verifyProviders, Object.keys(led.json.noVerify)], [['codex', 'copilot', 'gemini'], ['antigravity']], 'which columns have a check to run, and which is told why it has none');
   assert.strictEqual(led.json.total, led.json.rows.length, 'the total is the rows');
   // the verify: only the three other AIs
   const bad = await post('/api/assets/verify', { provider: 'claude' });
@@ -4453,9 +4454,13 @@ test('Antigravity is never opened, asked or verified as another provider; one no
     opened.push(r.json.sessionId);
     r = await call('GET', '/api/commands?sid=' + r.json.sessionId);
     assert.deepStrictEqual(r.json.commands.map((c) => c.name), ['btw']);
-    // the ledger has no column for it yet: nothing is verified under its name, and it is not verified as Gemini
+    // the ledger has a column for it and no smoke check: asked to run one, the board says why in the ledger's own words,
+    // nothing is verified under its name and it is not verified as Gemini (no job is started)
     r = await call('POST', '/api/assets/verify', { provider: 'antigravity' });
-    assert.deepStrictEqual([r.status, r.json.error], [400, 'Antigravity 還不支援清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果']);
+    assert.deepStrictEqual([r.status, r.json.error], [400, require('../lib/assets').NO_VERIFY.antigravity]);
+    assert.match(r.json.error, /^Antigravity 這一欄沒有實測按鈕：看板還沒有替它做/);
+    r = await call('GET', '/api/assets/verify');
+    assert.ok(!r.json.job || r.json.job.provider !== 'antigravity', 'no verify job was started for Antigravity');
     r = await call('POST', '/api/assets/verify', { provider: 'newcomer' });
     assert.deepStrictEqual([r.status, r.json.error], [400, '要給 provider：codex、copilot 或 gemini']);
     // its model is its own to choose, as every turn provider's

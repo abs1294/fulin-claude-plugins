@@ -570,7 +570,10 @@ test('ledger red items are physical limits with reasons', () => {
     assert.strictEqual(status.providers[p].status, 'blocked');
     // (2026-12-24: Copilot has a statusLine setting of its own - a command fed JSON on stdin, copilot help config -
     // so "the other side has none" is said for Codex and Gemini only; for Copilot the ledger says it is not converted)
-    assert.ok(status.providers[p].reasons.some((x) => (p === 'copilot' ? /Copilot 有自己的 statusLine 設定/ : /沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關）/).test(x)), p + ': ' + status.providers[p].reasons.join(' | '));
+    // (2026-12-28: Antigravity's column says what the sync says of it - lib/portability.js: a statusLine setting of its
+    // own, fed other data - and not the sentence about the two that have only switches)
+    assert.ok(status.providers[p].reasons.some((x) => (p === 'copilot' ? /Copilot 有自己的 statusLine 設定/ : p === 'antigravity' ? /^statusLine：Antigravity 有自己的 statusLine 設定（自訂指令），它傳給腳本的資料跟 Claude 的不同，看板沒有帶過去$/
+      : /沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關）/).test(x)), p + ': ' + status.providers[p].reasons.join(' | '));
   }
   for (const r of inv.rows) for (const p of A.PROVIDERS) {
     const st = r.providers[p];

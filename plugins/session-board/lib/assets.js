@@ -34,8 +34,19 @@ const Shell = require('./shell');   // pidState: is the process that holds a ver
 const HookHandlers = require('./hookhandlers');
 const Plain = require('./assetplain');   // the ledger in the reader's words (2026-12-24)
 
-const PROVIDERS = ['codex', 'copilot', 'gemini'];
-const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
+// Antigravity is a column of the ledger since 2026-12-28. Every sentence of its column says what the board does for
+// it (lib/portability.js's Antigravity branches, lib/antigravity.js's measurements) - never a sentence written for
+// another provider that happened to fall on it. So: a sentence that is true of the first three only is said with
+// OLD3, and a helper called with no list (block/degrade/proxy/note) is one that holds for all four.
+const OLD3 = ['codex', 'copilot', 'gemini'];
+// The providers the smoke check runs on. Antigravity is not one: no seeded check was built for it, and a real agy
+// turn costs its weekly quota. Its column says so (NO_VERIFY), has no button, and is never lifted to "verified".
+const VERIFY_PROVIDERS = OLD3;
+const NO_VERIFY = {
+  antigravity: 'Antigravity 這一欄沒有實測按鈕：看板還沒有替它做「放一組測試資產、實際開它跑一次」的檢查，真的開它跑也會花它的額度。下面每一項寫的是看板同步時實際對 Antigravity 做的事，哪幾項沒有用真的 Antigravity 測過，那一項自己會寫。',
+};
+const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // Smoke checks and the ledger kinds each one covers. A passed check verifies
 // the conversion MECHANISM for that kind on that provider/CLI version - the
@@ -108,9 +119,24 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const mcpTrustNote = P.copilotMcpTrust(cpTrust);
   // One model field on one row, per provider: mapped is degraded (capability
   // and cost are not equivalent), unknown/cleared pins nothing and says so.
-  const modelRow = (row, model, kindLabel) => {
+  // Antigravity asks nobody whether a folder is to be trusted, so what a project brings that RUNS (its hooks, MCP
+  // servers, settings env and model, a project plugin's bin/monitors/channels) is handed to it only where Claude was
+  // told the folder is trusted - the sync's own rule (P.claudeTrustsFolder), in the sync's own words (P.AGY_UNTRUSTED).
+  const agyHeld = !!cwd && !P.claudeTrustsFolder(homeDir, cwd);
+  const AGY = ['antigravity'];
+  // (the plugins that are this folder's for that rule: the project's own, and a personal one this folder's settings
+  // switch on - lib/portability.js partsCollect)
+  // A personal plugin switched off in the personal settings and on again in this folder's: the sync takes its MCP and
+  // its parts (LSP, bin, monitors, channels) as this folder's - lib/portability.js partsRoots - and not its skills,
+  // agents, commands and hooks (pluginRoots / projectPluginRoots know neither). The ledger goes by the sync's own list
+  // (review 2026-12-28: it called such a plugin switched off and listed none of its MCP).
+  let projOn = []; try { projOn = cwd ? P.partsRoots(homeDir, cwd).personalAll.filter((x) => x.projectEnabled) : []; } catch (e) { projOn = []; }
+  const projOnIds = new Set(projOn.map((x) => x.id + '|' + x.root));
+  let agyHeldPlugins = new Set();
+  if (agyHeld) { try { const pr = P.partsRoots(homeDir, cwd); agyHeldPlugins = new Set(pr.project.concat(projOn).map((x) => x.plugin)); } catch (e) {} }
+  const modelRow = (row, model, kindLabel, only) => {
     if (!model) return;
-    for (const prov of PROVIDERS) {
+    for (const prov of only || PROVIDERS) {
       const tier = P.modelTier(model);
       if (tier === '') continue;
       if (tier === null) { degrade(row, 'model「' + model + '」不是認得的 Claude 型號（opus/sonnet/haiku/fable），不釘過去（用 ' + WORD[prov] + ' 的預設）', [prov]); continue; }
@@ -121,15 +147,39 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   };
 
   // plugins themselves: no plugin unit crosses, only the parts inside
+  const projectPlugins = cwd ? P.projectPluginRoots(homeDir, cwd) : [];
+  const projectKeys = new Set(projectPlugins.map((x) => x.id + '|' + x.root));
   const normPath = (x) => path.resolve(String(x || '')).replace(/[\\/]+$/, '').toLowerCase();
   for (const p of plugins) {
     const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
     const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
-    if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
-    else if (thisProject) degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（這家有自己的 plugin 機制，看板目前沒有用）');
+    const onHere = projOnIds.has(p.id + '|' + p.root);
+    // (this folder's own plugin: the sync's list says whether it is carried - this folder's settings can switch one the
+    // personal settings have off on again, or one of its own off; lib/portability.js projectPluginRoots. review 2026-12-28)
+    const asProject = !!thisProject && projectKeys.has(p.id + '|' + p.root);
+    const offHere = !!thisProject && !asProject;
+    if (asProject) {
+      degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（這家有自己的 plugin 機制，看板目前沒有用）', OLD3);
+      // (Antigravity: the board does use its plugin folder - one of the board's own, for the agents and hooks it
+      // converts, lib/portability.js agyPluginDir - but the Claude plugin itself is not installed there as a plugin)
+      degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（Antigravity 有自己的 plugin 資料夾，看板只放一個自己的來裝轉過去的 agents 與 hooks，沒有把這個 plugin 整包裝成它的 plugin）', AGY);
+    }
+    else if (offHere && projectPlugins.some((x) => x.id === p.id)) block(row, '不是目前用的版本，不轉');
+    else if (p.disabled && onHere) degrade(row, '這個 plugin 在個人設定是關的、這個專案的設定又把它打開：看板只把它的 MCP 和零件（LSP、bin、monitors、channels，各有自己的一列）當成這個專案的帶過去，它的 skills／agents／commands／hooks 沒有帶');
+    else if (p.disabled || offHere) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
     else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
-    else degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（這家有自己的 plugin 機制，看板目前沒有用）');
-    if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
+    else {
+      degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（這家有自己的 plugin 機制，看板目前沒有用）', OLD3);
+      degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（Antigravity 有自己的 plugin 資料夾，看板只放一個自己的來裝轉過去的 agents 與 hooks，沒有把這個 plugin 整包裝成它的 plugin）', AGY);
+    }
+    // an untrusted folder: what this folder's plugin brings that runs is not handed to Antigravity (the sync's own line)
+    const carried = asProject || (!p.disabled && !thisProject && activeIds.has(p.id + '|' + p.root));
+    // (switched on by this folder's settings: only its MCP and parts are this folder's, so only those are what was held)
+    if (agyHeldPlugins.has(p.plugin) && onHere && !carried) degrade(row, '這個 plugin 的 MCP 和零件（bin/、monitors、channels、LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
+    else if (agyHeldPlugins.has(p.plugin) && carried) {
+      degrade(row, '這個 plugin 帶來要執行的東西（hooks、bin/、monitors、channels，以及它的 MCP 與 LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED + '（skills／agents／commands 是文字檔，照樣帶）', AGY);
+    }
+    if (carried) {
       const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
       if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
       else if (snap && snap.files && snap.present) note(row, 'scripts 整包快照到看板 portability 目錄（' + snap.files + ' 個檔、' + Math.round(snap.bytes / 1024) + ' KB，指紋版本化），引用改指向副本，來源刪掉或改名照跑；來源更新下次同步換新版副本');
@@ -138,7 +188,6 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     rows.push(row);
   }
-  const projectPlugins = cwd ? P.projectPluginRoots(homeDir, cwd) : [];
 
   // skills: personal + active plugins + project, nested flattened (phase 4)
   const skillGroup = (sources, scope) => {
@@ -157,18 +206,24 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
         degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['gemini']);
         note(row, 'disable-model-invocation 這個欄位原樣帶過去；Copilot 的官方說明寫它認這個欄位（看板沒有實測它真的不會自己觸發）', ['copilot']);
+        // (the sync's own words for it, lib/portability.js: the skill folder is the one Codex reads, and the switch
+        // written there is Codex's own file - nothing of the kind was found in Antigravity's skill format)
+        degrade(row, 'disable-model-invocation 在 Antigravity 沒有對應（看板沒有在它的 skill 格式裡找到這個開關），可能自動觸發', AGY);
       }
       if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 不帶過去：這在 Claude 是「這幾個工具不用再問就能用」的預先核准，不是限制；那家用到工具時照它自己的授權設定問你');
       if (scope === '專案') {
         note(row, '同步到專案 .agents/skills', ['codex']);
         note(row, '同步到專案 .github/skills（Copilot 本來也自己讀 .claude/skills）', ['copilot']);
         note(row, '同步到專案 .gemini/skills', ['gemini']);
-        const dests = { codex: path.join(cwd, '.agents', 'skills', sk.outName), copilot: path.join(cwd, '.github', 'skills', sk.outName), gemini: path.join(cwd, '.gemini', 'skills', sk.outName) };
+        note(row, '同步到專案 .agents/skills（跟 Codex 讀的是同一份，Antigravity 也讀這個位置）', AGY);
+        const dests = { codex: path.join(cwd, '.agents', 'skills', sk.outName), copilot: path.join(cwd, '.github', 'skills', sk.outName), gemini: path.join(cwd, '.gemini', 'skills', sk.outName),
+          antigravity: path.join(cwd, '.agents', 'skills', sk.outName) };
         for (const prov of PROVIDERS) {
           const dst = dests[prov];
           if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫', [prov]);
         }
       } else {
+        note(row, '同步到個人的 .agents/skills（跟 Codex 讀的是同一份，Antigravity 也讀這個位置）', AGY);
         const dst = path.join(homeDir, '.agents', 'skills', sk.outName);
         if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-sync.json'))
           && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫');
@@ -232,17 +287,30 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const { fields, body } = P.parseFrontmatter(readText(src.file));
         if (src.plugin && body.includes('CLAUDE_PLUGIN_ROOT')) note(row, '內文引用的 plugin scripts 改指向看板快照副本，來源刪掉或改名照跑');
         if (label === 'agent') {
-          modelRow(row, fields.model, 'agent');
-          if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
-          if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
-          if (fields.permissionMode) degrade(row, 'permissionMode「' + fields.permissionMode + '」不帶過去（用該家的預設權限）');
+          modelRow(row, fields.model, 'agent', OLD3);
+          if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）', OLD3);
+          if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）', OLD3);
+          if (fields.permissionMode) degrade(row, 'permissionMode「' + fields.permissionMode + '」不帶過去（用該家的預設權限）', OLD3);
           if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
+          // Antigravity: said by the converter itself (dry: nothing is written) - the name it gets there, the model
+          // its agent file has no field for, which tools did and did not make it into the file's own tools list.
+          {
+            const rep = { skipped: [], degraded: [], mappings: [] };
+            try { P.toAntigravityAgent(src, readText(src.file), rep, {}); } catch (e) { rep.degraded.push('看板轉這個 agent 給 Antigravity 時出錯，這次沒有轉過去'); }
+            for (const d of rep.degraded) degrade(row, d.replace(/^agent [^：]*? → Antigravity：/, ''), AGY);
+            if (fields.tools || fields['allowed-tools'] || fields.disallowedTools || fields['disallowed-tools']) note(row, 'tools／disallowedTools 直接寫成 Antigravity agent 檔自己的可用工具清單（不靠看板的守門 hook）；它的工具分得比 Claude 粗，對不上的在上面各自列出', AGY);
+            note(row, '轉成看板在 Antigravity 的 plugin 資料夾裡的 agent 檔（' + path.join(P.agyPluginDir(homeDir, cwd, scope === '專案' ? 'project' : 'personal'), 'agents') + '）', AGY);
+          }
         } else {
-          modelRow(row, fields.model, 'command');
+          modelRow(row, fields.model, 'command', OLD3);
           if (fields.model) {
             degrade(row, 'Codex 的 skill 沒有 model 欄位，對映的模型釘不上去（用 Codex 的預設）', ['codex']);
             degrade(row, 'Gemini 的 command 沒有 model 欄位，對映的模型釘不上去（用 Gemini 的預設）', ['gemini']);
+            // (for Antigravity a command is the skill the board writes into .agents/skills - the same file Codex
+            // reads, lib/portability.js toCodexCommandSkill - and that file has nowhere to name a model)
+            if (P.modelTier(fields.model) !== '') degrade(row, 'model「' + fields.model + '」不帶過去：指令轉成 .agents/skills 裡的 skill（跟 Codex 讀的是同一份），那份檔沒有 model 欄位，Antigravity 用對話當時的型號', AGY);
           }
+          note(row, '轉成 .agents/skills 裡的一份 skill（跟 Codex 讀的是同一份，Antigravity 也讀這個位置），不是它自己的指令格式', AGY);
           if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去：這在 Claude 是「這幾個工具不用再問就能用」的預先核准，不是限制；那家用到工具時照它自己的授權設定問你');
           if (fields.context) degrade(row, 'context「' + fields.context + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒）');
           if (fields.agent) degrade(row, 'agent「' + fields.agent + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒要先派那個 agent）');
@@ -252,6 +320,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             // (a command is rewritten into a prompt file and a skill, and that rewrite does not carry the field -
             // unlike a skill, which is copied whole. Independent review 2026-12-24: the ledger had said it was carried.)
             degrade(row, 'disable-model-invocation 在這家沒有對應：看板把指令轉成 Copilot 的格式時沒有帶這個欄位，可能自動觸發', ['copilot']);
+            degrade(row, 'disable-model-invocation 在 Antigravity 沒有對應（看板沒有在它的 skill 格式裡找到這個開關），可能自動觸發', AGY);
           }
           if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑（Gemini 的指令檔有自己的寫法 !{指令}，看板沒有轉成那個寫法）', ['gemini']);
         }
@@ -291,7 +360,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           row.name = label + ' ' + row.name;
           const map = P.HOOK_EVENTS[event];
           if (!map) { block(row, '事件 ' + event + ' 不在看板的對映表裡，三家都沒有轉過去'
-            + (event === 'PostCompact' ? '（Codex 其實有 PostCompact 事件，看板還沒接）' : '')); rows.push(row); continue; }
+            + (event === 'PostCompact' ? '（Codex 其實有 PostCompact 事件，看板還沒接）' : ''), OLD3);
+            block(row, '事件 ' + event + ' 不在看板的對映表裡，沒有轉給 Antigravity', AGY); rows.push(row); continue; }
           const type = (h && h.type) || 'command';
           if (type === 'command' && !(h && h.command)) { block(row, 'command 型沒有 command，轉不過去'); rows.push(row); continue; }
           if (!['command', 'prompt', 'agent', 'http'].includes(type)) { block(row, 'handler 型態「' + type + '」不認得，轉不過去'); rows.push(row); continue; }
@@ -299,27 +369,54 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             const bad = HookHandlers.handlerError(h);
             if (bad) { block(row, bad + '，轉不過去'); rows.push(row); continue; }
           }
-          if (event === 'PostToolUseFailure') proxy(row, 'Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法）：看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
-          else for (const p of PROVIDERS) if (!map[p]) {
+          // Antigravity, three ways for one hook: its event list has no such event and the board does not fire it
+          // either (said, and that is all there is to say); the folder is one Claude was not told to trust, so none of
+          // the project's hooks is handed to it - neither the ones it would run nor the ones the board fires for it
+          // (the sync's own line; trusting the folder in Claude is what changes it); or it is carried, and the
+          // sentences below that hold for every provider hold for it too (`live`).
+          const agyNoEvent = event !== 'PostToolUseFailure' && !map.antigravity && !P.boardFires(event, 'antigravity');
+          const agyHeldRow = agyHeld && scope === '專案' && !agyNoEvent;
+          const agyLive = !agyNoEvent && !agyHeldRow;
+          const live = agyLive ? PROVIDERS : OLD3;
+          if (agyNoEvent) block(row, 'Antigravity 沒有 ' + event + ' 對應事件（物理限制：它的 hook 事件只有 SessionStart、PreToolUse、PostToolUse、PreInvocation、PostInvocation、Stop）', AGY);
+          else if (agyHeldRow) block(row, '這條 hook 沒有交給 Antigravity：' + P.AGY_UNTRUSTED + '（由 Antigravity 執行的和由看板代跑的都一樣；專案 permissions 的 deny／ask 守門不受影響，照樣交給它）', AGY);
+          else if (event === 'PostToolUseFailure') proxy(row, 'Antigravity 沒有這個事件：看板從事件流看到工具失敗時在看板端代行觸發，注入的上下文併進下一則訊息（只涵蓋看板開的對話）', AGY);
+          else if (event === 'UserPromptSubmit') proxy(row, 'Antigravity 沒有「送出訊息時」的事件（它的 PreInvocation 是每次呼叫模型前都跑，一輪會跑很多次），看板送出前在看板端代行：阻擋就不送、注入併進 prompt；你自己在終端機開的 agy 不會跑這條', AGY);
+          else if (event === 'Notification') proxy(row, 'Antigravity 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', AGY);
+          else {
+            if (event === 'PostToolUse') degrade(row, 'hook 加的補充說明會接在工具結果後面交給 Antigravity（它的 PostToolUse 只能整段換掉工具結果，沒有另外加說明的欄位）；hook 回 continue:false 要整個停下時，Antigravity 的 PostToolUse 沒有對應的回法，不會停', AGY);
+            if (event === 'SessionStart') note(row, 'Antigravity 的 SessionStart 只在對話第一則訊息、第一次呼叫模型前跑一次；同一個對話第二則訊息再載入時不會再跑（看板用真的一輪量過）', AGY);
+            note(row, '寫進看板在 Antigravity 的 plugin 資料夾裡的 hooks.json（' + path.join(P.agyPluginDir(homeDir, cwd, scope === '專案' ? 'project' : 'personal'), 'hooks.json') + '），由 Antigravity 自己執行', AGY);
+          }
+          if (event === 'PostToolUseFailure') proxy(row, 'Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法）：看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）', OLD3);
+          else for (const p of OLD3) if (!map[p]) {
             if (event === 'Notification' && p === 'codex') proxy(row, 'Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', [p]);
             else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件（物理限制：該家的 hook 事件清單裡沒有這一個）', [p]);
           }
           if (event === 'UserPromptSubmit') proxy(row, 'Copilot 設定檔裡的這種 hook 輸出會不會被採用，官方兩份文件說法不一（一份說輸出被丟掉，一份說可以加 additionalContext），看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
           if (type === 'prompt' || type === 'agent') {
-            if (!promptHooksOn) degrade(row, type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
+            if (!promptHooksOn) degrade(row, type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉', live);
             else {
               proxy(row, type + ' 型 hook 由 shim 請目標 CLI headless 判斷（' + (type === 'agent' ? '可唯讀查證、不能改檔' : '不使用工具')
-                + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+                + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」', OLD3);
+              if (agyLive) {
+                // (lib/hookhandlers.js, measured 2026-12-27: agy's one-off run has no read-only mode - plan wrote a file -
+                // so the board refuses every tool in it; lib/antigravity.js: each one-off run is listed among its conversations)
+                proxy(row, type + ' 型 hook 由看板另外開一次 Antigravity 的一次性執行來判斷（不使用工具），每次觸發花一小段 Antigravity 的額度，而且每次都會在 Antigravity 自己的對話清單裡多一筆；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個額度，到設定 →「帳號」關「prompt／agent 型 hooks」', AGY);
+                if (type === 'agent') degrade(row, 'agent 型 hook 在 Antigravity 上不能自己讀檔查證，只憑 hook 收到的事件內容判斷（Antigravity 的一次性執行沒有唯讀模式，實測它在「計畫」模式下照樣寫了檔，所以看板把那次執行的工具全部擋掉）', AGY);
+                if (!P.boardFires(event, 'antigravity')) note(row, '這條是 Antigravity 自己跑 hook 時再去問它一次；這樣疊起來的情形看板沒有用真的 Antigravity 整段跑過', AGY);
+              }
               if (h.model) {
-                modelRow(row, h.model, 'hook');
+                modelRow(row, h.model, 'hook', live);
                 degrade(row, 'Copilot 判斷時不釘 model（釘到帳號方案不能用的型號會跑不起來），用它自己選的', ['copilot']);
               }
             }
           }
-          if (type === 'http') proxy(row, 'http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進清冊）；連不上或回非 2xx 不擋（照 Claude 規則）');
-          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒看板沒有轉，不會喚醒' : ''));
-          if (h.if) note(row, 'if 條件（' + h.if + '）由 shim 對照工具名與指令判斷，範圍看不到時照跑不跳過');
-          if (h.once) note(row, 'once：同一 session 只跑一次，看板記在 portability 目錄');
+          if (type === 'http') proxy(row, 'http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進清冊）；連不上或回非 2xx 不擋（照 Claude 規則）', live);
+          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒看板沒有轉，不會喚醒' : ''), live);
+          if (h.if) note(row, 'if 條件（' + h.if + '）由 shim 對照工具名與指令判斷，範圍看不到時照跑不跳過', live);
+          if (h.once) note(row, 'once：同一 session 只跑一次，看板記在 portability 目錄', live);
+          if (h.statusMessage && agyLive) degrade(row, 'statusMessage（執行中顯示的字）看板轉過去時沒有帶，不顯示（Antigravity 的 hook 有沒有這個欄位，看板沒有查）', AGY);
           if (h.statusMessage) {
             degrade(row, 'statusMessage（執行中顯示的字）看板轉過去時沒有帶，不顯示（那家的 hook 有沒有這個欄位，看板沒有查）', ['copilot', 'gemini']);
             degrade(row, 'statusMessage（執行中顯示的字）：Codex 的 hook 有這個欄位，但看板轉過去時沒有帶，不顯示', ['codex']);
@@ -332,15 +429,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
               try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { readsT = true; break; } } catch (e) {}
             }
           }
-          if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
-          if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑');
-          if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
+          if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援', OLD3);
+          // (lib/transcript.js has no reader for agy's own conversation record: outside the board the hook gets agy's format)
+          if (readsT && agyLive) proxy(row, '腳本讀 transcript：看板開的 Antigravity 對話，shim 把 transcript_path 改指向 Claude 格式翻譯副本（由看板 log 即時產生，只到最後完成的一項）；你自己在終端機開的 agy，看板沒有它那種對話紀錄的翻譯器，腳本拿到的是 Antigravity 自己的格式。副本是唯讀視圖，hook 寫回 transcript 不支援', AGY);
+          if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑', live);
+          if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊', live);
           // a project's own hook in a folder Copilot trusts: Copilot runs it by itself too (P.copilotOwnRun, the sync's own rule)
           const own = cwd && (label === '專案' || label === '專案本機') ? P.copilotOwnRun({ event, handler: h, plugin: false, scope: 'project' }, cpTrust) : '';
           // a hook of settings.local.json (a private command) is not written into a hooks file git would list
           if (label === '專案本機' && cwd) for (const p of PROVIDERS) {
             if (row.providers[p].status === 'blocked' || P.boardFires(event, p)) continue;   // (fired by the board itself: no file to be kept out of)
-            const dest = p === 'codex' ? path.join(cwd, '.codex', 'hooks.json') : p === 'copilot' ? path.join(cwd, '.github', 'hooks', P.MARK + '.json') : path.join(cwd, '.gemini', 'settings.json');
+            const dest = p === 'codex' ? path.join(cwd, '.codex', 'hooks.json') : p === 'copilot' ? path.join(cwd, '.github', 'hooks', P.MARK + '.json')
+              : p === 'antigravity' ? path.join(P.agyPluginDir(homeDir, cwd, 'project'), 'hooks.json') : path.join(cwd, '.gemini', 'settings.json');
             if (openAt(dest)) block(row, '目的地 ' + dest + ' ' + openAt(dest) + '，settings.local.json 的 hooks 不寫進去（git 看得到這個檔，可能被 commit），轉不過去', [p]);
           }
           // the sync's own rule (P.copilotOwnSay): the board's own copy is there unless it was kept out of git above, the
@@ -377,6 +477,24 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const mcpRow = (name, entry, source, scope, plugin) => {
     const row = makeRow('mcp', name, source, scope);
     for (const p of PROVIDERS) {
+      // Antigravity (lib/portability.js syncMcp): nothing is written anywhere - the board hands the servers to each
+      // conversation it opens. So none of the destination questions below (which file, is git holding it) is asked
+      // of it; what is asked is whether Claude was told this folder is trusted, for whatever the project brings.
+      if (p === 'antigravity') {
+        if (agyHeld && (scope === '專案' || scope === '本機專案' || scope === '專案 plugin')) { block(row, '這個 MCP 沒有交給 Antigravity：' + P.AGY_UNTRUSTED, [p]); continue; }
+        const rep = { skipped: [], degraded: [], proxy: [] };
+        const strip = (x) => String(x).replace(/^MCP [^：]*：/, '');
+        const handed = P.convertMcp(name, entry, p, scope, rep,
+          { homeDir, cwd, dry: true, pluginRoot: plugin ? plugin.root : '', pluginName: plugin ? plugin.plugin : '' });
+        if (!handed) { block(row, rep.skipped.map(strip).join('；') || '轉不過去', [p]); continue; }
+        for (const d of rep.proxy) proxy(row, strip(d), [p]);
+        // (the converter's OAuth line says "sign in again in Antigravity": how that goes for a server handed over as
+        // a conversation opens was never tried there - the row's own sentence below says what is known and what is not)
+        for (const d of rep.degraded) if (!(entry && entry.oauth && /OAuth 登入是物理限制/.test(d))) degrade(row, strip(d), [p]);
+        proxy(row, '看板開對話時直接把這個 MCP 交給 Antigravity，不寫進它的設定檔（它的 plugin 設定檔不會代入環境變數，金鑰得原文寫進去）；只有從看板開的 Antigravity 對話有，你自己在終端機開的 agy 沒有', [p]);
+        if (entry && entry.oauth) block(row, 'OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證。這個 MCP 是看板開對話時交給 Antigravity 的，交過去之後要在哪裡登入授權，看板沒有用真的 Antigravity 測過', [p]);
+        continue;
+      }
       if (scope === '本機專案' && p === 'copilot') {
         block(row, '本機私人的設定不寫進共用的 .mcp.json：Copilot 專案層讀的 .mcp.json／.github/mcp.json 都是會進 git 的共用檔，看板沒有找到本機私人的專案層位置，轉不過去', [p]);
         continue;
@@ -488,7 +606,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       if (!rejected.has(n)) { mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案'); continue; }
       const row = makeRow('mcp', n, path.join(cwd, '.mcp.json'), '專案');
       rejectedHere.add(n);
-      block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', ['codex', 'gemini']);
+      block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', ['codex', 'gemini', 'antigravity']);
       degrade(row, 'Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入', ['copilot']);
       rows.push(row);
     }
@@ -508,12 +626,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         // the repository root"); with no repo at all its help does not say - and that is what is written (round 9).
         const cp = a.inRepo ? 'in' : a.noRepo ? 'unknown' : 'out';
         if (rejected.has(n)) {
-          block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', cp === 'out' ? undefined : ['codex', 'gemini']);
+          block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', cp === 'out' ? undefined : ['codex', 'gemini', 'antigravity']);
           if (cp === 'in') { degrade(row, 'Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入', ['copilot']); rejectedHere.add(n); }
           else if (cp === 'unknown') { degrade(row, P.MCP_ABOVE_TEXT.copilotNoRepoRejected, ['copilot']); rejectedUnsure.add(n); }
           else rejectedQuiet.add(n);
         } else {
-          block(row, P.MCP_ABOVE_TEXT.live, ['codex', 'gemini']);
+          block(row, P.MCP_ABOVE_TEXT.live, ['codex', 'gemini', 'antigravity']);
           if (cp === 'in') note(row, mcpTrustNote, ['copilot']);
           else block(row, cp === 'unknown' ? P.MCP_ABOVE_TEXT.copilotNoRepo : P.MCP_ABOVE_TEXT.copilotOutside, ['copilot']);
         }
@@ -521,19 +639,55 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       }
     }
   }
+  // The MCP server of a channel the board runs is registered with no provider (lib/portability.js mcpSources,
+  // withoutChannels: both running it would fight over its port) - so its row says that, not how it would have been
+  // converted. Found writing Antigravity's column (2026-12-28): the row said "handed to Antigravity" of a server the
+  // board hands nobody, and "carried" for the other three; a sync for each of the three was run on a made-up home and
+  // wrote the plugin's other server and not this one. The condition is the sync's own.
+  const channelOf = (p, servers) => {
+    const chans = P.PluginParts.manifestOf(p.root).channels;
+    const out = new Map();
+    if (!Array.isArray(chans)) return out;
+    let chanOn = false;
+    try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+      chanOn = st.channelsEnabled === true || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === p.id || (!String(x).includes('@') && x === p.plugin))); } catch (e) {}
+    if (!chanOn) return out;
+    for (const c of chans) if (c && c.server && servers[c.server] && servers[c.server].command && !servers[c.server].disabled) out.set(c.server, p.plugin + ':' + (c.name || c.server));
+    return out;
+  };
   const pluginMcp = (p, scope) => {
+    const each = (servers, file) => {
+      const chan = channelOf(p, servers);
+      for (const [n, e] of Object.entries(servers)) {
+        if (!chan.has(n)) { mcpRow(n, e, file, scope, p); continue; }
+        const row = makeRow('mcp', n, file, scope);
+        for (const prov of PROVIDERS) {
+          if (prov === 'antigravity' && agyHeld && scope === '專案 plugin') { block(row, '這個 MCP 沒有交給 Antigravity：' + P.AGY_UNTRUSTED, [prov]); continue; }
+          block(row, '這個 MCP 是 channel「' + chan.get(n) + '」的 server：看板自己跑一份來收推播，' + (prov === 'antigravity' ? '沒有再交給 Antigravity' : '沒有再登記給 ' + WORD[prov])
+            + '（兩邊都跑會搶 port、重複動作），它的工具在 ' + WORD[prov] + ' 的對話裡用不到；推播怎麼進來看 channel 那一列', [prov]);
+        }
+        rows.push(row);
+      }
+    };
     const j = readJson(path.join(p.root, '.mcp.json'));
     const servers = j.obj ? mcpMap(j.obj.mcpServers, path.join(p.root, '.mcp.json'), scope) : {};
     if (j.obj && j.obj.mcpServers !== undefined && servers !== j.obj.mcpServers) return;   // unreadable: said above
-    if (Object.keys(servers).length) {
-      for (const [n, e] of Object.entries(servers)) mcpRow(n, e, path.join(p.root, '.mcp.json'), scope, p);
-      return;
-    }
+    if (Object.keys(servers).length) { each(servers, path.join(p.root, '.mcp.json')); return; }
     const pj = readJson(path.join(p.root, '.claude-plugin', 'plugin.json'));
-    if (pj.obj) for (const [n, e] of Object.entries(mcpMap(pj.obj.mcpServers, path.join(p.root, '.claude-plugin', 'plugin.json'), scope))) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), scope, p);
+    if (pj.obj) each(mcpMap(pj.obj.mcpServers, path.join(p.root, '.claude-plugin', 'plugin.json'), scope), path.join(p.root, '.claude-plugin', 'plugin.json'));
   };
   for (const p of active) pluginMcp(p, 'plugin');
   for (const p of projectPlugins) pluginMcp(p, '專案 plugin');
+  for (const p of projOn) pluginMcp(p, '專案 plugin');   // (switched on by this folder's settings: this folder's, as the sync has it)
+  // Antigravity gets one set of servers for a conversation: a name both the personal layer and this folder have is
+  // the project's there (lib/portability.js syncMcp - the order Claude itself gives such a name). Said on both rows.
+  {
+    const got = (r) => r.kind === 'mcp' && !r.boardProvided && r.providers.antigravity.status !== 'blocked';
+    const projectish = (r) => r.scope === '專案' || r.scope === '本機專案' || r.scope === '專案 plugin';
+    const mine = rows.filter((r) => got(r) && projectish(r)), theirs = rows.filter((r) => got(r) && (r.scope === '個人' || r.scope === 'plugin'));
+    for (const r of mine) if (theirs.some((x) => x.name === r.name)) note(r, '個人層有同名的 MCP：這個資料夾的 Antigravity 對話用專案這一份（Claude 也是專案的優先）', AGY);
+    for (const r of theirs) if (mine.some((x) => x.name === r.name)) note(r, '這個資料夾有同名的專案 MCP：在這個資料夾開的 Antigravity 對話用專案那一份（Claude 也是專案的優先）', AGY);
+  }
 
   // settings keys (personal + project + local): mapped conservatively
   // (phase 2) - env by board injection + safe files, deny/ask by guard hook,
@@ -554,12 +708,20 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       if (key === 'hooks') note(row, 'hooks 逐條另列在清冊，這列是設定檔本身');
       else if (key === 'env') {
         const keys = v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v) : [];
-        const carried = keys.filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
-          && !['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH', 'BASH_ENV', 'ENV', 'PYTHONSTARTUP', 'RUBYOPT', 'PERL5OPT', 'ZDOTDIR'].includes(k)
-          && typeof v[k] === 'string');
+        // (which names are put on a provider's process: the sync's own question, asked of the sync - lib/portability.js
+        // envCarried. The ledger kept a copy of it that fell behind: review 2026-12-28)
+        const envScope = scope === '個人' ? 'personal' : scope === '專案本機' ? 'local' : 'project';
+        // (PATH: the sync's list has a personal one, and the conversation is then started with the board's own all the
+        // same - lib/chat.js sets PATH back, a plugin's bin/ before it - so it is not among what a provider gets)
+        const carried = keys.filter((k) => typeof v[k] === 'string' && P.envCarried(k, envScope) && k.toUpperCase() !== 'PATH');
         const dropped = keys.filter((k) => !carried.includes(k));
         if (carried.length) {
-          proxy(row, 'env（' + carried.join('、') + '）看板開對話時注入程序環境，值不進清冊');
+          // (Antigravity, a project's env in a folder Claude was not told to trust: not put on its process - the
+          // sync's own line; else injected like the others, and written into no file of its own)
+          const agyEnvHeld = agyHeld && scope !== '個人';
+          proxy(row, 'env（' + carried.join('、') + '）看板開對話時注入程序環境，值不進清冊', agyEnvHeld ? OLD3 : PROVIDERS);
+          if (agyEnvHeld) block(row, 'env（' + carried.join('、') + '）沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
+          else degrade(row, '看板沒有寫進 Antigravity 的設定檔：看板開的對話有帶，你在終端機自己開的 agy 不會有這幾個變數', AGY);
           // (of settings.local.json: not into a file git would list - the question the sync asks)
           const openWhy = (dest) => (scope === '專案本機' ? openAt(dest) : '');
           const toml = cwd ? openWhy(path.join(cwd, '.codex', 'config.toml')) : '', dotenv = cwd ? openWhy(path.join(cwd, '.gemini', '.env')) : '';
@@ -572,29 +734,47 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         // Two different things (2026-12-24): Claude's own variables are no use to another CLI, nothing is lost; a name
         // the board will not inject (it changes how programs load) or a value that is not text is the reader's own
         // variable left behind. One sentence for both said "Claude's own" about NODE_OPTIONS and PORT: 3000.
-        const own = dropped.filter((k) => /^(CLAUDE_|ANTHROPIC_)/.test(k));
-        const left = dropped.filter((k) => !own.includes(k));
+        const own = dropped.filter((k) => /^(CLAUDE_|ANTHROPIC_)/i.test(k));
+        const board = dropped.filter((k) => /^SESSION_BOARD_/i.test(k));
+        const left = dropped.filter((k) => !own.includes(k) && !board.includes(k));
         if (own.length) degrade(row, 'env 的 ' + own.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數）');
-        if (left.length) degrade(row, 'env 的 ' + left.join('、') + ' 沒有帶過去（會改變程式載入方式的變數看板不注入，或名稱、值不是一般文字）');
+        if (board.length) degrade(row, 'env 的 ' + board.join('、') + ' 不帶過去（SESSION_BOARD_ 開頭的是看板自己的開關）');
+        if (left.length) degrade(row, 'env 的 ' + left.join('、') + ' 沒有帶過去（會改變程式載入方式的變數看板不注入，PATH 用看板自己的，專案設定裡會改掉家目錄、設定檔位置的也不注入，或名稱、值不是一般文字）');
         if (!keys.length) note(row, 'env 是空的');
       } else if (key === 'permissions') {
         const perm = v && typeof v === 'object' ? v : {};
         const deny = Array.isArray(perm.deny) ? perm.deny : [];
         const ask = Array.isArray(perm.ask) ? perm.ask : [];
         const allow = Array.isArray(perm.allow) ? perm.allow : [];
-        if (deny.length || ask.length) proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板 guard hook 代行攔截，範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）');
+        if (deny.length || ask.length) {
+          proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板 guard hook 代行攔截，範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）', OLD3);
+          // (Antigravity: the same guard, in the hooks file of the board's plugin folder there, run by agy itself - and
+          // its PreToolUse can ask, so an ask rule asks. It is the one thing of a project's handed over in a folder
+          // Claude was not told to trust: a rule that only refuses - lib/portability.js convertHooks, onlyGuard)
+          proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板的守門 hook 代行，交給 Antigravity 自己執行：deny 的擋下'
+            + (ask.length ? '、ask 的會先問你（Antigravity 的 hook 可以問，不像另外三家只能先擋）' : '') + '；範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）'
+            + (agyHeld && scope !== '個人' ? '。這個資料夾在 Claude 還沒按過信任，專案的 hooks 沒有交給 Antigravity，但這份守門照樣交給它' : ''), AGY);
+        }
         if (allow.length) degrade(row, 'permissions.allow（' + allow.length + ' 條）不帶過去：對面照自己的規則問或擋，不會比 Claude 寬');
-        if (perm.defaultMode && perm.defaultMode !== 'default') degrade(row, 'defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml sandbox_mode／approval_policy、Copilot 的已儲存授權、Gemini 的 defaultApprovalMode），看板不把 Claude 的模式寫過去、也不另外卡');
+        if (perm.defaultMode && perm.defaultMode !== 'default') {
+          degrade(row, 'defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml sandbox_mode／approval_policy、Copilot 的已儲存授權、Gemini 的 defaultApprovalMode），看板不把 Claude 的模式寫過去、也不另外卡', OLD3);
+          degrade(row, 'defaultMode「' + perm.defaultMode + '」不轉：授權沿用 Antigravity 自己的設定（它的 settings.json），看板不把 Claude 的模式寫過去、也不另外卡', AGY);
+        }
         for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 看板沒有轉過去（那家有沒有對應的設定，看板沒有逐項查），不帶過去');
         if (!Object.keys(perm).length) note(row, 'permissions 是空的');
       } else if (key === 'model') {
-        modelRow(row, String(v), 'settings');
+        // (Antigravity, a project's model in a folder Claude was not told to trust: not acted on - the sync's own line)
+        const agyModelHeld = agyHeld && scope !== '個人';
+        modelRow(row, String(v), 'settings', agyModelHeld ? OLD3 : PROVIDERS);
+        if (agyModelHeld) block(row, 'model「' + String(v).slice(0, 60) + '」沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
         for (const prov of PROVIDERS) {
           const mapped = P.mapModel(v, prov, modelMap);
           if (!mapped) continue;
           if (prov === 'codex') note(row, '寫進 config.toml 的 model（手寫的 model 不覆寫）', [prov]);
           else if (prov === 'gemini') note(row, '寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）', [prov]);
-          else degrade(row, 'Copilot 有自己的 model 設定（設定檔的 model、--model），看板沒有寫進去也不釘 --model，Copilot 照它目前選的型號跑；對映只用在 agent／prompt 檔', [prov]);
+          else if (prov === 'copilot') degrade(row, 'Copilot 有自己的 model 設定（設定檔的 model、--model），看板沒有寫進去也不釘 --model，Copilot 照它目前選的型號跑；對映只用在 agent／prompt 檔', [prov]);
+          // (lib/chat.js: session/set_model on each conversation the board opens - nothing is written for agy)
+          else if (prov === 'antigravity' && !agyModelHeld) degrade(row, '看板開對話時替這個對話切到對映的型號（不寫進 Antigravity 的設定檔；你自己在終端機開的 agy 用它自己的預設）', [prov]);
         }
       } else if (key === 'outputStyle') {
         const sec = P.styleSection(homeDir, cwd, scope === '個人' ? 'personal' : 'project', null);
@@ -605,6 +785,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       else if (key === 'statusLine') {
         block(row, 'statusLine：對面沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關），不帶過去', ['codex', 'gemini']);
         block(row, 'statusLine：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去', ['copilot']);
+        block(row, 'statusLine：Antigravity 有自己的 statusLine 設定（自訂指令），它傳給腳本的資料跟 Claude 的不同，看板沒有帶過去', AGY);
       }
       // (what the board did, not what the other CLI lacks: nobody checked every key against every CLI - effortLevel,
       // for one, has a counterpart in Codex's model_reasoning_effort, and this sentence used to say there was none)
@@ -618,7 +799,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const mine = Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && rejectedHere.has(x)))] : [];
         const unsure = Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && rejectedUnsure.has(x)))] : [];
         if (mine.length || unsure.length) {
-          block(row, 'settings 的 ' + key + ' 看板沒有轉過去（Claude 的行為設定；那家有沒有類似的設定，看板沒有逐項查），不帶過去', ['codex', 'gemini']);
+          block(row, 'settings 的 ' + key + ' 看板沒有轉過去（Claude 的行為設定；那家有沒有類似的設定，看板沒有逐項查），不帶過去', ['codex', 'gemini', 'antigravity']);
           if (mine.length) degrade(row, 'disabledMcpjsonServers（你拒絕過的專案 MCP：' + mine.join('、') + '）：Copilot 自己讀專案的 .mcp.json（從工作資料夾往上到 repo 根目錄），看板沒有替你在 Copilot 停用，這裡列的在 Copilot 可能照樣載入', ['copilot']);
           if (unsure.length) degrade(row, P.MCP_ABOVE_TEXT.copilotNoRepoRejected + '（這份清單裡的：' + unsure.join('、') + '）', ['copilot']);
         } else if (Array.isArray(v) && v.some((x) => typeof x === 'string' && rejectedQuiet.has(x))) {
@@ -667,6 +848,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     if ((budget.count && fs.existsSync(path.dirname(budget.dest))) || budget.value !== null) {
       const row = makeRow('settings', 'Codex skill 描述預算', budget.dest, '個人', 'codex');
       note(row, '只有 Codex 有這個預算（skill 清單佔 context 的上限，預設約視窗的 2%，超過就縮短描述）', ['copilot', 'gemini']);
+      note(row, '這是 Codex 自己的設定，跟 Antigravity 無關；Antigravity 的 skill 清單有沒有類似的上限，看板沒有查', AGY);
       const need = Math.min(budget.tokens, budget.max);
       let degraded = false;
       const say = (why) => { degraded = true; degrade(row, why, ['codex']); };
@@ -726,11 +908,26 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const r of (roots.personalAll || []).concat(roots.project || [])) addStyles(path.join(r.root, 'output-styles'), 'plugin ' + r.plugin); }
 
   // CLAUDE.md family
-  const addClaudeMd = (file, scope, blockedWhy) => {
+  // Antigravity reads a rule file up to 24,000 bytes and no further (its own rules doc, lib/antigravity.js). Said by
+  // the size of the mirror that is on disk - what it will really read; with no mirror yet, by the source's own size.
+  const bytesOf = (f) => { try { return fs.statSync(f).size; } catch (e) { return -1; } };
+  const agyRuleCap = (row, dest, src) => {
+    const n = bytesOf(dest);
+    if (n > P.AGY_RULE_BYTES) degrade(row, dest + ' 有 ' + n + ' bytes，超過 Antigravity 每個規則檔 ' + P.AGY_RULE_BYTES + ' bytes 的上限：它只讀到上限為止，後面的內容讀不到（別家讀同一個檔沒有這個上限）。要讓它讀全，得把來源的 CLAUDE.md 縮短', AGY);
+    else if (n < 0 && bytesOf(src) > P.AGY_RULE_BYTES) degrade(row, '這份 CLAUDE.md 有 ' + bytesOf(src) + ' bytes，超過 Antigravity 每個規則檔 ' + P.AGY_RULE_BYTES + ' bytes 的上限（鏡像還沒寫出來，這是照來源的大小算的）：它只讀到上限為止，後面的內容讀不到。要讓它讀全，得把這份 CLAUDE.md 縮短', AGY);
+  };
+  const addClaudeMd = (file, scope, blockedWhy, agyDest) => {
     if (!isFile(file)) return;
     const row = makeRow('claude-md', path.basename(file), file, scope);
     if (blockedWhy) block(row, blockedWhy);
     else {
+      if (agyDest) {
+        note(row, scope === '個人' ? '鏡像到個人的 .gemini/GEMINI.md（Gemini 讀的同一個檔，Antigravity 也讀它）' : '鏡像到 ' + path.basename(agyDest) + '（Codex、Copilot 讀的同一個檔，Antigravity 也讀它）', AGY);
+        agyRuleCap(row, agyDest, file);
+        // (the project's GEMINI.md, when it is the board's mirror for Gemini: agy reads both - lib/portability.js)
+        const twin = scope === '專案' && cwd && path.dirname(agyDest) === cwd ? path.join(cwd, 'GEMINI.md') : '';
+        if (twin && readText(twin).includes(P.MARK)) degrade(row, twin + ' 是看板替 Gemini 鏡像的同一份內容，Antigravity 會連同 AGENTS.md 兩份都讀：同樣的說明它讀到兩次，佔它 20,000 tokens 的規則額度（超過時它只留檔案路徑、用到才讀）', AGY);
+      }
       const rep = { skipped: [], degraded: [] };
       P.expandImports(readText(file), file, homeDir, cwd, rep);
       for (const d of rep.degraded) degrade(row, d.replace(/^[^：]*：/, ''));
@@ -739,17 +936,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     rows.push(row);
   };
-  addClaudeMd(path.join(claudeDir, 'CLAUDE.md'), '個人');
+  addClaudeMd(path.join(claudeDir, 'CLAUDE.md'), '個人', '', path.join(homeDir, '.gemini', 'GEMINI.md'));
   if (cwd) {
-    addClaudeMd(path.join(cwd, 'CLAUDE.md'), '專案');
-    addClaudeMd(path.join(cwd, '.claude', 'CLAUDE.md'), '專案');
+    addClaudeMd(path.join(cwd, 'CLAUDE.md'), '專案', '', path.join(cwd, 'AGENTS.md'));
+    addClaudeMd(path.join(cwd, '.claude', 'CLAUDE.md'), '專案', '', path.join(cwd, 'AGENTS.md'));
     // CLAUDE.local.md: merged into the git-excluded mirror, or injected by
     // the board when the mirror is tracked - never committable.
     const localFile = path.join(cwd, 'CLAUDE.local.md');
     if (isFile(localFile)) {
       const row = makeRow('claude-md', 'CLAUDE.local.md', localFile, '專案');
       const gi = giOnce();
-      const tracked = { codex: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), copilot: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), gemini: P.gitTracked(gi, path.join(cwd, 'GEMINI.md')) };
+      const tracked = { codex: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), copilot: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), gemini: P.gitTracked(gi, path.join(cwd, 'GEMINI.md')),
+        antigravity: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')) };   // (Antigravity's project mirror is AGENTS.md too)
       for (const prov of PROVIDERS) {
         if (tracked[prov]) proxy(row, '鏡像檔已被 git 追蹤，local 內容不寫進去，看板送出第一則訊息時注入（只涵蓋看板開的對話）', [prov]);
         else note(row, '併進鏡像並寫入 .git/info/exclude，不會被 commit（.gitignore 不改）', [prov]);
@@ -763,7 +961,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const n of ls(cwd)) {
       if (n === '.claude' || n === 'node_modules' || n.startsWith('.')) continue;
       const sub = path.join(cwd, n);
-      if (isDir(sub)) addClaudeMd(path.join(sub, 'CLAUDE.md'), '專案');
+      if (isDir(sub)) addClaudeMd(path.join(sub, 'CLAUDE.md'), '專案', '', path.join(sub, 'AGENTS.md'));
     }
   }
 
@@ -775,8 +973,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     // (2026-12-24, each line checked against the provider's own source or CLI help: Codex reads 32 KiB of project
     // AGENTS.md by default - project_doc_max_bytes, adjustable; its own memories and the Claude-memory import are
     // features that ship off. Copilot reads AGENTS.md in the project; its own Memory is a GitHub-cloud store.)
-    const mirrorNote = (row, only) => {
+    const mirrorNote = (row, only, personalLayer) => {
       const on = (p) => !only || only.includes(p);
+      // (Antigravity: the personal layer's mirror is ~/.gemini/GEMINI.md, the project's is AGENTS.md - both rule files
+      // to it, each read up to 24,000 bytes)
+      if (on('antigravity')) note(row, personalLayer ? '併進個人的 .gemini/GEMINI.md 一段（Antigravity 把它當規則檔讀，每個規則檔只讀到 ' + P.AGY_RULE_BYTES + ' bytes）'
+        : '併進專案的 AGENTS.md 鏡像一段（Antigravity 把它當規則檔讀，每個規則檔只讀到 ' + P.AGY_RULE_BYTES + ' bytes）', AGY);
       if (on('codex')) note(row, '併進專案的 AGENTS.md 鏡像一段（Codex 每次對話都讀；專案層說明檔預設讀到 32 KiB，可用 project_doc_max_bytes 調）', ['codex']);
       if (on('copilot')) note(row, '併進專案的 AGENTS.md 鏡像一段（Copilot 每次對話都讀）', ['copilot']);
       if (on('gemini')) note(row, '併進 GEMINI.md 鏡像一段（Gemini 每次對話都讀）', ['gemini']);
@@ -808,12 +1010,17 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       else mirrorNote(row, inlineFor);
       if (folder) {
         const fh = folder.get(f.file);
-        const both = ['codex', 'copilot'];
-        if (fh === 'out') block(row, '這份 memory 讀不到或超過 2 MB（或檔名含反斜線、冒號，看板不寫這種檔名），沒有複製到 ' + rel + '/', both);
-        else if (fh === 'cut') degrade(row, '索引（MEMORY.md）超過看板在說明檔留的 ' + kb + ' KB，後面幾行沒有寫進去', both);
-        else if (fh === 'unlisted') degrade(row, '全文有複製到 ' + rel + '/，但索引太長被截掉，這一則沒列在索引裡，對面不會知道要去讀', both);
-        else if (fh === 'in') note(row, '索引寫進專案的 AGENTS.md 鏡像，每次對話都讀（跟 Claude 一樣）', both);
-        else note(row, '全文複製到專案的 ' + rel + '/，索引寫在 AGENTS.md；對面跟 Claude 一樣，做到相關的事才打開這一份（2026-12-24 用真的 Codex、Copilot 對話測過會去讀）', both);
+        // (Antigravity reads the same AGENTS.md and the same folder is there for it - what is WRITTEN is the same for
+        // all three; whether it opens a note by itself when its topic comes up was tried with Codex and Copilot only)
+        const both = ['codex', 'copilot'], wrote = ['codex', 'copilot', 'antigravity'];
+        if (fh === 'out') block(row, '這份 memory 讀不到或超過 2 MB（或檔名含反斜線、冒號，看板不寫這種檔名），沒有複製到 ' + rel + '/', wrote);
+        else if (fh === 'cut') degrade(row, '索引（MEMORY.md）超過看板在說明檔留的 ' + kb + ' KB，後面幾行沒有寫進去', wrote);
+        else if (fh === 'unlisted') degrade(row, '全文有複製到 ' + rel + '/，但索引太長被截掉，這一則沒列在索引裡，對面不會知道要去讀', wrote);
+        else if (fh === 'in') note(row, '索引寫進專案的 AGENTS.md 鏡像，每次對話都讀（跟 Claude 一樣）', wrote);
+        else {
+          note(row, '全文複製到專案的 ' + rel + '/，索引寫在 AGENTS.md；對面跟 Claude 一樣，做到相關的事才打開這一份（2026-12-24 用真的 Codex、Copilot 對話測過會去讀）', both);
+          degrade(row, '全文複製到專案的 ' + rel + '/，索引寫在 AGENTS.md；Antigravity 會不會像 Claude 那樣做到相關的事就自己去打開這一份，看板沒有用真的 Antigravity 測過', AGY);
+        }
       }
       note(row, '私人筆記：只進 git 排除的鏡像與資料夾，鏡像已被追蹤時改看板送出第一則訊息時注入，不會被 commit');
       rows.push(row);
@@ -821,7 +1028,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const [files, scope, label] of [[mem.personalRules, '個人', '個人 rules'], [mem.projectRules, '專案', '專案 rules']]) {
       for (const f of files) {
         const row = makeRow('memory', f.rel, f.file, scope);
-        mirrorNote(row);
+        mirrorNote(row, null, scope === '個人');
         if (/^---[\s\S]*?^paths\s*:/m.test(readText(f.file))) degrade(row, 'paths 條件沒有跟著帶：看板把規則整段併進說明檔，轉過去變成永遠載入（範圍變寬）');
         rows.push(row);
       }
@@ -841,15 +1048,19 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const [prov, name, why] of rt) {
       const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '個人', prov);
       note(row, why, ['claude']);
-      for (const p of PROVIDERS) {
+      for (const p of OLD3) {
         if (p === prov) note(row, '來源就是這家，不回寫', [p]);
         else note(row, '併進這家的個人鏡像（標明來源 ' + WORD[prov] + '）', [p]);
       }
+      // Antigravity's personal rule file is ~/.gemini/GEMINI.md - Gemini's. What was brought back from Codex is merged
+      // into it by a sync; Gemini's own section is in that file to begin with and is kept as it is.
+      if (prov === 'codex') note(row, '併進個人的 .gemini/GEMINI.md（標明來源 Codex），Antigravity 讀這個檔；從 Codex 把記憶收回來這一步是 Codex、Gemini 同步時做的，Antigravity 同步不會去收', AGY);
+      else note(row, 'Antigravity 讀的就是同一個 .gemini/GEMINI.md，這一段本來就在裡面（看板寫鏡像時原樣保留），不是看板另外帶過去的', AGY);
       rows.push(row);
     }
     {
       const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '個人', 'copilot');
-      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔；官方的匯出只開給組織／企業擁有者，看板沒有接，所以轉不到其他家', ['claude', 'codex', 'gemini']);
+      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔；官方的匯出只開給組織／企業擁有者，看板沒有接，所以轉不到其他家', ['claude', 'codex', 'gemini', 'antigravity']);
       note(row, '來源就是這家', ['copilot']);
       rows.push(row);
     }
@@ -870,14 +1081,25 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         else {
           note(row, '寫進 ~/.copilot/lsp-config.json（專案的寫 .github/lsp.json），Copilot 原生 LSP client 直接用；language server 本體要在 PATH 上', ['copilot']);
           proxy(row, '這家沒有 LSP client，看板用 MCP 橋接代行：diagnostics/definition/references/hover/document_symbols 五個工具；Claude 編輯後自動注入診斷沒有對應，要它自己呼叫', ['codex', 'gemini']);
+          // (the bridge is an MCP server like the others: handed over as a conversation opens, and a project plugin's
+          // not at all in a folder Claude was not told to trust. Whether agy has an LSP client was not looked up.)
+          if (agyHeld && pl.scope === 'project') block(row, '這個 LSP 的橋接沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
+          else proxy(row, '看板用 MCP 橋接代行（Antigravity 自己有沒有 LSP client，看板沒有查）：diagnostics/definition/references/hover/document_symbols 五個工具，跟其他 MCP 一樣在看板開對話時交給它，你在終端機自己開的 agy 沒有；Claude 編輯後自動注入診斷沒有對應，要它自己呼叫', AGY);
         }
         rows.push(row);
       }
       for (const m of pl.hereOff ? [] : pl.monitors) {
         const row = makeRow('monitor', pl.plugin + ':' + m.name, m.file, sc);
+        const heldHere = agyHeld && pl.scope === 'project', liveP = heldHere ? OLD3 : PROVIDERS;
         if (m.bad) block(row, 'monitor 設定讀不懂，轉不過去');
-        else if (m.when && !['always', 'session-start', 'sessionStart'].includes(m.when)) degrade(row, '觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）');
-        else proxy(row, 'monitor 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板在它開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑');
+        else {
+          if (heldHere) block(row, '這個 monitor 沒有替 Antigravity 代跑：' + P.AGY_UNTRUSTED, AGY);
+          if (m.when && !['always', 'session-start', 'sessionStart'].includes(m.when)) degrade(row, '觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）', liveP);
+          else {
+            proxy(row, 'monitor 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板在它開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑', OLD3);
+            if (!heldHere) proxy(row, 'monitor 看板沒有轉成 Antigravity 原生的功能（它有沒有類似的，看板沒有查），由看板在它開的對話期間代跑，輸出併進下一則訊息；你在終端機自己開的 agy 不會跑', AGY);
+          }
+        }
         rows.push(row);
       }
       for (const wf of pl.workflows) {
@@ -887,8 +1109,10 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       }
       for (const b of pl.hereOff ? [] : pl.bins) {
         const row = makeRow('bin', pl.plugin + ':' + b.name, b.file, sc);
-        if (!b.executable) degrade(row, '這個 bin 檔沒有執行權限，進 PATH 也執行不了');
-        else proxy(row, '看板開對話時把 plugin 快照的 bin/ 加進整個 provider 程序的 PATH（排在系統 PATH 前面，CLI 自己起的子程序也會先吃到同名檔，比 Claude 只影響 Bash 工具更廣）；在終端機自己開的對面沒有這個 PATH；Windows 上沒有 .exe/.cmd/.bat 副檔名的檔案進 PATH 也執行不了');
+        const heldHere = agyHeld && pl.scope === 'project';
+        if (heldHere) block(row, '這個 plugin 的 bin/ 沒有加進 Antigravity 的 PATH：' + P.AGY_UNTRUSTED, AGY);
+        if (!b.executable) degrade(row, '這個 bin 檔沒有執行權限，進 PATH 也執行不了', heldHere ? OLD3 : PROVIDERS);
+        else proxy(row, '看板開對話時把 plugin 快照的 bin/ 加進整個 provider 程序的 PATH（排在系統 PATH 前面，CLI 自己起的子程序也會先吃到同名檔，比 Claude 只影響 Bash 工具更廣）；在終端機自己開的對面沒有這個 PATH；Windows 上沒有 .exe/.cmd/.bat 副檔名的檔案進 PATH 也執行不了', heldHere ? OLD3 : PROVIDERS);
         rows.push(row);
       }
       for (const t of pl.themes) {
@@ -897,6 +1121,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         else {
           block(row, '這家只有內建 theme 名稱、沒有自訂 theme 檔，顏色不帶過去', ['copilot']);
           block(row, 'Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去', ['codex']);
+          block(row, 'Antigravity 有自己的 theme 格式，看板沒有把 Claude 的顏色欄位對過去，不帶過去', AGY);
           const g = P.PluginParts.geminiTheme(t);
           if (g) { note(row, '轉成 Gemini extension theme（session-board-themes）' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒有對應沒帶' : ''), ['gemini']); if (g.dropped) degrade(row, g.dropped + ' 個顏色欄位沒有對應', ['gemini']); }
           else block(row, '顏色欄位沒有一個對得上 Gemini 的 theme 格式，不轉', ['gemini']);
@@ -916,7 +1141,11 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         else if (entry.disabled) block(row, 'channel server 在 Claude 是停用的，不代跑（停用的不復活）');
         else if (!entry.command) block(row, 'channel server 不是 stdio 型（http/ws），看板代跑不了，推播不會進來');
         else if (!chanOn) block(row, 'Claude channel 是逐次啟用的（--channels），看板不自動代跑；settings.json 開 channelsEnabled 或 allowedChannelPlugins 列入才代跑');
-        else proxy(row, 'channel 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用');
+        else {
+          proxy(row, 'channel 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用', OLD3);
+          if (agyHeld && pl.scope === 'project') block(row, '這個 channel 沒有替 Antigravity 代跑：' + P.AGY_UNTRUSTED, AGY);
+          else proxy(row, 'channel 看板沒有轉成 Antigravity 原生的功能（它有沒有類似的，看板沒有查），由看板代跑它的 MCP server（同一資料夾只跑一份，不同時交給 Antigravity，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在 Antigravity 不可用', AGY);
+        }
         if (c.userConfig.length) degrade(row, 'channel 自己的 userConfig（' + c.userConfig.join('、') + '）敏感值看板不讀，推播 server 可能起不來');
         rows.push(row);
       }
@@ -966,6 +1195,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       else {
         block(row, '這家只有內建 theme 名稱，顏色不帶過去', ['copilot']);
         block(row, 'Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去', ['codex']);
+        block(row, 'Antigravity 有自己的 theme 格式，看板沒有把 Claude 的顏色欄位對過去，不帶過去', AGY);
         const g = P.PluginParts.geminiTheme(t);
         if (g) note(row, '轉成 Gemini extension theme' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒帶' : ''), ['gemini']);
         else block(row, '顏色欄位對不上 Gemini theme 格式，不轉', ['gemini']);
@@ -981,6 +1211,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       block(row, 'Copilot 的快捷鍵都是固定的，不能自訂（官方說明寫明），不帶過去；看板自己的快捷鍵也不受它影響', ['copilot']);
       block(row, 'Codex 的快捷鍵要寫在 config.toml 的 [tui.keymap]，格式跟 Claude 的 keybindings.json 不同，看板沒有做轉換，沒有帶過去', ['codex']);
       block(row, 'Gemini 的快捷鍵要寫在 ~/.gemini/keybindings.json，格式跟 Claude 的不同，看板沒有做轉換，沒有帶過去', ['gemini']);
+      block(row, 'Antigravity 的快捷鍵怎麼設定，看板沒有查，也沒有做轉換，沒有帶過去；看板自己的快捷鍵不受它影響', AGY);
       rows.push(row);
     }
     const wtFile = cwd ? [path.join(cwd, '.worktreeinclude'),
@@ -992,7 +1223,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     if (cwd && isFile(path.join(cwd, '.claude', 'settings.local.json'))) {
       const row = makeRow('settings', 'settings.local.json（檔案本身）', path.join(cwd, '.claude', 'settings.local.json'), '專案本機');
-      proxy(row, '裡面的 hooks/env/permissions/model 逐項另列並照轉；衍生產物只進 git 排除的目的地或看板注入，不會被 commit');
+      proxy(row, '裡面的 hooks/env/permissions/model 逐項另列並照轉；衍生產物只進 git 排除的目的地或看板注入，不會被 commit', agyHeld ? OLD3 : PROVIDERS);
+      if (agyHeld) degrade(row, '裡面的 hooks／env／model 沒有交給 Antigravity（逐項另列）：' + P.AGY_UNTRUSTED + '；permissions 的 deny／ask 守門照樣交給它', AGY);
       rows.push(row);
     }
     {
@@ -1010,6 +1242,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const row = makeRow('statusline-script', path.basename(script), script, cwd && path.resolve(f).startsWith(path.resolve(cwd) + path.sep) ? '專案' : '個人');
         block(row, 'statusLine 腳本本身：對面沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關），腳本不帶過去', ['codex', 'gemini']);
         block(row, 'statusLine 腳本本身：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去', ['copilot']);
+        block(row, 'statusLine 腳本本身：Antigravity 有自己的 statusLine 設定（自訂指令），它傳給腳本的資料跟 Claude 的不同，看板沒有帶過去', AGY);
         rows.push(row);
       }
     }
@@ -1057,21 +1290,32 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const scopes = cwd ? ['personal', 'project'] : ['personal'];
     for (const scope of scopes) {
       const scopeWord = scope === 'personal' ? '個人' : '專案';
-      for (const origin of PROVIDERS) {
+      // (the origins the board reads hand-written assets from are these three - lib/portability.js syncNativeAssets.
+      // What a user wrote for Antigravity by hand is not a source: the board does not look there.)
+      // And Antigravity is not a destination of this conversion either (nativeTargets): a sync for it converts another
+      // provider's hand-written skill, agent or command to Claude only. Its column says what it can still reach -
+      // .agents/skills is a place it reads by itself.
+      const inAgentsSkills = (dir) => path.basename(path.dirname(dir)) === 'skills' && path.basename(path.dirname(path.dirname(dir))) === '.agents';
+      for (const origin of OLD3) {
         for (const sk of P.listNativeSkills(homeDir, cwd, scope, origin)) {
           const row = makeRow('skill', sk.name, sk.dir, scopeWord, origin);
           note(row, '手寫 skill，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          if (origin === 'codex' && inAgentsSkills(sk.dir)) note(row, 'Antigravity 自己會讀 .agents/skills，這份 skill 它本來就讀得到，不是看板帶過去的', AGY);
+          else if (origin === 'codex') block(row, '看板替 Antigravity 同步時不轉另外三家手寫的 skill（只轉給 Claude、Codex、Copilot、Gemini），這份放在 .codex/skills，Antigravity 不讀那個位置，沒有帶過去', AGY);
+          else degrade(row, '看板替 Antigravity 同步時不轉另外三家手寫的 skill。替 Codex 同步時會把它轉進 .agents/skills，Antigravity 也讀那個位置，所以跑過 Codex 的同步它才讀得到那一份（照兩邊各自的做法推的，沒有用真的 Antigravity 測過）', AGY);
           rows.push(row);
         }
         for (const a of P.listNativeAgents(homeDir, cwd, scope, origin)) {
           const row = makeRow('agent', a.name, a.file, scopeWord, origin);
           note(row, '手寫 agent，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          block(row, '看板替 Antigravity 同步時不轉另外三家手寫的 agent（只轉給 Claude、Codex、Copilot、Gemini），沒有帶過去', AGY);
           rows.push(row);
         }
         for (const c of P.listNativeCommands(homeDir, cwd, scope, origin)) {
           const row = makeRow('command', c.name, c.file, scopeWord, origin);
           note(row, '手寫 command，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
           degrade(row, 'Codex 沒有 command 檔（要用 skill），這條沒有轉成 skill', ['codex']);
+          block(row, '看板替 Antigravity 同步時不轉另外三家手寫的 command（只轉給 Claude、Codex、Copilot、Gemini），沒有帶過去', AGY);
           rows.push(row);
         }
       }
@@ -1193,7 +1437,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   for (const row of rows) {
     const check = CHECK_FOR_KIND[row.kind];
     if (!check) continue;
-    for (const p of PROVIDERS) {
+    for (const p of VERIFY_PROVIDERS) {   // (Antigravity: no smoke check - nothing of its column is ever lifted to verified)
       const v = verify[p];
       const st = row.providers[p];
       if (!v || !v.checks || !v.checks[check] || v.checks[check].status !== 'pass') continue;
@@ -1233,6 +1477,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   // lost, what differs, what is simply not brought - grouped by cause.
   const plain = Plain.build(rows);
   return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, plain, verify,
+    // which columns have no smoke check, and why in the reader's words (the page shows this where the button would be)
+    verifyProviders: VERIFY_PROVIDERS.slice(), noVerify: { ...NO_VERIFY },
     modelMap: { tiers: P.MODEL_TIERS, defaults: P.MODEL_MAP, overrides: modelMap, effective: effectiveModelMap },
     promptHooks: promptHooksOn };
 }
@@ -1241,6 +1487,7 @@ function readManifest(homeDir) {
   try { return JSON.parse(fs.readFileSync(P.statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
 }
 function recordVerify(homeDir, provider, result) {
+  if (!VERIFY_PROVIDERS.includes(provider)) throw new Error(NO_VERIFY[provider] ? WORD[provider] + ' 沒有實測這個檢查，沒有結果可記' : 'provider 不對');
   const { manifestFile } = P.statePaths(homeDir);
   // A manifest that exists but does not parse holds the ownership records;
   // overwriting it with just the verify result would orphan every
@@ -1497,7 +1744,9 @@ const verifyLocks = new Set();
 async function runVerify(o) {
   const homeDir = o.homeDir || os.homedir();
   const provider = o.provider;
-  if (!PROVIDERS.includes(provider)) throw new Error('provider 不對');
+  // (before anything is seeded or started: a column with no smoke check is refused in its own words)
+  if (Object.prototype.hasOwnProperty.call(NO_VERIFY, provider)) throw new Error(NO_VERIFY[provider]);
+  if (!VERIFY_PROVIDERS.includes(provider)) throw new Error('provider 不對');
   if (typeof o.ask !== 'function') throw new Error('沒有 ask，驗證跑不了');
   // One verify at a time per home (#30): concurrent runs seed over each
   // other and restore each other's seeds. In-process set + lock file for
@@ -1565,4 +1814,4 @@ async function runVerifyLocked(o, homeDir, provider) {
   return result;
 }
 
-module.exports = { inventory, runVerify, recordVerify, seedVerify, clearVerifyLeftovers, verifySeeds, VERIFY_CHECKS, failWhy, PROVIDERS, WORD };
+module.exports = { inventory, runVerify, recordVerify, seedVerify, clearVerifyLeftovers, verifySeeds, VERIFY_CHECKS, failWhy, PROVIDERS, VERIFY_PROVIDERS, NO_VERIFY, WORD };

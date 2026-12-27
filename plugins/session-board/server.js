@@ -1106,14 +1106,14 @@ function createServer(token, port, deps = {}) {
     // Code Assist licence cannot sign in without one (lib/geminilogin.js). '' = none. The project ID, not its number.
     geminiProject: { def: '', ok: (v) => typeof v === 'string' && (v === '' || GEMINI_PROJECT.test(v)), why: '要是 Google Cloud 專案 ID：英文小寫、數字和連字號，6 到 30 個字（不是全是數字的專案編號）' },
     // The model mapping overrides (phase 4): {codex:{opus:'',…},…}; an empty
-    // string pins nothing. Only the three providers, the four tiers, and
-    // model-name-shaped values are accepted.
+    // string pins nothing. Only the ledger's providers (Antigravity among them since its column, 2026-12-28: the
+    // mapping is what its conversations are switched to), the four tiers, and model-name-shaped values are accepted.
     modelMap: { def: {}, ok: (v) => !!v && typeof v === 'object' && !Array.isArray(v)
-      && Object.entries(v).every(([prov, tiers]) => ['codex', 'copilot', 'gemini'].includes(prov)
+      && Object.entries(v).every(([prov, tiers]) => ['codex', 'copilot', 'gemini', 'antigravity'].includes(prov)
         && tiers && typeof tiers === 'object' && !Array.isArray(tiers)
         && Object.entries(tiers).every(([tier, m]) => ['opus', 'sonnet', 'haiku', 'fable'].includes(tier)
           && typeof m === 'string' && (m === '' || /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(m)))),
-      why: '模型對映要是 {codex/copilot/gemini: {opus/sonnet/haiku/fable: 模型名或空字串}}' },
+      why: '模型對映要是 {codex/copilot/gemini/antigravity: {opus/sonnet/haiku/fable: 模型名或空字串}}' },
     decideModel: { def: 'haiku', ok: (v) => typeof v === 'string' && /^(haiku|sonnet|opus|fable|claude-[a-z0-9.-]{1,40})$/.test(v), why: '模型只能是 haiku、sonnet、opus、fable 或 claude- 開頭的名稱' },
   };
   const pref = (k) => { const v = config.value(k, PREFS[k].def); return PREFS[k].ok(v) ? v : PREFS[k].def; };
@@ -3997,10 +3997,11 @@ function createServer(token, port, deps = {}) {
       // up, records the result in the manifest. Costs one short conversation.
       if (p === '/api/assets/verify') {
         const provider = String(body.provider || '');
-        // (the providers the ledger has a column for, each named. Antigravity's setup is converted since 0.108.0, but the
-        // ledger has no column for it yet: there is no row to record a check on, and it is not verified as Gemini)
-        if (provider === 'antigravity') return send(res, 400, { ok: false, error: NOT_YET(provider, '清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果') });
-        if (!Assets.PROVIDERS.includes(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
+        // (the providers the smoke check runs on, each named. Antigravity has a column in the ledger, and no check: none
+        // was built for it, and a real agy turn costs its quota. Refused here in the ledger's own words, before a binary
+        // is looked for or anything is seeded - never run as another provider's check.)
+        if (Object.prototype.hasOwnProperty.call(Assets.NO_VERIFY, provider)) return send(res, 400, { ok: false, error: Assets.NO_VERIFY[provider] });
+        if (!Assets.VERIFY_PROVIDERS.includes(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
         const bin = binFor(provider);
         if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });
         if (verifyJob && verifyJob.phase === 'running') return send(res, 409, { ok: false, error: '驗證進行中（' + (verifyJob.check || '準備中') + '），等它跑完再驗', job: verifyJob });

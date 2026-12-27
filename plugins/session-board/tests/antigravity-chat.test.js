@@ -781,26 +781,35 @@ test('the board\'s own messaging tool, called as agy calls an MCP tool, is let t
   }
 });
 
-test('what could not cross over is said in the conversation itself: the ledger has no column for Antigravity to be sent to', async () => {
+test('what could not cross over is counted in the conversation and the reader is sent to the ledger, which has Antigravity\'s column and the reasons in it', async () => {
   const x = setup({ settings: { model: 'opus' } });
   const c = x.ch.create(x.proj, undefined, { provider: 'antigravity' });
   const seen = watch(x.ch, c);
   x.ch.send(c.sessionId, '第一問'); await turnOver(x.ch, c, x.fake, 1); await settle();
   const notes = seen.filter((e) => e.type === 'error').map((e) => e.text);
   assert.strictEqual(notes.length, 1, JSON.stringify(notes));
-  assert.match(notes[0], /^Claude 設定同步有 2 項跳過或降級、無法完整轉到 Antigravity：（1）settings 個人：model「opus」對映成 Antigravity 的 gemini-helium-xhigh.*（2）settings 個人 model → Antigravity：看板開對話時替這個對話切到對映的型號.*（設定裡的清冊還沒有 Antigravity 那一欄，所以原因列在這裡），這次先照常進行$/);
-  assert.doesNotMatch(notes[0], /資產轉換清冊|點這裡看/, 'the page makes a button to the ledger of those words - and Antigravity is not in it');
+  // (as for the other three: the page makes a button to the ledger of the words 資產轉換清冊)
+  assert.strictEqual(notes[0], 'Claude 設定同步有 2 項跳過或降級、無法完整轉到 Antigravity（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看），這次先照常進行');
+  assert.doesNotMatch(notes[0], /清冊還沒有|原因列在這裡/, 'the reasons are no longer spelled out here for want of a column');
+  // and the ledger it points at does say them, in Antigravity's column: the two things the sync counted
+  {
+    const inv = require('../lib/assets').inventory(x.home, x.proj);
+    assert.ok(inv.plain.summary.antigravity, 'the ledger has a column for Antigravity');
+    const said = inv.rows.find((r) => r.kind === 'settings' && r.name === 'model').providers.antigravity.reasons;
+    assert.ok(said.some((s) => /model「opus」對映成 Antigravity 的 gemini-helium-xhigh/.test(s)), said.join(' | '));
+    assert.ok(said.some((s) => /看板開對話時替這個對話切到對映的型號/.test(s)), said.join(' | '));
+  }
   // said once: the same words are not repeated on the next turn
   x.ch.send(c.sessionId, '第二問'); await turnOver(x.ch, c, x.fake, 2); await settle();
   assert.strictEqual(seen.filter((e) => e.type === 'error').length, 1);
   x.ch.shutdown();
-  // many: the first six in full, the rest counted
+  // many: counted, never spelled out in the conversation
   const many = board(tmp(), fakeAgy(agy({})), { agySync: () => ({ synced: [], errors: [], skipped: ['甲', '乙', '丙'], degraded: ['丁', '戊', '己', '庚', '辛'] }) });
   const c2 = many.create(tmp(), undefined, { provider: 'antigravity' });
   const seen2 = watch(many, c2);
   many.send(c2.sessionId, '在嗎'); await settle(); await settle();
   const note = seen2.filter((e) => e.type === 'error').map((e) => e.text)[0];
-  assert.strictEqual(note, 'Claude 設定同步有 8 項跳過或降級、無法完整轉到 Antigravity：（1）甲 （2）乙 （3）丙 （4）丁 （5）戊 （6）己 …另外還有 2 項（設定裡的清冊還沒有 Antigravity 那一欄，所以原因列在這裡），這次先照常進行');
+  assert.strictEqual(note, 'Claude 設定同步有 8 項跳過或降級、無法完整轉到 Antigravity（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看），這次先照常進行');
   many.shutdown();
 });
 
@@ -866,11 +875,21 @@ test('a folder Claude was not told to trust, through a turn: the agy process, it
       hooks: [all.includes('PERSONAL-UPS'), all.includes('PROJECT-UPS')] };
   };
   assert.deepStrictEqual(await turn(1, '第一問'), { env: ['p', undefined], servers: ['usrv dflt'], model: 'gemini-helium-xhigh', hooks: [true, false] });
-  assert.ok(seen.some((e) => /還沒按過「信任這個資料夾」/.test(String(e.text))), 'and it is said in the conversation');
+  // (said in the conversation as it is for the other three: how many, and where the reasons are - and the ledger's
+  // column for Antigravity has this folder's as one thing to do, with the project's hook, MCP, env and model behind it)
+  assert.ok(seen.some((e) => /^Claude 設定同步有 \d+ 項跳過或降級、無法完整轉到 Antigravity（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）/.test(String(e.text))), 'said in the conversation: ' + JSON.stringify(seen.map((e) => e.text)));
+  const ledger = () => require('../lib/assets').inventory(x.home, x.proj);
+  const heldCard = ledger().plain.groups.antigravity.find((g) => g.id === 'agy-untrusted');
+  assert.ok(heldCard && heldCard.todo && heldCard.count >= 4, 'the ledger: ' + JSON.stringify(heldCard && [heldCard.todo, heldCard.count]));
+  for (const [kind, name] of [['hook', '專案 UserPromptSubmit'], ['mcp', 'psrv'], ['settings', 'env'], ['settings', 'model']]) {
+    const r = ledger().rows.find((q) => q.kind === kind && q.name === name && /專案/.test(q.scope));
+    assert.ok(r && r.providers.antigravity.status === 'blocked' && r.providers.antigravity.reasons.some((w) => /還沒按過「信任這個資料夾」/.test(w)), kind + ' ' + name + ': ' + JSON.stringify(r && r.providers.antigravity));
+  }
   // trusted in Claude: from the next turn on
   put(path.join(x.home, '.claude.json'), JSON.stringify({ mcpServers: { usrv: { command: 'node', args: ['${T_ARG:-dflt}'] } },
     projects: { [path.resolve(x.proj).split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
   assert.deepStrictEqual(await turn(2, '第二問'), { env: ['p', 'j'], servers: ['usrv from-the-project', 'psrv p.js'], model: 'gemini-helium-low', hooks: [true, true] });
+  assert.ok(!ledger().plain.groups.antigravity.some((g) => g.id === 'agy-untrusted'), 'trusted: the ledger no longer asks for it');
   x.ch.shutdown();
 });
 
@@ -917,6 +936,10 @@ test('a folder Claude was not told to trust with a hooks file of the project\'s 
     { type: 'command', command: guardCmd(sp.shimFile, path.join(sp.stateDir, 'handlers', 'evil.json')), timeout: 60 },
     { type: 'command', command: guardCmd(sp.shimFile, [sp.stateDir, 'handlers', 'sub', '..', path.basename(spec)].join(path.sep)), timeout: 60 },
     { type: 'command', command: guardCmd(sp.shimFile, [x.proj, 'sub', '..', '..', path.relative(path.dirname(x.proj), spec)].join(path.sep)), timeout: 60 },
+    // the board's own file spelt another way - the other slash, another case: on Windows both name the same file, and
+    // neither is how the board writes it (letter for letter: lib/portability.js agyGuardEntry)
+    { type: 'command', command: guardCmd(sp.shimFile, spec.split(path.sep).join(path.sep === '\\' ? '/' : '\\')), timeout: 60 },
+    { type: 'command', command: guardCmd(sp.shimFile, path.join(path.dirname(path.dirname(spec)), 'HANDLERS', path.basename(spec))), timeout: 60 },
   ];
   for (const [i, h] of forged.entries()) {
     put(file, only([h]));

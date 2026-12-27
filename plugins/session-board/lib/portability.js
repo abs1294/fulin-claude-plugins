@@ -2588,7 +2588,10 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   const rest = Object.keys(entry).filter((k) => !known.includes(k));
   if (rest.length) report.degraded.push(label + '：欄位 ' + rest.join(', ') + ' 看板沒有轉，不帶過去');
   if (entry.disabled) { report.skipped.push(label + '：Claude 那邊是停用的，不轉（轉過去反而會啟用）'); return null; }
-  if (entry.oauth) report.degraded.push(label + '：OAuth 登入是物理限制，不跟著過去（看板不讀也不轉交 Claude 的憑證），到 ' + word + ' 第一次用要重新登入授權，登入後才連得上');
+  // (Antigravity: its servers are handed over as a session starts, and where it would then ask for the sign-in was not tried with the real agy - not said as known)
+  if (entry.oauth) report.degraded.push(label + (provider === 'antigravity'
+    ? '：OAuth 登入是物理限制，不跟著過去（看板不讀也不轉交 Claude 的憑證）；這個 MCP 是看板開對話時交給 Antigravity 的，交過去之後要在哪裡登入授權，看板沒有用真的 Antigravity 測過'
+    : '：OAuth 登入是物理限制，不跟著過去（看板不讀也不轉交 Claude 的憑證），到 ' + word + ' 第一次用要重新登入授權，登入後才連得上'));
   const effRoot = o.pluginRoot
     ? (o.dry || !o.homeDir ? o.pluginRoot : snapshotPlugin(o.homeDir, o.pluginName || '', o.pluginRoot, report))
     : '';
@@ -3813,7 +3816,8 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
             ? { command: 'node', args: [statePaths(homeDir).lspBridgeFile, specFile] }
             : { command: 'node', args: [statePaths(homeDir).lspBridgeFile, specFile], env: {} };
           (report.proxy = report.proxy || []).push('LSP plugin「' + pl.plugin + '」' + l.name + ' → ' + MCP_WORD[provider]
-            + '：這家沒有 LSP client，看板用 MCP 橋接代行（diagnostics/definition/references/hover/document_symbols 五個工具；Claude 的自動診斷注入沒有對應，要它自己呼叫）');
+            + (provider === 'antigravity' ? '：看板用 MCP 橋接代行（Antigravity 自己有沒有 LSP client，看板沒有查；' : '：這家沒有 LSP client，看板用 MCP 橋接代行（')
+            + 'diagnostics/definition/references/hover/document_symbols 五個工具；Claude 的自動診斷注入沒有對應，要它自己呼叫）');
         }
       }
     }
@@ -4081,7 +4085,10 @@ const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', '
   'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA',
   'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
   'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME']);
-const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/i.test(k)   // case-insensitive: on Windows claude_… is the same variable
+// SESSION_BOARD_*: the board's own switches for what it starts (SESSION_BOARD_HOOK_JUDGE ends every converted hook at
+// once - set in a settings env it would switch the hooks of a real conversation off; review 2026-12-28), never a setting
+// of the user's for a provider's process.
+const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_|SESSION_BOARD_)/i.test(k)   // case-insensitive: on Windows claude_… is the same variable
   && !ENV_BLOCKED.has(k.toUpperCase())
   && !((scope === 'project' || scope === 'local') && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
 function envFrom(sources, scopes) {
@@ -7724,7 +7731,8 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
 // sync itself stays in lib/codex.js (all three read ~/.agents/skills);
 // o.skills substitutes it in tests.
 function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
-  // (the skills half too: ~/.agents/skills is what Codex, Copilot and Gemini read - not written on Antigravity's behalf)
+  // (the skills half for every provider but Claude, Antigravity too: ~/.agents/skills is one of the places agy reads -
+  // lib/antigravity.js's header; run with a made-up home, the skill is there after syncAll for antigravity, 2026-12-28)
   const noSync = noSyncFor(o.provider);
   if (noSync) return emptySyncReport(o.provider, noSync);
   const half = (fn) => {
@@ -7743,11 +7751,11 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 }
 
 module.exports = {
-  syncPortability, syncAll, noSyncFor, SYNC_PROVIDERS, antigravityMcp, antigravityModel, claudeTrustsFolder, actingCwd, agyHeldLeft, monitorSpecFile, toAntigravityAgent, antigravityAgentName, agyPluginDir, agyHooksFile, agyExpand, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
+  syncPortability, syncAll, noSyncFor, SYNC_PROVIDERS, antigravityMcp, antigravityModel, claudeTrustsFolder, actingCwd, AGY_UNTRUSTED, AGY_RULE_BYTES, agyHeldLeft, monitorSpecFile, toAntigravityAgent, antigravityAgentName, agyPluginDir, agyHooksFile, agyExpand, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, copilotTrusts, copilotOwnRun, COPILOT_OWN_WORDS, copilotOwnUnwritten, copilotOwnSay, boardFires, copilotMcpTrust, copilotMcpTrustLine, underFolder, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
-  expandImports, envFor, cliEnv, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  expandImports, envFor, envCarried, cliEnv, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
   Memory, memoryFolderPlan, memoryInside, gitIgnoredNow, openToGit, openKind, gitListed, gitRules, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,

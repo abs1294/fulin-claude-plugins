@@ -252,7 +252,9 @@ test('two links are not each other\'s body, and a body stands in only where the 
   assert.strictEqual(twice.length, 2);
   for (const r of twice) { assert.strictEqual(r.providers.codex.level, 'lost', r.scope + ': neither link brings it'); assert.strictEqual(r.providers.gemini.level, 'lost'); }
   const body = inv.rows.find((r) => r.kind === 'skill' && r.name === 'body' && r.scope === '專案' && /\.claude/.test(r.source)), alias = row(inv, 'skill', 'alias');
-  assert.deepStrictEqual(Plain.PROVIDERS.map((p) => body.providers[p].status === 'blocked'), [true, true, false], 'the body crosses to Gemini only');
+  // (Antigravity reads the project's .agents/skills - the folder Codex's copy goes into - so the hand-written one there stops its copy too)
+  assert.deepStrictEqual(Plain.PROVIDERS.map((p) => body.providers[p].status === 'blocked'), [true, true, false, true], 'the body crosses to Gemini only');
+  assert.strictEqual(alias.providers.antigravity.level, 'lost', 'Antigravity: the body does not cross, so the link is not covered by it');
   assert.strictEqual(alias.providers.gemini.level, 'na', 'the body crosses, the link need not');
   assert.strictEqual(alias.providers.codex.level, 'lost', 'the body does not cross, so the link is not covered by it');
   assert.strictEqual(alias.providers.copilot.level, 'ok', 'Copilot reads the project\'s linked skill itself');

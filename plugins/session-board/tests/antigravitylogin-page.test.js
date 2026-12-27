@@ -777,17 +777,19 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     assert.strictEqual(d.modelBtn, 1, 'and its model is chosen here');
     assert.doesNotMatch(d.sub, /Antigravity|newcomer/, d.sub);
 
-    // ── the settings: the asset ledger has no column for Antigravity yet (its settings are converted, lib/portability.js);
-    // asked directly to verify, the board says so ──
+    // ── the settings: the asset ledger has a column for Antigravity (2026-12-28) - one of the providers to pick - and no
+    // smoke check for it; asked directly to run one, the board says why ──
     await p.evaluate(() => goPlace('settings'));
     await p.waitForFunction(() => { const h = document.getElementById('setAssets'); return !!h && !/讀取清冊中/.test(h.parentElement.textContent) && h.parentElement.textContent.length > 200; }, null, { timeout: 30000 });
     const ledger = await p.evaluate(() => document.getElementById('setAssets').parentElement.textContent);
-    assert.doesNotMatch(ledger, /Antigravity/, 'not one of the providers the ledger is drawn for');
+    assert.deepStrictEqual(await p.evaluate(() => [...document.getElementById('setAssets').parentElement.querySelectorAll('.seg button')].map((b) => b.textContent)),
+      ['Codex', 'Copilot', 'Gemini', 'Antigravity'], 'one of the providers the ledger is drawn for: ' + ledger.slice(0, 200));
     const asked = await p.evaluate(async (sid) => {
       const v = await api('/api/assets/verify', { provider: 'antigravity' }), c = await api('/api/commands?sid=' + sid);
       return { verify: [v.status, v.data && v.data.error], commands: ((c.data && c.data.commands) || []).map((x) => x.name) };
     }, AID);
-    assert.deepStrictEqual(asked, { verify: [400, 'Antigravity 還不支援清冊的逐項驗證：設定已經會替它轉換，但清冊還沒有它那一欄，沒有地方記驗證結果'], commands: ['btw'] });
+    assert.deepStrictEqual(asked, { verify: [400, require(SB + '/lib/assets').NO_VERIFY.antigravity], commands: ['btw'] });
+    assert.match(asked.verify[1], /^Antigravity 這一欄沒有實測按鈕/);
     // ── the war room. The board counts no monthly usage for Antigravity: its conversations make no row (asked of the board's own
     // counting, with a conversation that has usage). The cards are drawn from the rows the board sends - so, were one sent for
     // Antigravity or for a provider the page does not know, each card is named for its own provider, never lent another's name ──

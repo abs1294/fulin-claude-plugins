@@ -474,3 +474,11 @@ test('what the report says of an untrusted folder is what is done there: its hoo
   assert.ok(r2.proxy.some((s) => /^settings 專案 env（PROJ_FLAG）看板開 Antigravity 對話時注入程序環境/.test(s)));
   assert.ok(r2.degraded.some((s) => /^settings 專案 model → Antigravity：看板開對話時替這個對話切到對映的型號/.test(s)));
 });
+
+test('the board\'s own switches are not taken from a settings env: SESSION_BOARD_HOOK_JUDGE set there would end every converted hook of a real conversation at once', () => {
+  const home = path.join(tmp(), 'home');
+  w(path.join(home, '.claude.json'), '{}');
+  w(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { SESSION_BOARD_HOOK_JUDGE: '1', session_board_hook_judge: '1', SESSION_BOARD_TRANSCRIPT: 'x', MY_OWN: 'kept' } }));
+  for (const provider of ['antigravity', 'codex', 'copilot', 'gemini', 'hook', 'monitor']) assert.deepStrictEqual(P.envFor(home, '', provider), { MY_OWN: 'kept' }, provider);
+  assert.deepStrictEqual(Object.keys(P.cliEnv(home, 'antigravity', { PATH: 'p' })).sort(), ['MY_OWN', 'PATH']);
+});

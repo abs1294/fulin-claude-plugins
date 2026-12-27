@@ -294,7 +294,6 @@ const unknownProviderHint = (provider) => '看板不認得「' + String(provider
 // plugin bin on PATH, plugin monitors, the Claude-shaped transcript copy hooks read, board-fired hooks, the unknown-tool
 // ledger. Antigravity is one since 0.108.0 (2026-12-27). A provider not on the list has none of that done for it
 // (lib/portability.js asked about a provider it does not know converts nothing, and says so).
-const SYNC_REASONS_SAID = 6;   // how many reasons a sync note spells out for a provider the ledger has no column for
 const CONVERTED_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isConverted = (provider) => CONVERTED_PROVIDERS.includes(provider);
 // ... whose compactions the board can count (they say when one happens). Gemini and Antigravity say nothing of the
@@ -1945,13 +1944,9 @@ class Channels {
       // never blocking the turn (2026-12-11).
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
-      // (the ledger is drawn for the providers lib/assets.js lists. One it has no column for - Antigravity, 0.108.0 - is
-      // not sent there to find nothing: its reasons are said here, the first few in full and the rest counted)
-      const inLedger = require('./assets').PROVIDERS.includes(c.provider);
-      const reasons = left ? (r.skipped || []).concat(r.degraded || []).map((x) => String(x)) : [];
-      const partial = !left ? '' : inLedger ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）'
-        : 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '：' + reasons.slice(0, SYNC_REASONS_SAID).map((x, i) => '（' + (i + 1) + '）' + x).join(' ')
-          + (left > SYNC_REASONS_SAID ? ' …另外還有 ' + (left - SYNC_REASONS_SAID) + ' 項' : '') + '（設定裡的清冊還沒有 ' + ad.word + ' 那一欄，所以原因列在這裡）';
+      // (every provider the board converts for has its column in the ledger - Antigravity too, since 2026-12-28 - so
+      // the note points there for the reasons one by one, as it does for the other three)
+      const partial = !left ? '' : 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）';
       // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
       // time, not skipped (2026-12-12): this turn is the first that needs the
       // provider, so it starts the integration in the background and goes on -
