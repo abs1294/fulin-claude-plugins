@@ -141,3 +141,43 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.deepStrictEqual(errs, []);
   } finally { await o.close(); }
 });
+
+// Its width by its edge (asked 2026-12-27: let go of the mouse and it grew by itself): what the pointer left is what stays, at any
+// text size - the page's zoom is between the px of the screen and the ones a width is written in.
+for (const kind of ['chromium', 'webkit']) for (const size of ['small', 'normal', 'large']) test('the panel keeps the width its edge was dragged to: ' + size + ', ' + kind, async (t) => {
+  if (!pw) return t.skip('no playwright');
+  const o = await open(kind, { w: 1500 });
+  if (!o) return t.skip('no ' + kind + ' here');
+  const { p, errs } = o;
+  const left = () => p.evaluate(() => document.querySelector('#peek').getBoundingClientRect().left);
+  const kept = () => p.evaluate(() => localStorage.getItem('session-board.peekWidth'));
+  const wide = () => p.evaluate(() => document.querySelector('#peek').offsetWidth);
+  const settle = () => p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  try {
+    await p.goto('http://127.0.0.1:' + o.port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
+    await p.waitForFunction((sid) => typeof openChat === 'function' && typeof sessions !== 'undefined' && sessions.some((x) => x.sessionId === sid), SID, { timeout: 20000 });
+    const zoom = await p.evaluate(async ([sid, z]) => { document.documentElement.style.setProperty('--z', z); fitViewport(); await openChat(sid); await openChanges(sessions.find((x) => x.sessionId === sid)); return VP.rectPerCss; }, [SID, { small: '0.9', normal: '1', large: '1.3' }[size]]);
+    assert.ok(Math.abs(zoom - { small: 0.9, normal: 1, large: 1.3 }[size]) < 0.02, 'the text size took: ' + zoom);
+    await settle();
+    const y = 400, x0 = await left();
+    // a press that goes nowhere changes nothing, and is not a width chosen
+    const w0 = await wide();
+    await p.mouse.move(x0 + 1, y); await p.mouse.down(); await p.mouse.up(); await settle();
+    assert.strictEqual(await wide(), w0, 'a press alone'); assert.strictEqual(await kept(), null);
+    for (const to of [x0 - 200, x0 - 80, x0 - 130]) {   // (wider than the start: its least width is close to it in large text)
+      await p.mouse.move(await left() + 1, y); await p.mouse.down(); await p.mouse.move(to + 5, y, { steps: 4 }); await p.mouse.move(to, y); await settle();
+      const held = await left(), w = await wide();
+      assert.ok(Math.abs(held - to) <= 2, 'the edge is under the pointer: ' + held + ' / ' + to);
+      await p.mouse.up(); await settle();
+      assert.ok(Math.abs(await left() - held) <= 1, 'let go, it stays: ' + held + ' -> ' + await left());
+      assert.strictEqual(await wide(), w); assert.strictEqual(await kept(), String(w));
+    }
+    // the arrow keys: one step each, there and back
+    const w1 = await wide(); await p.focus('#peekGrip');
+    await p.keyboard.press('ArrowRight'); await settle(); assert.strictEqual(await wide(), w1 - 40);
+    await p.keyboard.press('ArrowLeft'); await settle(); assert.strictEqual(await wide(), w1); assert.strictEqual(await kept(), String(w1));
+    await p.dblclick('#peekGrip'); await settle();
+    assert.strictEqual(await wide(), w0, 'two presses: the default again'); assert.strictEqual(await kept(), null);
+    assert.deepStrictEqual(errs, []);
+  } finally { await o.close(); }
+});

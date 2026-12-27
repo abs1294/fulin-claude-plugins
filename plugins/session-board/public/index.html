@@ -16279,20 +16279,22 @@ function setPeekWidth(px, remember) {
   let saved = NaN;
   try { saved = Number(localStorage.getItem(PEEK_KEY)); } catch (e) {}
   if (Number.isFinite(saved) && saved > 0) setPeekWidth(saved, false);
-  let dragging = false;
+  // (px here are this page's own, as setPeekWidth writes them: getBoundingClientRect() gives the screen's, and written back as they
+  // were they made it wider by the text size at every let-go and arrow key - asked 2026-12-27)
+  let dragging = false, to = 0;   // to: the width the drag left it, 0 while the pointer has not moved
   grip.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
-    dragging = true;
+    dragging = true; to = 0;
     try { grip.setPointerCapture(e.pointerId); } catch (x) {}
     peek.classList.add('dragging'); document.body.classList.add('resizing');
     e.preventDefault();
   });
-  grip.addEventListener('pointermove', (e) => { if (dragging) setPeekWidth(VP.widthCss - e.clientX / VP.rectPerCss, false); });   // the edge stays under the pointer at any text size
+  grip.addEventListener('pointermove', (e) => { if (dragging) to = setPeekWidth((peek.getBoundingClientRect().right - e.clientX) / VP.rectPerCss, false); });   // the edge stays under the pointer at any text size (from the panel's own right side: VP.widthCss is a scrollbar short in Safari just after the text size changed)
   const end = () => {
     if (!dragging) return;
     dragging = false;
     peek.classList.remove('dragging'); document.body.classList.remove('resizing');
-    setPeekWidth(peek.getBoundingClientRect().width, true);
+    if (to) setPeekWidth(to, true);
   };
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
@@ -16300,7 +16302,7 @@ function setPeekWidth(px, remember) {
   grip.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    setPeekWidth(peek.getBoundingClientRect().width + (e.key === 'ArrowLeft' ? 40 : -40), true);
+    setPeekWidth(peek.offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
   });
   // A window made narrower must not leave the preview wider than the screen.
   window.addEventListener('resize', () => { if (peek.style.width) setPeekWidth(parseFloat(peek.style.width), false); });
