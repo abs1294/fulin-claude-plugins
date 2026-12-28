@@ -1,5 +1,5 @@
-// What another command line tool (Codex, Copilot, Gemini) used on this computer, out of its own run logs, a public file a month:
-// ~/.claude/usage-data/<tool>/<yyyy-mm>.json. codex-usage.js, copilot-usage.js and gemini-usage.js know how a log is read; this keeps how far they
+// What another command line tool (Codex, Copilot, Gemini, Antigravity) used on this computer, out of its own run logs, a public file a month:
+// ~/.claude/usage-data/<tool>/<yyyy-mm>.json. codex-usage.js, copilot-usage.js, gemini-usage.js and antigravity-usage.js know how a log is read; this keeps how far they
 // were, adds the months up and writes them. A run whose log was deleted keeps what was counted of it (.own.json, ours, may change).
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -20,7 +20,9 @@ function walk(d, re, out = []) {
 // o: {name, v (how a log is read: goes up when that changes, and every log there is is read again), fields (added up as they are),
 //     files() -> [[key, path], ...], read(path, size: as far as that) -> {id, dir, src, last, months: {ym: {turns, noTokens, last, ...fields}}} or null (no beginning yet),
 //     row(sum) more at the end of a run's row, more(month) more in the month's file,
-//     recount(lines(word) -> the lines with it, whole() -> all of it) the same figures another way (tool-check.js)}
+//     stat(path) -> {size, mtimeMs} where a log is more than its one file (Antigravity: a database and its -wal),
+//     recount(lines(word) -> the lines with it, whole() -> all of it) the same figures another way (tool-check.js),
+//     or recountFile(path) where a log is no text}
 // again: keys of logs to read once more, changed or not
 function collect(o, { again } = {}) {
   const DIR = dirOf(o.name), OWN = path.join(DIR, '.own.json'), LOCK = path.join(DIR, '.lock');
@@ -31,7 +33,7 @@ function collect(o, { again } = {}) {
     const seen = own && own.files && typeof own.files === 'object' ? own.files : {}, list = o.files(), old = !own || own.read !== o.v;
     let read = 0, failed = 0;
     for (const [k, p] of list) {
-      let st; try { st = fs.statSync(p); } catch (e) { continue; }
+      let st; try { st = o.stat ? o.stat(p) : fs.statSync(p); } catch (e) { continue; }
       if (!old && !(again && again.has(k)) && seen[k] && seen[k].size === st.size && seen[k].mtime === st.mtimeMs) continue;
       try { const r = o.read(p, st.size); if (r) { seen[k] = Object.assign({ size: st.size, mtime: st.mtimeMs }, r); read++; } } catch (e) { failed++; if (seen[k]) seen[k].size = -1; }   // (could not be read now: next time)
     }

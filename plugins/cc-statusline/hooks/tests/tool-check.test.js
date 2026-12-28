@@ -5,7 +5,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), { spawnSync } = require('child_process');
 const TOOL = path.resolve(__dirname, '..', '..', 'scripts', 'tool-check.js'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-tc-'));
 let pass = 0, fail = 0; const check = (ok, what, got) => { if (ok) pass++; else { fail++; console.log('FAIL | ' + what + ' | ' + JSON.stringify(got)); } };
-const env = Object.assign({}, process.env, { USERPROFILE: H, HOME: H, CODEX_HOME: '', COPILOT_HOME: '', GEMINI_CLI_HOME: '' });
+const env = Object.assign({}, process.env, { USERPROFILE: H, HOME: H, CODEX_HOME: '', COPILOT_HOME: '', GEMINI_CLI_HOME: '', ANTIGRAVITY_CLI_HOME: '' });
 const go = (now = true) => { const r = spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require(' + JSON.stringify(TOOL) + ').checkTools({ now: ' + now + ' })))'], { env, encoding: 'utf8' }); try { return JSON.parse(r.stdout); } catch (e) { return r.stderr; } };
 const U = (...p) => path.join(H, '.claude', 'usage-data', ...p), read = (f) => JSON.parse(fs.readFileSync(f, 'utf8')), put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); return f; };
 const t = new Date(2026, 11, 1, 12).toISOString(), L = (j) => JSON.stringify(j) + '\n', M = '2026-12';

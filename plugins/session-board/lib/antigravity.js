@@ -117,11 +117,33 @@
 //                   modes: plan does NOT make a headless run read-only (it wrote a file), so those runs are started
 //                   in a folder whose one hook refuses every tool. Each such run leaves a conversation in agy's own
 //                   list (there is no flag for one that is not kept).
-//   also there, not used: session/fork {sessionId, cwd, mcpServers, _meta: {jetbrains: {air: {fork: {messageId}}}}} ->
-//                   a new sessionId (where the branch is cut was not measured); sessionCapabilities {resume, close,
-//                   load, list, additionalDirectories, fork}; _meta.antigravity {systemPrompt: {append: true},
-//                   autoReview, turnUsage}; `agy acp --gemini-dir <dir>` (signed in all the same), --add-dir,
-//                   --sandbox; `agy conversations` (list, clean, compact).
+//   also there, not used: sessionCapabilities {resume, close, load, list, additionalDirectories, fork};
+//                   _meta.antigravity {autoReview, turnUsage}; `agy acp --gemini-dir <dir>` (signed in all the same),
+//                   --add-dir, --sandbox; `agy conversations` (list, clean, compact).
+//
+// Measured 2026-12-28 (agy 1.6.4, Windows, real sessions) for 編輯重送 and the role - both used since:
+//   a branch        session/fork {sessionId, cwd, mcpServers, _meta: {jetbrains: {air: {fork: {messageId: 'step-N'}}}}}
+//                   -> {sessionId (a new one), models, modes, configOptions, _meta} - the shape session/new answers in.
+//                   What the new session holds is everything up to and including the turn step-N is in (that turn's
+//                   reply too), whichever of the turn's steps is named: in a conversation of three turns step-0 and
+//                   step-1 both left turn 1, step-2 and step-6 both left turns 1 and 2. No messageId: the whole
+//                   conversation copied. An id it does not have: {code: -32602, message: 'fork point message "x" is
+//                   not a message of this agent'}. Asked after session/load of the original, in the same process -
+//                   and that process then takes session/prompt for the NEW sessionId. The original is untouched and
+//                   stays in agy's own list. (sessionCapabilities.fork is not read before asking: an agy without the
+//                   method answers "Method not found", which is said as it is - forkFailText.)
+//   message ids     agent_message_chunk carries messageId 'step-N' (N: the step's number in the conversation), live
+//                   and replayed alike; user_message_chunk carries none. A turn that ended with no words at all (a
+//                   tool refused, then end_turn) has no agent_message_chunk, so no id to branch at.
+//   system prompt   the one way that works is session/new's params: _meta: {antigravity: {systemPrompt: {append:
+//                   '<text>'}}} (_meta.systemPrompt.append is ignored). Given once it stays with the session: the
+//                   next turn's new process (session/load, nothing given) still had it. A branch inherits the
+//                   original's; one given again at session/fork is ADDED (both were there). initialize's
+//                   agentCapabilities._meta.antigravity.systemPrompt.append === true is how agy says it takes one.
+//   NOT measured of this: an append given at session/load (never sent), whether a branch keeps the original's step
+//                   numbers (the board branches a branch by the ids it recorded before - an id the branch does not
+//                   have is the -32602 above, said as it is), the mode and model a branch starts in (both are set
+//                   again on it as on any session), a turn stopped midway and where a branch after it is cut.
 //   NOT measured of this: a prompt / agent hook judged from inside a hook agy runs (the judge run alone was), an http
 //                   MCP server's tool really called, the personal plugin folder read in a real turn (the project's
 //                   was), whether a hook's deny wins over another plugin's allow, anything off Windows.
@@ -167,7 +189,9 @@ function whoFrom(code, text) {
 // The wire is the one Gemini CLI speaks, so what is the same is Gemini's own code (lib/gemini.js), called from here -
 // the handshake, the prompt, the chunks of a reply, the look of a card - and only what was measured to differ is
 // written in this file. lib/chat.js runs both down one ACP path and asks either module by the same names (its
-// adapter's `acp`), so a name added here for the path has its Gemini counterpart in lib/chat.js GEMINI_ACP.
+// adapter's `acp`), so a name added here for the path has its Gemini counterpart in lib/chat.js GEMINI_ACP. The
+// names the path asks of agy alone - takesSystemAppend, stepOf, forkParams, forkFailText (2026-12-28: the role in the
+// system prompt, 編輯重送 by a branch) - are asked only under the adapter's `fork` mark, which Gemini's row has not.
 const Gemini = require('./gemini');
 
 const str = Codex.str;   // the shared cap (lib/codex.js)
@@ -223,12 +247,58 @@ function acpServers(map, http) {
 }
 // The names of the servers that were not handed over: an http one, to an agy that does not say it takes them.
 const mcpDropped = (map, http) => Object.entries(obj(map) || {}).filter(([, e]) => obj(e) && !e.command && e.url && !http).map(([n]) => n);
+// o.systemAppend: text for the session's system prompt (the conversation's role - lib/chat.js). It rides only in
+// session/new's params - the one place it was measured to work (header, 2026-12-28); a session that is loaded has
+// what it was opened with, and nothing is sent there (what an append at session/load does was not measured).
 function sessionParams(o = {}) {
-  const base = Gemini.sessionParams(o);
+  const gm = Gemini.sessionParams(o);
   const extra = acpServers(o.mcp, !!o.http);
-  if (!extra.length) return base;
-  const taken = new Set(base.mcpServers.map((s) => s && s.name));   // (the board's own tool keeps its name)
-  return Object.assign({}, base, { mcpServers: base.mcpServers.concat(extra.filter((s) => !taken.has(s.name))) });
+  const taken = new Set(gm.mcpServers.map((s) => s && s.name));   // (the board's own tool keeps its name)
+  const base = extra.length ? Object.assign({}, gm, { mcpServers: gm.mcpServers.concat(extra.filter((s) => !taken.has(s.name))) }) : gm;
+  const append = !base.sessionId && typeof o.systemAppend === 'string' ? o.systemAppend.trim() : '';
+  return append ? Object.assign({}, base, { _meta: { antigravity: { systemPrompt: { append } } } }) : base;
+}
+// Does this agy say it takes a system prompt append? (initialize: agentCapabilities._meta.antigravity.systemPrompt.append
+// === true - measured on 1.6.4.) Not said: the role rides in the first message, as before.
+const takesSystemAppend = (caps) => !!(obj(caps) && obj(caps._meta) && obj(caps._meta.antigravity) && obj(caps._meta.antigravity.systemPrompt)
+  && caps._meta.antigravity.systemPrompt.append === true);
+// 編輯重送 (2026-12-28): the id of the step a reply's chunk belongs to ('step-N' - header), or '' when the update is no
+// such chunk or carries none. Kept as agy gave it (never made up, never counted by the board): it is what a branch is
+// cut at. 'new' and 'none' are the board's own two words for "nothing before this message" and "no id to cut at"
+// (lib/chat.js agyAt), so an id that read as one of them is not taken.
+const STEP_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
+const stepId = (v) => (typeof v === 'string' && STEP_ID.test(v) && v !== 'new' && v !== 'none' ? v : '');
+function stepOf(update) {
+  const u = obj(update) && obj(update.update) ? update.update : update;
+  return obj(u) && u.sessionUpdate === 'agent_message_chunk' ? stepId(u.messageId) : '';
+}
+// session/fork: a new session holding the original up to and including the turn the step is in (header, measured).
+// mcpServers: the ones session/load of the original was handed, so the branch has the same tools. No append is sent:
+// the branch inherits the original's system prompt, and one given again would be added to it. -> params | null (an id
+// or a step that cannot be sent: nothing is asked for - a branch with no messageId would be the whole conversation)
+function forkParams(o = {}) {
+  const base = Gemini.sessionParams({ sessionId: o.sessionId, cwd: o.cwd }), messageId = stepId(o.messageId);
+  if (!base.sessionId || !messageId) return null;
+  return { sessionId: base.sessionId, cwd: base.cwd, mcpServers: Array.isArray(o.mcpServers) ? o.mcpServers : [], _meta: { jetbrains: { air: { fork: { messageId } } } } };
+}
+// 編輯重送 of one message in the board's log (lib/chat.js gives each of an Antigravity conversation's messages its agyAt
+// as its turn opens the session): where the branch would be cut, or why there is none. -> {ok: true, at: 'new' | a step
+// id} | {ok: false, error}. One rule for the page's 編輯 button (/api/messages canEdit) and for /api/rewind.
+const NO_EDIT_NONE = '這則的前一輪 Antigravity 沒有回任何文字（例如工具被拒絕後就結束了），那一輪沒有步驟編號可以當分岔點，所以這一則不能編輯重送';
+const NO_EDIT_UNKNOWN = '這則沒有可以分岔的位置：它是看板開始記 Antigravity 步驟編號之前送的，或它那時的 Antigravity 對話後來換成新的了，不能編輯重送';
+function editPoint(entry, sessionId) {
+  const at = obj(entry) ? entry.agyAt : '';
+  if (at === 'new') return { ok: true, at: 'new' };
+  if (at === 'none') return { ok: false, error: NO_EDIT_NONE };
+  if (stepId(at) && Gemini.sessionParams({ sessionId }).sessionId) return { ok: true, at };
+  return { ok: false, error: NO_EDIT_UNKNOWN };
+}
+// Why a branch was not made, in the reader's words (agy's own are kept beside them, short).
+function forkFailText(why) {
+  const w = String(why || '').slice(0, 200);
+  if (/not a message of this agent/i.test(w)) return 'Antigravity 說那一輪的步驟編號不在這個對話裡（' + w + '）';
+  if (/method not found|not supported|unknown method/i.test(w)) return '這個版本的 Antigravity 沒有分岔對話的功能（' + w + '）';
+  return w || '沒有說原因';
 }
 // Modes are not Gemini's (header): no 'yolo', no 'auto_edit'. Read-only is 'plan'; full sends no mode at all (the
 // flag above); an ordinary turn sends none either - agy's own settings decide. After a board-imposed turn the next
@@ -374,5 +444,5 @@ function usageOf(usage) {
 
 module.exports = { BIN, findAgy, STATUS_ARGS, LOGOUT_ARGS, signedIn, whoFrom,
   INSTALL_HINT, SIGN_IN_HINT, REFUSED_HINT, FULL_CANCELLED, signedOutError, promptFailText, refusedAccount, asksSignIn, isQuotaError,
-  spawnPlan, argsFor, initializeParams, sessionParams, acpServers, mcpDropped, modeFor, setModeParams, promptParams, cancelParams, imageRefusal,
+  spawnPlan, argsFor, initializeParams, sessionParams, takesSystemAppend, stepId, stepOf, forkParams, forkFailText, editPoint, NO_EDIT_NONE, NO_EDIT_UNKNOWN, acpServers, mcpDropped, modeFor, setModeParams, promptParams, cancelParams, imageRefusal,
   approvalCard, approvalDecision, boardTool, normalizeAcp, flushPending, usageOf };

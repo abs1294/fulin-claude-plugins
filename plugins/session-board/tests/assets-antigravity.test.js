@@ -510,13 +510,29 @@ test('the env row of a settings file lists what the sync puts on a process - the
   assert.deepStrictEqual(mine.names, ['BOARD_VAR']);
   assert.deepStrictEqual(its.names, ['PROJ_VAR']);
   for (const n of mine.names.concat(its.names)) assert.ok(n in env, n + ' is on the process');
+  // (and the other way: every name the sync has for the process is listed - but PATH, which a conversation is not started with)
+  const every = inv.rows.filter((x) => x.kind === 'settings' && x.name === 'env').reduce((all, x) => all.concat(listed(x.scope).names), []);   // (the fixture's own local settings file has one too)
+  assert.deepStrictEqual(Object.keys(env).filter((n) => n !== 'PATH').sort(), every.sort());
   for (const n of ['SESSION_BOARD_HOOK_JUDGE', 'claude_code_lower', 'CLAUDE_CODE_X', 'NODE_OPTIONS', 'XDG_CONFIG_HOME']) assert.ok(!(n in env), n + ' is not on the process');
   assert.notStrictEqual(env.PATH, '/x', 'a project\'s PATH is not put on the process');
   // each kind of name left behind said as what it is
   const why = (o) => o.r.providers.codex.reasons.join('\n');
   assert.match(why(mine), /env 的 SESSION_BOARD_HOOK_JUDGE 不帶過去（SESSION_BOARD_ 開頭的是看板自己的開關）/);
   assert.match(why(mine), /env 的 claude_code_lower、CLAUDE_CODE_X 不帶過去（Claude\/Anthropic 自己的變數）/);
-  assert.match(why(mine), /env 的 NODE_OPTIONS、PATH 沒有帶過去（會改變程式載入方式的變數看板不注入，PATH 用看板自己的/);   // (a personal PATH: lib/chat.js starts the provider with the board's own)
-  assert.match(why(its), /env 的 PATH、XDG_CONFIG_HOME 沒有帶過去（會改變程式載入方式的變數看板不注入，PATH 用看板自己的，專案設定裡會改掉家目錄、設定檔位置的也不注入/);
+  assert.match(why(mine), /env 的 NODE_OPTIONS 沒有帶過去（會改變程式載入方式的變數看板不注入/);
+  // a personal PATH: not on the process of a conversation (lib/chat.js keeps the board's own), and in the files the sync
+  // writes for Codex and Gemini all the same - each column says which, and the sync's report no longer calls it injected
+  const rep = P.syncAll(home, proj, { provider: 'codex', skills: () => ({}) }), repG = P.syncAll(home, proj, { provider: 'gemini', skills: () => ({}) });
+  const said = (r) => JSON.stringify([r.synced, r.skipped, r.degraded, r.proxy, r.portability]);
+  assert.match(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'), /PATH\s*=\s*"\/mine"/, 'Codex\'s own file has it');
+  assert.match(fs.readFileSync(path.join(home, '.gemini', '.env'), 'utf8'), /^PATH=/m, 'Gemini\'s own file has it');
+  for (const r of [rep, repG]) { assert.doesNotMatch(said(r), /env（[^）]*PATH[^）]*）看板開 \S+ 對話時注入程序環境/); assert.match(said(r), /env 的 PATH：看板開 \S+ 對話時程序用的是看板自己的 PATH，不是這個值；寫進設定檔的那一份/); }
+  const pathSaid = (p) => mine.r.providers[p].reasons.find((x) => /^env 的 PATH：看板開對話時程序用的是看板自己的 PATH，不是這個值；/.test(x)) || '';
+  assert.match(pathSaid('codex'), /它照樣寫進 config\.toml 的 shell_environment_policy/);
+  assert.match(pathSaid('gemini'), /它照樣寫進 \.gemini\/\.env/);
+  assert.match(pathSaid('copilot'), /也沒有寫進 Copilot 的設定檔$/);
+  assert.match(pathSaid('antigravity'), /也沒有寫進 Antigravity 的設定檔$/);
+  for (const p of A.PROVIDERS) assert.ok(inv.plain.groups[p].some((g) => g.id === 'env-path'), p + ': PATH has its own heading');
+  assert.match(why(its), /env 的 PATH、XDG_CONFIG_HOME 沒有帶過去（會改變程式載入方式的變數看板不注入，專案設定裡會改掉家目錄、PATH、設定檔位置的也不注入/);
   for (const p of A.PROVIDERS) assert.ok(inv.plain.groups[p].some((g) => g.id === 'env-board'), p + ': the board\'s own switch has its own heading');
 });

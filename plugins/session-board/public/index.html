@@ -872,10 +872,11 @@
   .msg { margin: 0 0 14px; overflow-wrap: anywhere; }
   .msg.user { display: flex; justify-content: flex-end; }
   .msg.user > div { background: var(--bubble); border-radius: var(--r-l); padding: 8px 14px; max-width: 78%; white-space: pre-wrap; }
-  /* edit and send again (a board conversation): a quiet word left of your bubble, seen on hover; always on a touch screen */
-  .msg.user .edit-msg { align-self: flex-end; flex: none; margin-right: 6px; border: 0; background: none; color: var(--faint); font-size: var(--fs-sm); padding: 4px 6px; border-radius: var(--r-s); cursor: pointer; opacity: 0; transition: opacity .12s; }
+  /* edit and send again (a board conversation): a quiet word left of your bubble, seen on hover; always on a touch screen.
+     A button, so it has a fill of its own (DESIGN.md: never the page's colour, and --hover is transparent - review 2026-12-28) */
+  .msg.user .edit-msg { align-self: flex-end; flex: none; margin-right: 6px; border: 0; background: var(--fill); color: var(--dim); font-size: var(--fs-sm); padding: 4px 6px; border-radius: var(--r-s); cursor: pointer; opacity: 0; transition: opacity .12s; }
   .msg.user:hover .edit-msg, .msg.user .edit-msg:focus-visible { opacity: 1; }
-  .msg.user .edit-msg:hover { background: var(--hover); color: var(--ink); }
+  .msg.user .edit-msg:hover { background: var(--btn-h); color: var(--ink); }
   @media (hover: none) { .msg.user .edit-msg { opacity: .8; } }
   .msg.user > div.edit-box { width: 78%; white-space: normal; display: flex; flex-direction: column; gap: 8px; }
   .edit-box textarea { font: inherit; width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--accent, #2563EB); border-radius: var(--r-s); padding: 6px 8px; background: var(--bg); color: inherit; }
@@ -1407,8 +1408,12 @@
   .mtable.accts .q b.used { color: var(--red); }
   /* The cards that pick Claude / Codex / Copilot / Gemini (2026-12-17), over the figures they change: the one picked in the tint
      with the main colour round it */
-  .wprovs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 260px); gap: 12px; margin: 0 0 16px; }
-  .wprov { font: inherit; text-align: left; color: var(--ink); border: 0; border-radius: var(--r-l); background: var(--fill); padding: 12px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; cursor: pointer; }
+  /* (2026-12-28, a fifth provider: five cards forced onto one row were 49px each on a phone and 64px in a narrow window, their
+     names and figures cut. The row wraps: a card asks for 120 - a third of the row where that is less, so three still go side
+     by side on the narrowest phone - and is never narrower than its longest word (its name, as a rule); the ones that do not
+     fit go on to a second row. With room for all they are as they were: one row, equal, 260 at most.) */
+  .wprovs { --wg: 12px; display: flex; flex-wrap: wrap; gap: var(--wg); margin: 0 0 16px; }
+  .wprov { font: inherit; text-align: left; color: var(--ink); border: 0; border-radius: var(--r-l); background: var(--fill); padding: 12px 16px; display: flex; flex-direction: column; gap: 4px; flex: 1 1 min(120px, calc((100% - 2 * var(--wg)) / 3 - 1px)); min-width: min-content; max-width: 260px; cursor: pointer; }
   .wprov .nm { font-size: var(--fs-sm); font-weight: 600; }
   .wprov .n { font-size: var(--fs-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
   .wprov .n small { font-size: var(--fs-xs); font-weight: 400; color: var(--dim); }
@@ -1416,7 +1421,7 @@
   .wprov:hover { background: var(--btn-h); }
   .wprov.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--accent); }
   .wprov:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .wprovs { grid-auto-columns: minmax(0, 1fr); gap: 8px; } .wprov { padding: 10px; } .wprov .n { font-size: var(--fs-md); } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .wprovs { --wg: 8px; } .wprov { padding: 10px; max-width: calc((100% - var(--wg)) / 2); } .wprov .n { font-size: var(--fs-md); } }
   /* Codex's, Copilot's or Gemini's conversations (2026-12-11): the columns all stay on a phone - the unknown/partial words are the
      point, not a detail to hide. .two: Codex, with no credits column */
   .mtable.providers { margin-top: 0; }
@@ -5292,7 +5297,7 @@ const TOUR_CHAPTERS=[
 ["war-kpi", "war", "", "這個月用了多少，一頁看完", "戰情室最上面是「每月用量與 API 等值費用」：這台電腦所有 session 都算，含已關閉的與子代理。API 等值費用是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢；旁邊有總 tokens、每天平均、照這個速度到月底。想控制的話按「設定預算」，費用到門檻看板會跳通知。", "戰情室最上面"],
 ["war-bars", "war", "", "每天一根長條，點兩根選區間", "中間是每天的費用長條。滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天，選了哪幾天、花多少、佔本月幾 % 都寫在長條下面。下方有點的是已經有摘要的日子。", "戰情室中間的長條圖"],
 ["war-tables", "war", "", "花在哪：各專案、各模型都拆得出來", "下面用分頁拆：各模型、各專案（session 啟動的資料夾）、各角色（誰做的）、各 session。點欄位名稱可以排序。整份數字也能按上面的「匯出 CSV」存成檔案，用 Excel 開；數字舊了按「重新計算」。", "長條圖下面的明細分頁"],
-["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot、Gemini 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，四家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
+["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot、Gemini、Antigravity 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，各家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
 ["office", "辦公室與舊對話", "每個資料夾一間，舊對話搜得到、關機後開得回來", "約 90 秒",[
 ["office-search", "office", "", "舊對話搜得到", "進「辦公室」，上面的搜尋框寫著「搜尋標題、資料夾、說過的話」：記得關鍵字就搜得到以前的對話，開著的、沒開著的一起找，搜到點開就能接著聊。", "辦公室上面的搜尋框"],
 ["office-rooms", "office", "", "每個資料夾，就是一間辦公室", "辦公室裡每個資料夾一間：開著的對話在忙什麼、要你做什麼，沒開著的可以接回來。上面還能照狀態篩：等你回應、執行中、做完了、閒置。", "辦公室的房間與狀態篩選"],
@@ -7133,7 +7138,7 @@ async function drawSettings() {
         ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot、Gemini 或 Antigravity 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
         ['登入', '加帳號就是登入：登入成功才會進佇列。加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好。Codex、Copilot、Gemini 和 Antigravity 沒登入的方案按「登入並加入」：Codex 和 Copilot 各給一組代碼到登入頁輸入（Copilot 用 GitHub 帳號；這台電腦已經登入過 GitHub 的話，Copilot 多半直接沿用，不用再登入），Gemini 是在 Google 登入頁拿一段代碼貼回來（登入後這台電腦的 Gemini CLI 會改用那個 Google 帳號），Antigravity 也是在 Google 登入頁拿一段代碼貼回來，個人的 Google 帳號也可以。用 API key 的方案不走帳號登入，那一列會寫怎麼把金鑰交給它。用的都是各家自己的登入，看板不經手密碼、金鑰和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
-        ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini／Antigravity 也會用到同一份；看板在專案裡產生的檔案不會進 git）。Antigravity 有兩點不同：MCP 不寫成檔案，只在看板開的對話裡交給它，終端機自己開的 Antigravity 用不到；專案的 hooks、MCP，和 settings 裡的環境變數與 model，只有那個資料夾在 Claude 按過「信任這個資料夾」才帶過去（settings 裡 permissions 的 deny／ask 不受影響，照樣擋）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
+        ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini／Antigravity 也會用到同一份；看板在專案裡產生的檔案不會進 git）。Antigravity 有三點不同：MCP 不寫成檔案，只在看板開的對話裡交給它，終端機自己開的 Antigravity 用不到；settings 裡的環境變數與 model 也不寫成檔案，同樣只有看板開的對話有；專案的 hooks、MCP，和 settings 裡的環境變數與 model，只有那個資料夾在 Claude 按過「信任這個資料夾」才帶過去（settings 裡 permissions 的 deny／ask 不受影響，照樣擋）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
         ['Codex、Copilot、Gemini、Antigravity 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，Antigravity 照它自己的設定（它的授權卡只有「是」和「否」，沒有「之後不要再問」），四家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
@@ -14424,13 +14429,17 @@ async function keepAuth(card, it, what, text, all) {
 function addEdit(m, it, pics) {
   const s = cur();
   if (!s || s.owner !== 'board' || !it.id) return;
-  // Codex/Copilot/Gemini: only where that provider can go back to the message (Codex, a turn the board knows - the server
-  // says canEdit); Copilot and Gemini have no way back, so nothing is offered that would only fail (2026-12-22)
-  if (otherProv(s.provider) && !it.canEdit) return;   // (Antigravity too, and any other: only where the server says it can go back)
+  // Codex/Copilot/Gemini/Antigravity: only where that provider can go back to the message - the server says canEdit
+  // (Codex: a turn the board knows, by thread/revert; Antigravity, 2026-12-28: a message the board knows what is before,
+  // by a branch of its session cut there). Copilot and Gemini have no way back, so nothing is offered that would only
+  // fail (2026-12-22)
+  if (otherProv(s.provider) && !it.canEdit) return;   // (any other too: only where the server says it can go back)
   if ((pics || it.images || it.imgAt) && !(features.editPics && Array.isArray(it.imgAt) && it.imgAt.length)) return;
   const b = el('button', 'edit-msg', '編輯'); b.type = 'button';
   b.title = s.provider === 'codex'
     ? '改這則訊息再送一次：正在進行的回覆會停下，Codex 退回到這則之前再送改好的字；退回成功後，這則和之後的內容會從看板紀錄拿掉'
+    : s.provider === 'antigravity'
+    ? '改這則訊息再送一次：正在進行的回覆會停下，Antigravity 從這則之前接出新的對話再送改好的字；接成功後，這則和之後的內容會從看板紀錄拿掉（原本那一段在 Antigravity 那邊還留著）'
     : '改這則訊息再送一次：正在進行的回覆會停下，對話從這則之前重來（同一個對話，之後的內容不再顯示，紀錄裡還在）';
   b.addEventListener('click', () => editMsg(m, it));
   m.prepend(b);
@@ -14469,7 +14478,9 @@ function editMsg(m, it) {
     }
     if (changed) drawPics();
   });
-  box.append(strip, ta, el('div', 'hint', '送出後，正在進行的回覆會停下，對話從這則之前接著跑。之後的內容不再顯示，紀錄裡還在。' + (onTouch() ? '' : 'Enter 送出、Shift+Enter 換行、Esc 取消。')), row);
+  // (Antigravity: the conversation goes on in a branch, and the board's log is cut once the branch is there - said as it is)
+  const agyEdit = (cur() || {}).provider === 'antigravity';
+  box.append(strip, ta, el('div', 'hint', (agyEdit ? '送出後，正在進行的回覆會停下，Antigravity 從這則之前接出新的對話接著跑。接成功後，這則和之後的內容會從看板紀錄拿掉；原本那一段在 Antigravity 那邊還留著。' : '送出後，正在進行的回覆會停下，對話從這則之前接著跑。之後的內容不再顯示，紀錄裡還在。') + (onTouch() ? '' : 'Enter 送出、Shift+Enter 換行、Esc 取消。')), row);
   m.textContent = ''; m.append(box); m.classList.add('editing');
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   const close = () => { m.textContent = ''; m.append(...was); m.classList.remove('editing'); };
@@ -14494,7 +14505,10 @@ function editMsg(m, it) {
     if (r.data.sessionId === active) await loadHistory(true); else openChat(r.data.sessionId);   // (in place: the same conversation, read again without the part gone back from)
     // Codex: the edit is sent, not done - Codex goes back first; that it did shows as the log cut (the reverted event), that
     // it did not as the error in the conversation, so nothing is claimed here before it happened
-    say(r.data.fromStart ? '已用改好的訊息重新開始這個對話' : r.data.waitsRevert ? '已送出，等 Codex 退回到這則之前；退回後舊的那幾則會從畫面拿掉，沒退回會在對話裡說明' : '已從這則之前重來');
+    // (Antigravity, 2026-12-28: the same, by a branch of its session - or a new session when it is the first message)
+    say(r.data.fromStart ? '已用改好的訊息重新開始這個對話'
+      : r.data.waitsRevert && r.data.provider === 'antigravity' ? (r.data.fresh ? '已送出，等 Antigravity 開出新的對話從頭來；開成功後舊的內容會從畫面拿掉，沒成功會在對話裡說明' : '已送出，等 Antigravity 從這則之前接出新的對話；接成功後舊的那幾則會從畫面拿掉，沒成功會在對話裡說明')
+      : r.data.waitsRevert ? '已送出，等 Codex 退回到這則之前；退回後舊的那幾則會從畫面拿掉，沒退回會在對話裡說明' : '已從這則之前重來');
   });
 }
 
@@ -17180,7 +17194,7 @@ function acctTable(d, cur, mo) {
 }
 
 // This month by provider (2026-12-11; as cards that filter the page, asked 2026-12-17: 「應該會變成篩選的卡片在上方呈現，
-// 而且如果都是0的話就不用出現」「如果只剩一種用量的話，也不用出現」): one card for each of Claude / Codex / Copilot / Gemini with any use
+// 而且如果都是0的話就不用出現」「如果只剩一種用量的話，也不用出現」): one card for each of Claude / Codex / Copilot / Gemini / Antigravity (2026-12-28) with any use
 // this month, pressed to have the page show that one; never added together (lib/provider-usage.js aggregates, the figures
 // ride along with /api/usage). Unknown is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0, and not
 // left out as 0 either.
@@ -17215,7 +17229,7 @@ function provCards(used, on) {
   }
   return g;
 }
-// who started a run: Copilot and Gemini do not say, Codex does (cc-statusline scripts/codex-usage.js)
+// who started a run: Copilot, Gemini and Antigravity do not say, Codex does (cc-statusline scripts/codex-usage.js)
 const OWN_SRC = { board: '看板上的對話', other: '看板以外的，或已從看板刪掉的' };
 const CODEX_SRC = { board: '看板上的對話', claude: 'Claude Code 裡叫的 Codex（審查、代工）', exec: 'codex exec 指令', terminal: '終端機的 Codex', other: '其他' };
 // The month's records against the conversations they were made from, as cc-statusline compared them (scripts/usage-check.js, once a
@@ -17228,7 +17242,7 @@ function checkLine(c) {
   if (!(c.compared > 0)) return el('div', 'quiet', '這個月的原始對話已被 Claude Code 清掉，' + sep(c.gone) + ' 則都無從比對。' + more);
   return el('div', 'quiet', '已跟原始對話紀錄逐則比對，' + sep(c.compared) + ' 則全部一致' + at + '。' + (c.gone > 0 ? '另有 ' + sep(c.gone) + ' 則的原始對話已被 Claude Code 清掉，無從比對。' : '') + more);
 }
-// The same for Codex, Copilot and Gemini (scripts/tool-check.js): counted a second way out of the tool's own logs, log by log (a conversation can have two)
+// The same for Codex, Copilot, Gemini and Antigravity (scripts/tool-check.js): counted a second way out of the tool's own logs, log by log (a conversation can have two)
 function toolCheckLine(c, name) {
   if (!c || !(c.runs > 0 || c.off > 0)) return null;
   const at = '（' + when(c.at) + ' 比對）', more = c.unread > 0 ? '有 ' + sep(c.unread) + ' 個紀錄檔這次讀不到，下次再比。' : '';
@@ -17238,7 +17252,7 @@ function toolCheckLine(c, name) {
   return el('div', 'quiet', '已跟 ' + name + ' 自己的紀錄逐份比對，' + sep(c.compared) + ' 份全部一致' + at + '。' + (c.gone > 0 ? '另有 ' + sep(c.gone) + ' 份已經不在了，無從比對。' : '') + more);
 }
 const checkOff = (c) => !!c && (c.low > 0 || c.missing > 0 || c.twice > 0);
-// The page for Codex, Copilot or Gemini: its figures, its conversations, and what they cover. No cost and no days: neither reports them
+// The page for Codex, Copilot, Gemini or Antigravity: its figures, its conversations, and what they cover. No cost and no days: neither reports them
 function provPage(box, r, cur, mo) {
   const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot', SRC = r.provider === 'codex' ? CODEX_SRC : OWN_SRC, chk = toolCheckLine(r.check, name), off = !!chk && r.check.off > 0;
   if (off) box.append(chk);

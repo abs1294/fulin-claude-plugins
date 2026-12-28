@@ -2,6 +2,19 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.22.0] - 2026-12-28
+### Added
+- **蒐集這台電腦上所有 Antigravity CLI（Google 的 `agy`）的用量。** `scripts/antigravity-usage.js --refresh` 讀 Antigravity 自己的對話資料庫，每月一份 token 與訊息數，寫在 `usage-data/antigravity/`，格式跟 Gemini 那份相同。不只看板上開的，這台電腦上每一個 Antigravity 對話都算。不含對話文字、不估金額。
+  - `in` 包含從快取讀的 token（另列在 `cached`），所以 `tokens` 就是 Antigravity 自己回報的合計。拿同一個對話連跑三輪的回報（24,535、49,759、25,144）逐輪對過，相同。
+  - 不動 Antigravity 的檔：把資料庫複製到暫存資料夾再讀，讀完就刪。只讀有變的對話。
+  - 讀不懂的對話（Antigravity 改版、資料不完整）這次不算，在結果的 `failed` 回報幾個，不會寫出猜的數字。
+  - 要 Node 22.13 以上。版本不夠時不讀，結果裡寫明原因，以前算過的數字留著。
+  - **從別的對話分岔出來的對話不重複算。** 看板的「編輯重送」會請 Antigravity 從原對話接出一個新對話；新對話的資料庫一開始就帶著原對話到分岔點為止的步驟（逐位元組相同）。每個步驟都記著是哪個對話做的，所以只算自己做的，複製來的留給原對話那一份算。拿 4 個一個接一個分岔出來的真對話量過：實際 6 則訊息、150,531 tokens（Antigravity 自己逐輪回報的合計），一個檔一個檔全算會變成 10 則、249,709；修正後是 6 則、150,531。這台電腦 30 個對話、19 則訊息，兩種讀法每個對話都對得上。原對話在被讀到之前就從 Antigravity 那邊清掉的話，複製來的那一段哪裡都不會算到。
+  - 每一則送出的訊息都算一次 `turns`；Gemini 那份會扣掉指令，這裡沒有扣（不讀訊息文字就分不出來）。
+  - 只在 Windows、agy 1.6.4 上實測過，而且當時的對話都不是從終端機互動畫面開的。macOS、Linux 的資料夾位置是照 `agy` 的說明推的，沒有實跑。子對話（一個對話再開出去的對話）這台電腦沒有樣本，算法是照欄位名稱推的：token 算進最上層的對話。
+  - 讀這一份的畫面：看板 0.110.0 起戰情室的「Antigravity」卡片。狀態列不顯示它。
+- **Antigravity 也每天自動對帳。** 跟 Codex、Copilot、Gemini 一樣一天一次：用資料庫裡另一張表把每個對話再算一次，對不上的先自動重讀，還對不上才寫進 `usage-data/antigravity/check.json`。
+
 ## [1.21.0] - 2026-12-27
 ### Added
 - **查得到 Antigravity（Google 的 `agy`）的剩餘額度。** 有人請它查時（看板額度卡的 ↻、看板上 Antigravity 對話每一輪結束），它跑 Antigravity 自己的 `agy usage`，把「每週額度剩多少、什麼時候重置」寫進 `antigravity-limits.json`，格式跟 Codex 那份相同。

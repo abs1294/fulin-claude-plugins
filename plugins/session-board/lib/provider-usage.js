@@ -1,5 +1,5 @@
 'use strict';
-// Per-provider usage by month for the war room (2026-12-11): Claude / Codex / Copilot / Gemini in
+// Per-provider usage by month for the war room (2026-12-11): Claude / Codex / Copilot / Gemini / Antigravity in
 // separate rows, never added together. The boundary is docs/data-boundary.md in cc-statusline
 // ("non-Claude provider usage"): the board only ever counts runs it started itself, from the
 // figures those runs reported - no rollout files, no new raw collection, no pricing.
@@ -16,10 +16,10 @@
 //             and per-call tokens added only when a call actually reported them.
 //   Gemini  - like Codex (2026-12-18): a resumed run's stats may be the session's running
 //             total (unverified), so replace and leave the positive difference; never over.
-//   Antigravity - like Gemini (2026-12-27, the fifth provider): the conversation's own cumulative figure
-//             only (agyUsage in lib/chat.js). It has no row in aggregate() below: a war-room row is a
-//             widening of docs/data-boundary.md that has not been asked for.
-// With a cc-statusline that collects them, all three are every run on this computer instead (toolMonth): the buckets are what is shown without.
+//   Antigravity - Gemini's shape (2026-12-27, the fifth provider), but each turn's report is that turn's own, so it
+//             is added (noteAntigravity). Its row in aggregate() since 2026-12-28 (asked: the war room is to have
+//             Antigravity as it has the others).
+// With a cc-statusline that collects them, all four are every run on this computer instead (toolMonth): the buckets are what is shown without.
 // Cumulative usage from before there were buckets cannot be told apart by month: aggregate()
 // calls it unknown for a month it could belong to, instead of dumping it into this month or
 // pretending it is 0. Claude's row is not computed here from anything new: the caller passes
@@ -163,11 +163,11 @@ const sumBuckets = (u, f) => Object.values(monthsOf(u)).reduce((n, b) => n + (b 
 
 // convs: the board's conversations (channels.list()); claudeTotal: the month's {tok, n} from
 // cc-statusline's records as lib/monthly.js already added them up, or null when there is none.
-// -> {month, rows: [claude, codex, copilot, gemini]}; each row's figures are numbers, or null for
+// -> {month, rows: [claude, codex, copilot, gemini, antigravity]}; each row's figures are numbers, or null for
 // unknown, with *Partial saying the number is only the part that was reported / attributable.
-// codexAll, copilotAll, geminiAll: every run of the month on this computer, cc-statusline's file (toolMonth below); none: the board's own only.
+// codexAll, copilotAll, geminiAll, antigravityAll: every run of the month on this computer, cc-statusline's file (toolMonth below); none: the board's own only.
 // noTokens: turns the tool itself wrote no token count for (null: not told) - used something, and are in no figure.
-function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll) {
+function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll, antigravityAll) {
   const list = Array.isArray(convs) ? convs : [];
   const [y, m] = String(ym || '').split('-').map(Number);
   const from = new Date(y, m - 1, 1).getTime(), to = new Date(y, m, 1).getTime();
@@ -286,39 +286,54 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll) {
   // Gemini: the codex shape (replace, difference in the month). Its token figure is the
   // reported total when there is one (prompt + candidates + thoughts, as Gemini counts
   // it), else input + output + thoughts - cached is part of input either way.
-  const gemini = row('gemini');
-  {
-    const tokOf = (x) => (num(x && x.total) > 0 ? num(x.total) : num(x && x.input) + num(x && x.output) + num(x && x.thoughts));
+  // (one reading of that shape for the two that have it: Gemini, and Antigravity below)
+  const geminiTok = (x) => (num(x && x.total) > 0 ? num(x.total) : num(x && x.input) + num(x && x.output) + num(x && x.thoughts));
+  const geminiShaped = (provider, usageOf, tokOf = geminiTok) => {
+    const r = row(provider);
     let tok = 0, turns = 0, unknownTok = false, unknownTurns = false;
     for (const c of list) {
-      if (!c || c.provider !== 'gemini' || !c.geminiUsage) continue;
-      const u = c.geminiUsage, b = bucketOf(u, ym);
+      if (!c || c.provider !== provider || !usageOf(c)) continue;
+      const u = usageOf(c), b = bucketOf(u, ym);
       if (b) {
         tok += tokOf(b); turns += num(b.turns);
-        if (num(b.turns) > 0) { gemini.conversations++; gemini.list.push(conv(c, tokOf(b), b)); }
+        if (num(b.turns) > 0) { r.conversations++; r.list.push(conv(c, tokOf(b), b)); }
       }
       const legacyTok = tokOf(u) - sumBuckets(u, tokOf);
       const legacyTurns = num(u.turns) - sumBuckets(u, (x) => num(x.turns));
       if ((legacyTok > 0 || legacyTurns > 0) && legacyMayBelong(c, from, to)) {
-        gemini.legacy++;
+        r.legacy++;
         if (legacyTok > 0) unknownTok = true;
         if (legacyTurns > 0) unknownTurns = true;
       }
     }
     const t = figure(tok, unknownTok), n = figure(turns, unknownTurns);
-    Object.assign(gemini, {
+    return Object.assign(r, {
       tokens: t.value, tokensPartial: t.partial, turns: n.value, turnsPartial: n.partial,
     });
-  }
+  };
+  const gemini = geminiShaped('gemini', (c) => c.geminiUsage);
 
   takeAll(gemini, geminiAll, (c) => c.geminiSessionId, { board: true });
 
-  codex.list.sort(byTokens); copilot.list.sort(byTokens); gemini.list.sort(byTokens);
-  return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini] };
+  // Antigravity (2026-12-28): the same shape (lib/antigravity.js usageOf fills it, cached inside input), its tokens read
+  // its own way: each turn's figures are added (noteAntigravity), agy's total is input + output (thoughts are part of
+  // the output - measured, lib/antigravity.js usageOf), and a turn that reported figures without a total adds none to
+  // the total - so the larger of the two is taken: equal when every turn said its total, and not short of the turns
+  // that did not. Its month buckets are as old as its figures (from the first version that ran it), so nothing of it is
+  // from before there were buckets. Like Copilot and Gemini it does not say who started a run: the board knows its own
+  // by the session id (after 編輯重送 that is the branch's - the part gone back from stays a session of agy's the board
+  // no longer has, and reads as one of the others).
+  const antigravity = geminiShaped('antigravity', (c) => c.agyUsage, (x) => Math.max(num(x && x.total), num(x && x.input) + num(x && x.output)));
+  takeAll(antigravity, antigravityAll, (c) => c.agySessionId, { board: true });
+
+  codex.list.sort(byTokens); copilot.list.sort(byTokens); gemini.list.sort(byTokens); antigravity.list.sort(byTokens);
+  return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini, antigravity] };
 }
 
-// cc-statusline's month of every Codex / Copilot / Gemini run (its public files), brought up to date first: by its own collector,
+// cc-statusline's month of every Codex / Copilot / Gemini / Antigravity run (its public files), brought up to date first: by its own collector,
 // at most once a minute unless forced. No such collector (an older cc-statusline) or no file: null, and the board's own is shown.
+// (Antigravity's, 2026-12-28: scripts/antigravity-usage.js --refresh and <usage-data>/antigravity/<yyyy-mm>.json + check.json,
+// in Gemini's shape - cc-statusline's docs/data-boundary.md. A cc-statusline from before it has no such script: null.)
 // check: how that month compared with the tool's own logs (cc-statusline scripts/tool-check.js, once a day); null: not compared yet.
 const fs = require('fs'), os = require('os'), path = require('path');
 const USAGE = () => path.join(os.homedir(), '.claude', 'usage-data');
@@ -339,7 +354,7 @@ async function toolMonth(name, ym, force, o = {}) {
     return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? Object.assign(j, { check: monthCheck(path.join(name, 'check.json'), ym) }) : null;
   } catch (e) { return null; }
 }
-const codexMonth = (ym, force, o) => toolMonth('codex', ym, force, o), copilotMonth = (ym, force, o) => toolMonth('copilot', ym, force, o), geminiMonth = (ym, force, o) => toolMonth('gemini', ym, force, o);
+const codexMonth = (ym, force, o) => toolMonth('codex', ym, force, o), copilotMonth = (ym, force, o) => toolMonth('copilot', ym, force, o), geminiMonth = (ym, force, o) => toolMonth('gemini', ym, force, o), antigravityMonth = (ym, force, o) => toolMonth('antigravity', ym, force, o);
 
 // How the month's Claude records compared with the conversations they were made from (cc-statusline compares them once a day,
 // scripts/usage-check.js): {at, records, compared, gone, low, missing, twice, tok, cost, ...}, or null: not compared yet.
@@ -351,4 +366,4 @@ function monthCheck(file, ym) {
   } catch (e) { return null; }
 }
 
-module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, emptyAntigravity, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, noteAntigravity, aggregate };
+module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, antigravityMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, emptyAntigravity, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, noteAntigravity, aggregate };

@@ -12,7 +12,7 @@
 // A transcript is read again when it changed; all of them when a month's records add up to less than the last time.
 //   node usage-check.js            at most once a day (all-usage-refresh.js starts it)
 //   node usage-check.js --now      now; --full: every transcript. Prints one line {ok, at, read, fixed, bad, error?, tools}
-// Codex, Copilot and Gemini after it, each to its own file: tool-check.js
+// Codex, Copilot, Gemini and Antigravity after it, each to its own file: tool-check.js
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 const { Worker, isMainThread, workerData, parentPort } = require('worker_threads');

@@ -300,6 +300,8 @@ const isConverted = (provider) => CONVERTED_PROVIDERS.includes(provider);
 // kind (none was seen from agy), so their count is unknown - not a 0.
 const COUNTS_COMPACTIONS = ['codex', 'copilot'];
 // ... that have no developer-instructions slot: the conversation's role rides in the first prompt a session gets.
+// (Antigravity, 2026-12-28: in the system prompt its session is opened with, where agy says it takes one - promptFor
+// in _turnRunBody; in the prompt only where it does not, or for a role the session was not opened with.)
 const ROLE_IN_PROMPT = ['copilot', 'gemini', 'antigravity'];
 // The ACP wire (Gemini CLI, Antigravity's agy): one path in _turnRunBody (onAcp), asking the provider's half by these
 // names. Gemini's half is its module's functions and the words its turns have always said; Antigravity's is its
@@ -513,6 +515,10 @@ class Channels {
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage (credits unknown unless reported), and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage as reported, and the same unstick marker
       agySessionId: c.agySessionId || undefined, agyUsage: c.agyUsage || undefined, agyAccess: c.agyAccess || undefined,   // an Antigravity conversation's: the same three
+      // ... and for 編輯重送 and the role (2026-12-28): agyTip {sid, step} - the last turn its session was sent and the id of one
+      // of that turn's steps ('' when it said none), what the next message's branch point is read from; agySys {sid,
+      // role} - the role that session's system prompt was opened with (session/new's append; a branch inherits it)
+      agyTip: c.agyTip || undefined, agySys: c.agySys || undefined,
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
       // kept across a restart so a handed-off conversation is not handed off again
@@ -1547,6 +1553,10 @@ class Channels {
       model: () => (c.boardInternal ? '' : c.model && /^gemini-[A-Za-z0-9._-]{1,70}$/.test(c.model) ? c.model : Portability.antigravityModel(this.homeDir, c.cwd, this.portabilityModelMap() || {})),
       normalize: (e, pending) => Antigravity.normalizeAcp(e, pending), flush: (pending) => Antigravity.flushPending(pending),
       spawnPlan: Antigravity.spawnPlan, isQuotaError: Antigravity.isQuotaError, idField: 'agySessionId', accessField: 'agyAccess',
+      // fork (2026-12-28): 編輯重送 goes on in a branch of the session (session/fork), each message is given the branch
+      // point before it (agyAt), and the role rides in the system prompt a session is opened with - asked of this
+      // provider alone, by the names lib/antigravity.js has for them
+      fork: true,
     };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
@@ -1903,12 +1913,25 @@ class Channels {
       // It carries its message: a stop tells it unsent right there, ahead of what queued behind it, under the id it
       // queued with - the one place a stopped message is told, so never twice and never out of order
       const ticket = c._proxy = { cancelled: false, msg: { id: qid || crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now() } };
+      // 編輯重送 riding this turn (c.revertBefore, set by /api/rewind just before it sent this message): the turn that
+      // takes it is this one. /api/rewind was answered before the hook was (this path is not synchronous), so a turn
+      // that never starts - stopped in its hook, refused by it, its conversation closed - lets the edit go here; left
+      // behind, the next message of any kind would go back in its place and cut the log (2026-12-28).
+      const edit = c.revertBefore || null;
+      const dropEdit = (say) => {
+        if (!edit || c.revertBefore !== edit) return;
+        c.revertBefore = undefined;
+        if (say) { const said = '改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000); this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said }); }
+        this._save();
+      };
       return this._proxyPrompt(c, text).then((proxy) => {
         if (c._proxy === ticket) c._proxy = null;
-        if (this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
+        if (this.map.get(c.sessionId) !== c) { dropEdit(false); return { blocked: true, error: '對話已關閉' }; }
         // stopped while its hook ran: already told unsent by stop() - nothing more here, and the caller goes no further
-        if (ticket.cancelled) return { blocked: true, cancelled: true, error: '已停止，這一則沒有送出' };
-        return this._turnRunBody(c, bin, text, yours, proxy, imgFiles);
+        if (ticket.cancelled) { dropEdit(false); return { blocked: true, cancelled: true, error: '已停止，這一則沒有送出' }; }
+        const r = this._turnRunBody(c, bin, text, yours, proxy, imgFiles);
+        if (r && r.blocked) dropEdit(true);
+        return r;
       });
     }
     return this._turnRunBody(c, bin, text, yours, { contexts: [] }, imgFiles);
@@ -2002,7 +2025,10 @@ class Channels {
     c.hookContext = [];
     // CLAUDE.local.md that could not ride in a tracked mirror (phase 2):
     // injected once, on this conversation's first prompt for the provider.
-    if (!c.localInjected && !c.boardInternal && isConverted(c.provider)) {
+    // (編輯重送 of an Antigravity conversation's first message opens a new session - c.revertBefore, still there at this
+    // point, says so: that session's first prompt carries it again, as it carries the role again. review 2026-12-28)
+    const editNew = c.provider === 'antigravity' && !!c.revertBefore && c.revertBefore.agyAt === 'new';
+    if ((!c.localInjected || editNew) && !c.boardInternal && isConverted(c.provider)) {
       try {
         const local = Portability.localInjection(this.homeDir, c.cwd, c.provider);
         if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
@@ -2014,14 +2040,25 @@ class Channels {
     const roleNow = c.agent && !c.boardInternal ? this.roleText(c) : '';   // read once a turn: Codex's developer instructions use the same text (sendThread)
     const roleWord = ROLE_IN_PROMPT.includes(c.provider) ? roleNow : '';
     if (c.agent && !c.boardInternal && !roleNow) this._noticeOnce(c, '這個對話選的角色「' + c.agent + '」找不到設定檔或內容是空的，' + ad.word + ' 這一輪照一般方式回答，沒有套角色。');
-    let roleGiven = null;   // the session this turn's prompt carried the role to
+    // Antigravity (2026-12-28): where agy says it takes a system prompt append, the role is given there as the session is
+    // opened (session/new - sessionOf below) and stays with the session and with every branch of it (measured), so it
+    // is not put in a message of that session again (c.agySys: the role that session was opened with). A role the
+    // session was not opened with - chosen since, or an agy that takes no append - rides in the message as ever; over
+    // another role the session already has, the words say that it takes that one's place (an append cannot be taken
+    // back, only added to).
+    let roleGiven = null;   // the session this turn's prompt carried the role to (or whose system prompt has it)
     // How to say which files it hands over (Claude has it in its system prompt): in front of the first prompt a session
     // gets, once, as the role is. For Codex too - its developer instructions would take the place of the user's own in config.toml.
     let noteGiven = null;
     const promptFor = (sessionId) => {
-      const give = !!roleWord && c.roleFor !== c.agent + '|' + String(sessionId || '');
-      if (give) roleGiven = String(sessionId || '');
-      const all = give ? ['<agent-role>\n' + roleWord.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(contexts) : contexts;
+      const sid = String(sessionId || ''), key = c.agent + '|' + sid;
+      const sys = ad.fork && c.agySys && c.agySys.sid === sid ? String(c.agySys.role || '') : '';   // the role this session's system prompt has
+      const inSys = !!roleWord && !!sys && sys === c.agent;
+      const give = !!roleWord && c.roleFor !== key && !inSys;
+      if (give || (inSys && c.roleFor !== key)) roleGiven = sid;   // (in the system prompt: counted as given once a turn of the session ends well, as a role in a message is)
+      const before = give && ad.fork && !!sid && ((!!sys && sys !== c.agent) || (typeof c.roleFor === 'string' && c.roleFor.endsWith('|' + sid) && c.roleFor !== key));
+      const roleSaid = (before ? '（這取代先前的角色設定：先前給你的角色從這一則起不再適用，改照下面這個角色。）\n\n' : '') + roleWord;
+      const all = give ? ['<agent-role>\n' + roleSaid.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(contexts) : contexts;
       // (a command, /x, is only one at the very start: told with the next message)
       const tell = !c.boardInternal && !/^\s*\//.test(String(text)) && c.deliverFor !== String(sessionId || (ad.idField && c[ad.idField]) || '-');
       if (tell) { noteGiven = String(sessionId || ''); this._told(c); }
@@ -2083,7 +2120,13 @@ class Channels {
     // (endEdit) - on 'sent' that Codex may already have gone back. c._revertBusy keeps a second edit out meanwhile (/api/rewind);
     // it holds this turn's own token, so a turn ending late never frees the lock a later edit holds. Taken here, just
     // before the spawn: anything that throws earlier leaves revertBefore for /api/rewind to clear (its send failed).
-    const rv = c.provider === 'codex' && c.revertBefore && c.revertBefore.turnId ? c.revertBefore : null;
+    // Antigravity (2026-12-28): the same contract by another road - there is no going back in a session, so the turn opens
+    // a branch of it cut just before the edited message (session/fork at rv.agyAt, a step of the turn before it) and the
+    // conversation goes on in the branch; the very first message of a session ('new') opens a new session instead. The
+    // log is cut, and the conversation pointed at the new session, only once agy has answered with it. Until then
+    // nothing of the original is touched - a branch asked for and never answered changes nothing the board keeps (the
+    // original session is not altered by a branch: measured), so there is no "did it go back?" to ask next time.
+    const rv = c.revertBefore && ((c.provider === 'codex' && c.revertBefore.turnId) || (c.provider === 'antigravity' && c.revertBefore.agyAt)) ? c.revertBefore : null;
     c.revertBefore = undefined;
     let rvState = rv ? 'wait' : '';
     const rvTok = rv ? {} : null;
@@ -2796,6 +2839,9 @@ class Channels {
     const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
     let copilotUnstick = false, acpUnstick = false, acpCaps = null, wantSessionId = '';
     let acpMcp, acpModel = '';   // ACP: the MCP servers handed to this turn's session (read once a turn), the model it is being switched to
+    // acpNew: the session asked for is a new one (session/new), not one come back to; sysAsked: the role its system prompt
+    // is opened with ('' none); forkServers: the MCP servers the original was loaded with, handed to its branch too
+    let acpNew = false, sysAsked = '', forkServers = null;
     // A collaboration member's board messaging tool for Copilot/Gemini/Antigravity
     // (lib/collabrelay.js): fetched once per turn, rides session params.
     let collabEntryCache;
@@ -2972,7 +3018,46 @@ class Channels {
         const http = !!(acpCaps && acpCaps.mcpCapabilities && acpCaps.mcpCapabilities.http === true);
         const dropped = A.mcpDropped ? A.mcpDropped(acpMcp, http) : [];
         if (dropped.length) this._noticeOnce(c, 'MCP「' + dropped.join('、') + '」這一輪沒有交給 ' + W + '：這個版本的 ' + W + ' 沒有說它接 HTTP 連線的 MCP。');
-        return A.sessionParams(Object.assign({}, o, { mcp: acpMcp, http }));
+        // the role, in the system prompt of a session being opened - where this agy says it takes one (lib/antigravity.js
+        // sessionParams puts it in session/new's params only; a session come back to is sent none)
+        const systemAppend = ad.fork && roleNow && A.takesSystemAppend(acpCaps) ? roleNow : '';
+        const sp = A.sessionParams(Object.assign({}, o, { mcp: acpMcp, http, systemAppend }));
+        if (!sp.sessionId) sysAsked = sp._meta ? String(c.agent || '') : '';
+        return sp;
+      };
+      const openSession = (sp) => { acpNew = !sp.sessionId; rpcRequest(acpNew ? 'session/new' : 'session/load', sp); };
+      // 編輯重送 that cannot go on (the original would not come back, the branch was refused): the edited words were
+      // never sent - out of the log, which is still what it was before the edit, and handed back in the error; the
+      // conversation still points at its session. said: agy's own words, for reading a used-up quota off them.
+      const editFail = (why, said) => {
+        const at = userAt(); rvState = 'done'; freeEdit();
+        if (at >= 0) { c.log.splice(at, 1); this._save(); }
+        rpcFail(String(why).replace(/[。.]\s*$/, '') + '。改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000), said);
+      };
+      // ... and one that did: agy answered with the session the conversation goes on in (nid - the branch, or for the
+      // first message a new session). Only now is the conversation pointed at it and the board's log cut, from the edited
+      // message up to this turn's own; this turn's message takes the edited one's place, branch point and all.
+      const editDone = (nid, fresh) => {
+        rvState = 'done'; freeEdit();
+        c[idF] = nid;
+        c.agyTip = fresh ? undefined : { sid: nid, step: rv.agyAt };   // the branch ends with the turn that step is in
+        if (fresh) c.ctxInfo = undefined;   // a new session: the old one's context is not its
+        const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
+        if (at >= 0 && from >= 0 && from < at) this._ungive(c, c.log.splice(from, at - from));
+        else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；' + W + ' 那邊已經從你改的那一則之前接著跑。');
+        const now = userAt(); if (now >= 0) c.log[now].agyAt = fresh ? 'new' : rv.agyAt;
+        this._save();
+        this._emit(c, { type: 'reverted' });   // the page reads the log again now, without the part gone back from
+      };
+      // the session is open (come back to, new, or a branch): its model where one is to be set, then the mode, then the prompt
+      const afterOpen = (r) => {
+        const seenModel = (r.models && r.models.currentModelId) || r.model || '';
+        if (typeof seenModel === 'string' && seenModel) c.modelSeen = seenModel.slice(0, 80);
+        // Antigravity: the model, before the mode (session/set_model {sessionId, modelId} answers {} - measured; a
+        // model it does not have: -32602 "Unknown model ID"). Not asked when the session is on it already.
+        try { acpModel = ad.model ? String(ad.model() || '') : ''; } catch (e) { acpModel = ''; }
+        if (acpModel && acpModel !== seenModel) { rpcStage = 'model'; rpcArm(); rpcRequest('session/set_model', { sessionId: rpcSessionId, modelId: acpModel }); }
+        else acpMode();
       };
       // after the session is open (and its model set, where one is): the mode, then the prompt
       const acpMode = () => {
@@ -3004,6 +3089,8 @@ class Channels {
       }
       if (msg.method === 'session/update') {
         if (rpcStage !== 'prompt') return;   // session/load replays history; not drawn again
+        // a step of this turn, by agy's own id for it: what the next message's branch is cut at (編輯重送 - agyTip)
+        if (ad.fork) { const st = A.stepOf(msg.params); if (st && c.agyTip && c.agyTip.sid === rpcSessionId && c.agyTip.step !== st) { c.agyTip = { sid: rpcSessionId, step: st }; this._save(); } }
         const evs = A.normalizeAcp(msg.params, pending);
         applyEvents(evs);   // usage-update included: it is the context gauge's source (2026-12-22)
         return;
@@ -3015,14 +3102,28 @@ class Channels {
         return;
       }
       if (msg.id === undefined || msg.id === null || msg.id !== rpcExpect) return;
+      // An answer to a step before the prompt - opening the session, the branch, the model, the mode - that comes after this
+      // turn was ended (the wait ran out, it failed) and before the process is gone: none of it is taken, whichever step it
+      // is (a mode's went on to the prompt: nothing sent, stdin closed, and the branch point cleared as if it had been). The error already said the log and the session are as they
+      // were - an edit's branch or new session coming now cut the log and pointed the conversation at it all the same, the
+      // edited words left in the log and never sent (review 2026-12-28; Codex's revertDone does not go on after a result either).
+      if (sawResult && rpcStage !== 'prompt') return;
       if (msg.error) {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
+        // 編輯重送: the original would not come back, the new session would not open, or the branch was refused - the edit
+        // is not sent as if it were an ordinary message in some other session, and the session id is left as it is
+        if (rv && rvState !== 'done' && rpcStage === 'session') {
+          editFail(A.signedOutError(why) ? W + ' 還沒登入（到 設定 →「帳號」登入後再編輯一次）'
+            : acpNew ? W + ' 沒有開出新的對話（' + why.slice(0, 200) + '）' : W + ' 接不回原本的對話（' + why.slice(0, 200) + '），沒辦法從你改的那一則之前分岔', why);
+          return;
+        }
+        if (rpcStage === 'fork') { editFail(W + ' 沒能從你改的那一則之前分岔：' + A.forkFailText(why), why); return; }
         // an id from the stream-json era may not load over ACP: fresh once
         if (rpcStage === 'session' && c[idF] && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
           retriedStart = true; c[idF] = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
           this._noticeOnce(c, W + ' 以前的對話接不回來了，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session/new', sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
+          openSession(sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
           return;
         }
         // the model it was to be switched to is not one this agy has (the mapping in the settings names it): said,
@@ -3044,26 +3145,80 @@ class Channels {
       if (rpcStage === 'initialize') {
         rpcStage = 'session'; rpcArm();
         acpCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
+        if (rv) {
+          // 編輯重送 (Antigravity): what would stop the edited words after the cut is looked at before anything is cut -
+          // its pictures gone, or an agy that takes none
+          if ((imgFiles || []).some((f) => !fs.existsSync(f))) { editFail('這則訊息的圖片檔案不見了'); return; }
+          const noPics = (imgFiles || []).length ? A.imageRefusal(acpCaps) : '';
+          if (noPics) { editFail(noPics); return; }
+          // the first message of its session: nothing before it to branch from - a new session, in the same conversation
+          if (rv.agyAt === 'new') { wantSessionId = ''; openSession(sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() })); return; }
+          // any other: the original is come back to first (session/load), then branched in this same process
+          const sp = sessionOf({ sessionId: rv.sid, cwd: c.cwd, mcpEntry: collabEntry() });
+          if (!sp.sessionId || rv.sid !== c[idF]) { editFail('這個對話現在接的已經不是你編輯時的那個 ' + W + ' 對話，沒辦法從你改的那一則之前分岔'); return; }
+          if (acpCaps && acpCaps.loadSession === false) { editFail('這個 ' + W + ' 版本不支援接回以前的對話，沒辦法從你改的那一則之前分岔'); return; }
+          wantSessionId = sp.sessionId; forkServers = sp.mcpServers;
+          openSession(sp);
+          return;
+        }
         const sp = sessionOf({ sessionId: c[idF], cwd: c.cwd, mcpEntry: collabEntry() });
         wantSessionId = sp.sessionId || '';
         if (c[idF] && !wantSessionId) this._noticeOnce(c, W + ' 以前的對話編號看板存不下來，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
         if (wantSessionId && acpCaps && acpCaps.loadSession === false) {
           wantSessionId = ''; c[idF] = ''; this._save();
           this._noticeOnce(c, '這個 ' + W + ' 版本不支援接回以前的對話，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
-          rpcRequest('session/new', sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
-        } else rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
+          openSession(sessionOf({ cwd: c.cwd, mcpEntry: collabEntry() }));
+        } else openSession(sp);
       } else if (rpcStage === 'session') {
         rpcSessionId = String(r.sessionId || c[idF] || '');
+        if (rv && rvState === 'wait') {
+          if (rv.agyAt === 'new') {
+            // the new session is there: the conversation goes on in it, from the start
+            const nid = typeof r.sessionId === 'string' ? r.sessionId : '';
+            if (!nid || nid === rv.sid || !A.sessionParams({ sessionId: nid }).sessionId) { editFail(W + ' 開了新的對話，但沒有回報看板存得下來的對話編號'); return; }
+            rpcSessionId = nid; editDone(nid, true);
+          } else {
+            // the original came back: its branch, cut after the turn before the edited message (rv.agyAt, a step of that turn)
+            if (acpNew || rpcSessionId !== rv.sid) { editFail(W + ' 回來的不是原本那個對話，沒辦法從你改的那一則之前分岔'); return; }
+            const fp = A.forkParams({ sessionId: rpcSessionId, cwd: c.cwd, mcpServers: forkServers, messageId: rv.agyAt });
+            if (!fp) { editFail('看板記下的分岔點（' + String(rv.agyAt).slice(0, 40) + '）送不出去'); return; }
+            rpcStage = 'fork'; rvState = 'sent';
+            rpcArm(REVERT_WAIT_MS, W + ' ' + Math.round(REVERT_WAIT_MS / 1000) + ' 秒沒有回覆分岔的要求，這一輪先結束');
+            rpcRequest('session/fork', fp);
+            return;
+          }
+        }
         if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, W + ' 回來的不是以前那個對話，這一則從新的 ' + W + ' 對話開始，它不會記得前面聊過的內容。');
         if (rpcSessionId && A.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c[idF] !== rpcSessionId) { c[idF] = rpcSessionId; this._save(); } }
         else if (rpcSessionId) this._noticeOnce(c, W + ' 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
-        const seenModel = (r.models && r.models.currentModelId) || r.model || '';
-        if (typeof seenModel === 'string' && seenModel) c.modelSeen = seenModel.slice(0, 80);
-        // Antigravity: the model, before the mode (session/set_model {sessionId, modelId} answers {} - measured; a
-        // model it does not have: -32602 "Unknown model ID"). Not asked when the session is on it already.
-        try { acpModel = ad.model ? String(ad.model() || '') : ''; } catch (e) { acpModel = ''; }
-        if (acpModel && acpModel !== seenModel) { rpcStage = 'model'; rpcArm(); rpcRequest('session/set_model', { sessionId: rpcSessionId, modelId: acpModel }); }
-        else acpMode();
+        if (ad.fork) {
+          // a session just opened has nothing in it, and the system prompt it was opened with; one come back to is as its
+          // last turn left it (agyTip). This turn's message is given what is before it - what 編輯重送 of it would branch
+          // at: 'new' (nothing: a new session), a step of the turn before, 'none' (that turn said no step id) - or left
+          // without one when the board does not know (a session from before it kept any)
+          // (a session that is not the one come back to - new, or another id answered: none of the earlier messages is in
+          // it, so none of them keeps a branch point: a step id of the old session would cut this one somewhere else)
+          const other = acpNew || (!!wantSessionId && rpcSessionId !== wantSessionId);
+          if (acpNew) c.agySys = sysAsked ? { sid: rpcSessionId, role: sysAsked } : undefined; else if (other) c.agySys = undefined;
+          if (other) c.agyTip = undefined;
+          const at = userAt();
+          if (other) for (let k = 0; k < (at >= 0 ? at : (c.log || []).length); k++) if (c.log[k] && c.log[k].agyAt) delete c.log[k].agyAt;
+          if (at >= 0 && !rv) {
+            const v = acpNew ? 'new' : c.agyTip && c.agyTip.sid === rpcSessionId ? (c.agyTip.step || 'none') : '';
+            if (v) c.log[at].agyAt = v; else delete c.log[at].agyAt;
+          }
+          this._save();
+        }
+        afterOpen(r);
+      } else if (rpcStage === 'fork') {
+        // the branch: a new session holding the original up to the turn before the edited message. The conversation goes
+        // on in it - its model, its mode and the prompt are this new session's from here (rpcSessionId)
+        const nid = typeof r.sessionId === 'string' ? r.sessionId : '';
+        if (!nid || nid === rpcSessionId || !A.sessionParams({ sessionId: nid }).sessionId) { editFail(W + ' 分岔後沒有回報看板存得下來的新對話編號'); return; }
+        const old = rpcSessionId; rpcSessionId = nid;
+        if (c.agySys && c.agySys.sid === old) c.agySys = { sid: nid, role: c.agySys.role };   // the branch inherits the original's system prompt (measured)
+        editDone(nid, false);
+        afterOpen(r);
       } else if (rpcStage === 'model') {
         c.modelSeen = acpModel.slice(0, 80); this._save();
         acpMode();
@@ -3088,6 +3243,8 @@ class Channels {
       if ((imgFiles || []).length && images.length < imgFiles.length) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 ' + W + ' 沒看到圖卻照做。請重新附圖再送。'); return; }
       const noImages = images.length ? A.imageRefusal(acpCaps) : '';   // (Gemini: refused only when it says it takes none; Antigravity: sent only when it says it takes them)
       if (noImages) { rpcFail(noImages); return; }
+      // (from here the session has this turn in it: until one of its steps says its id, there is none to branch at)
+      if (ad.fork) { c.agyTip = { sid: rpcSessionId, step: '' }; this._save(); }
       rpcRequest('session/prompt', A.promptParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images }));
     };
     const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'acp') onAcp(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
@@ -3144,8 +3301,14 @@ class Channels {
       const at = userAt(); if (at >= 0) c.log.splice(at, 1);
       // sent and not answered: Codex may have gone back. Remembered, and the next turn of this conversation asks Codex
       // first (settleUnsure) - an edit made again now would go back to a turn that may be gone already
-      if (rvState === 'sent') c.revertUnsure = { turnId: String(rv.turnId), atId: rv.atId, upToId: rvUpTo || undefined };
-      const said = (rvState === 'sent'
+      // (Antigravity: nothing to be unsure of - a branch asked for and not answered leaves the original session, which
+      // the conversation still points at, as it was; at most a branch nobody uses is left in agy's own list)
+      if (rvState === 'sent' && rv.turnId) c.revertUnsure = { turnId: String(rv.turnId), atId: rv.atId, upToId: rvUpTo || undefined };
+      const said = (rv.agyAt
+        ? (rvState === 'sent'
+          ? '分岔的要求已經送給 Antigravity，但還沒等到回覆這一輪就結束了。原本的對話不受分岔影響，看板的紀錄和對話都維持原本的內容，改過的訊息沒有送出。你改的字：'
+          : '還沒從你改的那一則之前接出新的 Antigravity 對話這一輪就結束了，改過的訊息沒有送出，對話維持原本的內容。你改的字：')
+        : rvState === 'sent'
         ? '退回的要求已經送給 Codex，但還沒等到回覆這一輪就結束了，現在還不知道 Codex 那邊有沒有退回；看板的紀錄先不動，改過的訊息沒有送出。下一次這個對話開始時，看板會先向 Codex 確認，再照結果整理紀錄並告訴你。你改的字：'
         : '還沒退回到你改的那一則這一輪就結束了，改過的訊息沒有送出，對話維持原本的內容。你改的字：') + String(text).slice(0, 2000);
       rvState = 'done'; freeEdit();

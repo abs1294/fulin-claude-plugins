@@ -51,7 +51,7 @@ test('aggregate: four rows apart, month filtered, Claude calls are not turns', (
     { provider: undefined, createdAt: at(2026, 12, 1) },   // a Claude conversation: not counted here, its row is the month total
   ];
   const dec = P.aggregate(convs, '2026-12', { tok: 9999, n: 42 });
-  assert.deepStrictEqual(dec.rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini']);
+  assert.deepStrictEqual(dec.rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini', 'antigravity']);
   const [cl, cx, cp, gm] = dec.rows;
   assert.deepStrictEqual([cl.tokens, cl.calls, cl.turns, cl.credits], [9999, 42, null, null]);
   assert.deepStrictEqual([cx.tokens, cx.turns, cx.tokensPartial, cx.conversations], [90, 1, false, 1], 'December only: (160-100)+(50-20)');
@@ -218,10 +218,75 @@ test('the collectors are found, asked and read without being told where they are
   fs.writeFileSync(list, JSON.stringify({ plugins: { 'cc-statusline@fulin-plugins': [{ version: '1.19.0', installPath: inst }] } }));
   assert.strictEqual(P.findUsage('codex', { here: path.join(H, 'x', 'y'), installed: list }), path.join(inst, 'scripts', 'codex-usage.js'));
   assert.strictEqual(P.findUsage('gemini', { here: path.join(H, 'x', 'y'), installed: list }), null, 'a version without it');
-  for (const n of ['codex', 'copilot', 'gemini']) {
+  for (const n of ['codex', 'copilot', 'gemini', 'antigravity']) {
     // boards already out look for the word
     assert.ok(require('../lib/quota').findTool(path.join('scripts', n + '-usage.js')), n + ': found by an older board');
-    const r = require('child_process').spawnSync(process.execPath, ['-e', 'const d = new Date(), P = require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + '); P.' + n + 'Month(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), true).then((x) => console.log(JSON.stringify(x)))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H, CODEX_HOME: '', COPILOT_HOME: '', GEMINI_CLI_HOME: '' }) });
+    const r = require('child_process').spawnSync(process.execPath, ['-e', 'const d = new Date(), P = require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + '); P.' + n + 'Month(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), true).then((x) => console.log(JSON.stringify(x)))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H, CODEX_HOME: '', COPILOT_HOME: '', GEMINI_CLI_HOME: '', ANTIGRAVITY_CLI_HOME: '' }) });
     const x = JSON.parse(r.stdout); assert.ok(x, n + ' ' + r.stderr); assert.deepStrictEqual([x.v, x.tokens, x.sessions, x.check], [1, 0, [], null], n);
   }
+});
+
+// ---- Antigravity's row (2026-12-28) -----------------------------------------------------------------------------------
+test('Antigravity\'s row: the board\'s own turns by month, added - and cc-statusline\'s month of every run in their place when it has one, the board\'s own told by the session id', () => {
+  const u = P.emptyAntigravity();
+  // (the board's shape, as lib/antigravity.js usageOf fills it: cached inside input, thoughts inside output, total = input + output)
+  P.noteAntigravity(u, { input: 1000, cached: 0, output: 60, thoughts: 10, total: 1060 }, at(2026, 11, 30));
+  P.noteAntigravity(u, { input: 1200, cached: 900, output: 40, thoughts: 0, total: 1240 }, at(2026, 12, 2));
+  P.noteAntigravity(u, { input: 1300, cached: 1100, output: 30, thoughts: 5 }, at(2026, 12, 3));   // (a turn that said no total: its input + output count all the same - 1,330)
+  const convs = [{ sessionId: 'a1', title: 'agy 的', provider: 'antigravity', agySessionId: 'S-board', agyUsage: u, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 3), log: [] },
+    { sessionId: 'a2', title: '沒跑過', provider: 'antigravity', createdAt: at(2026, 12, 1), log: [] },
+    { sessionId: 'g1', title: 'gem', provider: 'gemini', geminiUsage: P.noteGemini(P.emptyGemini(), { input: 5, output: 5, total: 10 }, at(2026, 12, 1)), createdAt: at(2026, 12, 1), log: [] }];
+  const dec = P.aggregate(convs, '2026-12', null), row = dec.rows[4];
+  assert.strictEqual(row.provider, 'antigravity');
+  assert.deepStrictEqual([row.tokens, row.tokensPartial, row.turns, row.turnsPartial, row.conversations, row.legacy, row.credits, row.premiumRequests, row.all], [1240 + 1330, false, 2, false, 1, 0, null, null, undefined], 'December\'s two turns, each its own figures, added');
+  assert.deepStrictEqual(row.list, [{ sessionId: 'a1', title: 'agy 的', tokens: 2570, credits: null, premiumRequests: null, turns: 2 }]);
+  assert.deepStrictEqual([dec.rows[3].tokens, dec.rows[3].conversations], [10, 1], 'Gemini\'s row has Gemini\'s only');
+  const nov = P.aggregate(convs, '2026-11', null).rows[4];
+  assert.deepStrictEqual([nov.tokens, nov.turns, nov.conversations], [1060, 1, 1]);
+  const oct = P.aggregate(convs, '2026-10', null).rows[4];
+  assert.deepStrictEqual([oct.tokens, oct.turns, oct.conversations, oct.legacy], [0, 0, 0, 0], 'a month with none of it is 0, not unknown: its buckets are as old as its figures');
+  // every run on this computer (cc-statusline's file, Gemini's shape): taken when it has any and no fewer turns than the board counted
+  const all = { v: 1, at: 7, month: '2026-12', turns: 9, noTokens: 1, tokens: 5200, in: 4000, cached: 900, out: 1200, reason: 0, runs: 2, sessions: [['S-term', 'side', '', 2630, 7, 9, 1], ['S-board', 'work', '', 2570, 2, 8, 0]], check: { runs: 2, off: 0 } };
+  const kept = JSON.stringify(all), r = P.aggregate(convs, '2026-12', null, null, null, null, all).rows[4];
+  assert.deepStrictEqual([r.all, r.at, r.tokens, r.tokensPartial, r.turns, r.noTokens, r.conversations, r.legacy, r.credits, r.premiumRequests, r.check.runs], [true, 7, 5200, false, 9, 1, 2, 0, null, null, 2]);
+  assert.deepStrictEqual(r.sources.map((x) => [x.name, x.tokens, x.turns, x.runs]), [['other', 2630, 7, 1], ['board', 2570, 2, 1]]);
+  assert.deepStrictEqual(r.projects.map((x) => [x.name, x.tokens]), [['side', 2630], ['work', 2570]]);
+  assert.deepStrictEqual(r.list.map((x) => [x.sessionId, x.title, x.project, x.source, x.tokens, x.turns]), [['', '', 'side', 'other', 2630, 7], ['a1', 'agy 的', 'work', 'board', 2570, 2]]);
+  assert.strictEqual(JSON.stringify(all), kept, 'the file\'s own rows are not changed');
+  // ... and in nobody else's row; another provider's file does not land in its row
+  const others = P.aggregate(convs, '2026-12', null, null, null, null, all).rows;
+  assert.deepStrictEqual(others.slice(0, 4).map((x) => x.all), [undefined, undefined, undefined, undefined]);
+  assert.strictEqual(P.aggregate(convs, '2026-12', null, null, null, all).rows[4].all, undefined, 'Gemini\'s file is Gemini\'s');
+  // none, an empty one, or one with fewer turns than the board itself counted (not brought up to date): the board's own stays
+  for (const none of [null, undefined, Object.assign({}, all, { runs: 0, turns: 0, sessions: [] }), Object.assign({}, all, { turns: 1 })]) {
+    const own = P.aggregate(convs, '2026-12', null, null, null, null, none).rows[4];
+    assert.deepStrictEqual([own.all, own.tokens, own.turns], [undefined, 2570, 2]);
+  }
+});
+
+test('antigravityMonth: cc-statusline\'s file of the month with how it compared; no collector, no file, another month\'s or another shape is null - and the collector is asked first', () => {
+  const fs = require('fs'), path = require('path'), H = require('./_tmp').tmpDir('sb-agymonth-');
+  const D = path.join(H, '.claude', 'usage-data', 'antigravity'), ran = path.join(H, 'ran.log'), T = path.join(H, 't.js');
+  fs.mkdirSync(D, { recursive: true });
+  fs.writeFileSync(T, "require('fs').appendFileSync(" + JSON.stringify(ran) + ", process.argv.slice(2).join(' ') + ';');");
+  const ask = (ym, tool) => JSON.parse(require('child_process').spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + ').antigravityMonth(' + JSON.stringify(ym) + ', true, { tool: ' + JSON.stringify(tool) + ' }).then((x) => console.log(JSON.stringify(x)))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H }) }).stdout);
+  const file = { v: 1, at: 3, month: '2026-12', turns: 2, noTokens: 0, tokens: 1500, in: 1200, cached: 200, out: 300, reason: 0, runs: 1, sessions: [['S', 'work', '', 1500, 2, 9, 0]] };
+  assert.strictEqual(ask('2026-12', T), null, 'no file yet');
+  assert.strictEqual(fs.readFileSync(ran, 'utf8'), '--refresh;', 'asked to bring it up to date all the same');
+  fs.writeFileSync(path.join(D, '2026-12.json'), JSON.stringify(file));
+  assert.deepStrictEqual(ask('2026-12', T), Object.assign({}, file, { check: null }), 'the month, not compared yet');
+  fs.writeFileSync(path.join(D, 'check.json'), JSON.stringify({ v: 1, at: 6, unread: 1, months: { '2026-12': { runs: 1, compared: 1, gone: 0, off: 0, tok: 0 } } }));
+  assert.deepStrictEqual(ask('2026-12', T).check, { runs: 1, compared: 1, gone: 0, off: 0, tok: 0, at: 6, unread: 1 });
+  assert.strictEqual(ask('2026-12', null), null, 'a cc-statusline from before the collector: the file is not read, the board shows its own');
+  assert.strictEqual(ask('2026-11', T), null, 'another month');
+  fs.writeFileSync(path.join(D, '2026-11.json'), JSON.stringify(file));
+  assert.strictEqual(ask('2026-11', T), null, 'a file that says it is another month\'s');
+  fs.writeFileSync(path.join(D, '2026-12.json'), JSON.stringify(Object.assign({}, file, { v: 2 })));
+  assert.strictEqual(ask('2026-12', T), null, 'a shape this board does not know');
+  fs.writeFileSync(path.join(D, '2026-12.json'), '{half');
+  assert.strictEqual(ask('2026-12', T), null);
+  // Gemini's file beside it is not read as Antigravity's
+  fs.mkdirSync(path.join(H, '.claude', 'usage-data', 'gemini'), { recursive: true });
+  fs.writeFileSync(path.join(H, '.claude', 'usage-data', 'gemini', '2026-12.json'), JSON.stringify(file));
+  assert.strictEqual(ask('2026-12', T), null);
 });

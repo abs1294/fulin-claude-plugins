@@ -288,8 +288,10 @@ test('usage: a turn\'s report in the board\'s shape (cached inside input), unkno
   // a turn that reported nothing is a turn all the same, and adds no tokens
   ProviderUsage.noteAntigravity(u, null, new Date(2027, 0, 2).getTime());
   assert.deepStrictEqual([u.total, u.turns, u.months['2027-01']], [49679, 3, { input: 0, cached: 0, output: 0, thoughts: 0, total: 0, turns: 1 }]);
-  assert.deepStrictEqual(ProviderUsage.aggregate([{ sessionId: 'a', provider: 'antigravity', agyUsage: u }], '2026-12', null).rows.map((r) => r.provider),
-    ['claude', 'codex', 'copilot', 'gemini'], 'no war-room row for it: that would be a widening of the data boundary nobody asked for');
+  // its row in the war room (2026-12-28): the month's share of what its turns reported, added
+  const rows = ProviderUsage.aggregate([{ sessionId: 'a', provider: 'antigravity', agyUsage: u }], '2026-12', null).rows;
+  assert.deepStrictEqual(rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini', 'antigravity']);
+  assert.deepStrictEqual([rows[4].tokens, rows[4].turns, rows[4].conversations, rows[4].legacy, rows[3].tokens], [49679, 2, 1, 0, 0], 'and in nobody else\'s');
 });
 
 // ---- whole turns ---------------------------------------------------------------------------------------------------
@@ -637,7 +639,7 @@ test('a reply cut short is kept; a turn that ends some other way than end_turn s
   ch.shutdown();
 });
 
-test('a role: given once, ahead of the first message a session gets - agy has no slot of its own for instructions', async () => {
+test('a role: given once, ahead of the first message a session gets - an agy that does not say it takes a system prompt append (one that does: the tests at the end)', async () => {
   const d = tmp();
   fs.mkdirSync(path.join(d, '.claude', 'agents'), { recursive: true });
   fs.writeFileSync(path.join(d, '.claude', 'agents', 'pirate.md'), '---\nname: pirate\ndescription: 海盜船長\ntools: Read\n---\n你是海盜船長巴博，每句話用「啊哈！」開頭。\n');
@@ -1021,4 +1023,498 @@ test('a project plugin\'s bin and monitor in a folder Claude was not told to tru
   assert.ok(open.proxy.some((s) => /^plugin「projkit」bin\//.test(s)) && open.proxy.some((s) => /^monitors（.*projkit:watch/.test(s)), open.proxy.join('\n'));
   assert.ok(!open.skipped.some((s) => /還沒按過/.test(s)));
   x.ch.shutdown();
+});
+
+// ---- 編輯重送 by a branch, and the role in the system prompt (2026-12-28) -------------------------------------------
+// A stand-in agy that keeps its sessions as agy 1.6.4 was measured to (tests/_agyfork.js): steps numbered through the
+// conversation, session/fork cut after the turn a step is in, a system prompt append that stays with the session and
+// is inherited by its branches.
+const { world } = require('./_agyfork');
+const XHIGH = 'gemini-helium-xhigh';
+const boardW = (d, w, more) => new Channels(path.join(d, 'channels.json'), Object.assign({ spawn: w.spawn, agyBin: () => '/fake/agy', homeDir: d, agySync: () => ({ synced: [], skipped: [], errors: [] }) }, more));
+const usersOf = (c) => c.log.filter((x) => x.role === 'user');
+const talk = (c) => c.log.filter((x) => x.role === 'user' || x.role === 'assistant').map((x) => x.text);
+// what /api/rewind does once the conversation has stopped (server.js): the branch point is read off the message and
+// left for the next turn, and the edited words are sent
+const editAt = (ch, c, id, text) => {
+  const pt = Antigravity.editPoint(c.log.find((x) => x.id === id), c.agySessionId);
+  if (!pt.ok) return pt;
+  c.revertBefore = { agyAt: pt.at, sid: String(c.agySessionId || ''), atId: id };
+  const r = ch.send(c.sessionId, text, undefined, '', undefined, { yours: true });
+  if (r && r.ok === false) c.revertBefore = undefined;
+  return r;
+};
+const forkOf = (call) => call.sent.find((m) => m.method === 'session/fork');
+const pirate = (d) => { fs.mkdirSync(path.join(d, '.claude', 'agents'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.claude', 'agents', 'pirate.md'), '---\nname: pirate\ndescription: 海盜船長\n---\n你是海盜船長巴博，每句話用「啊哈！」開頭。\n');
+  fs.writeFileSync(path.join(d, '.claude', 'agents', 'cook.md'), '---\nname: cook\ndescription: 廚師\n---\n你是船上的廚師，只談料理。\n'); };
+
+test('lib/antigravity.js for a branch: the append only in session/new, a chunk\'s step id, session/fork\'s params, and which message can be edited', () => {
+  assert.deepStrictEqual(Antigravity.sessionParams({ cwd: '/p', systemAppend: '你是海盜' }), { cwd: '/p', mcpServers: [], _meta: { antigravity: { systemPrompt: { append: '你是海盜' } } } });
+  assert.deepStrictEqual(Antigravity.sessionParams({ cwd: '/p', sessionId: '5f0c1d2e-0000-4000-8000-000000000001', systemAppend: '你是海盜' }), { cwd: '/p', mcpServers: [], sessionId: '5f0c1d2e-0000-4000-8000-000000000001' },
+    'a session come back to is sent none: what an append at session/load does was not measured');
+  assert.ok(!('_meta' in Antigravity.sessionParams({ cwd: '/p', systemAppend: '  ' })) && !('_meta' in Antigravity.sessionParams({ cwd: '/p' })));
+  assert.strictEqual(Antigravity.takesSystemAppend({ _meta: { antigravity: { systemPrompt: { append: true } } } }), true);
+  for (const caps of [null, {}, { _meta: {} }, { _meta: { antigravity: { systemPrompt: {} } } }, { _meta: { antigravity: { systemPrompt: { append: 'yes' } } } }, { _meta: { systemPrompt: { append: true } } }])
+    assert.strictEqual(Antigravity.takesSystemAppend(caps), false, JSON.stringify(caps));
+  assert.strictEqual(Antigravity.stepOf({ sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'x' }, messageId: 'step-7' } }), 'step-7');
+  assert.strictEqual(Antigravity.stepOf({ sessionUpdate: 'agent_message_chunk', messageId: 'step-0' }), 'step-0');
+  for (const u of [{ sessionUpdate: 'user_message_chunk', messageId: 'step-1' }, { sessionUpdate: 'agent_message_chunk' }, { sessionUpdate: 'agent_message_chunk', messageId: 7 }, { sessionUpdate: 'agent_message_chunk', messageId: 'new' },
+    { sessionUpdate: 'agent_message_chunk', messageId: 'none' }, { sessionUpdate: 'agent_message_chunk', messageId: 'a b' }, { sessionUpdate: 'tool_call', messageId: 'step-1' }, null])
+    assert.strictEqual(Antigravity.stepOf(u), '', JSON.stringify(u));
+  const S1 = '5f0c1d2e-0000-4000-8000-000000000001', servers = [{ name: 'usrv', command: 'node', args: [], env: [] }];
+  assert.deepStrictEqual(Antigravity.forkParams({ sessionId: S1, cwd: '/p', mcpServers: servers, messageId: 'step-3' }),
+    { sessionId: S1, cwd: '/p', mcpServers: servers, _meta: { jetbrains: { air: { fork: { messageId: 'step-3' } } } } });
+  assert.strictEqual(Antigravity.forkParams({ sessionId: S1, cwd: '/p', messageId: '' }), null, 'no step: nothing asked - a branch with no messageId would be the whole conversation');
+  assert.strictEqual(Antigravity.forkParams({ sessionId: '--flag', cwd: '/p', messageId: 'step-1' }), null);
+  assert.deepStrictEqual(Antigravity.editPoint({ agyAt: 'new' }, ''), { ok: true, at: 'new' });
+  assert.deepStrictEqual(Antigravity.editPoint({ agyAt: 'step-3' }, S1), { ok: true, at: 'step-3' });
+  assert.deepStrictEqual(Antigravity.editPoint({ agyAt: 'step-3' }, ''), { ok: false, error: Antigravity.NO_EDIT_UNKNOWN }, 'a step of no session');
+  assert.deepStrictEqual(Antigravity.editPoint({ agyAt: 'none' }, S1), { ok: false, error: Antigravity.NO_EDIT_NONE });
+  assert.deepStrictEqual(Antigravity.editPoint({}, S1), { ok: false, error: Antigravity.NO_EDIT_UNKNOWN });
+  assert.strictEqual(Antigravity.NO_EDIT_NONE, '這則的前一輪 Antigravity 沒有回任何文字（例如工具被拒絕後就結束了），那一輪沒有步驟編號可以當分岔點，所以這一則不能編輯重送');
+  assert.strictEqual(Antigravity.NO_EDIT_UNKNOWN, '這則沒有可以分岔的位置：它是看板開始記 Antigravity 步驟編號之前送的，或它那時的 Antigravity 對話後來換成新的了，不能編輯重送');
+  assert.match(Antigravity.forkFailText('fork point message "step-9" is not a message of this agent'), /^Antigravity 說那一輪的步驟編號不在這個對話裡/);
+  assert.match(Antigravity.forkFailText('Method not found: session/fork'), /^這個版本的 Antigravity 沒有分岔對話的功能/);
+});
+
+test('編輯重送 the second message: the original is loaded and branched after the first turn, the conversation goes on in the branch, the log is cut - and model, mode and MCP are the branch\'s', async () => {
+  const d = tmp();
+  const w = world({ models: [MODEL, XHIGH], reply: (s) => '答' + s.turns.length + '〔' + s.turns.map((t) => said(t.user)).join('｜') + '〕' });
+  const ch = boardW(d, w, { collabMcpFor: () => ({ command: 'node', args: ['relay.js'] }) });
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  c.model = XHIGH;
+  const seen = watch(ch, c);
+  for (const q of ['第一問', '第二問', '第三問']) { ch.send(c.sessionId, q, undefined, '', undefined, { yours: true }); await settle(); }
+  const S1 = c.agySessionId, [m1, m2, m3] = usersOf(c);
+  assert.deepStrictEqual([m1.agyAt, m2.agyAt, m3.agyAt], ['new', 'step-1', 'step-3'], 'each message knows what is before it: nothing, then a step of the turn before');
+  assert.deepStrictEqual(c.agyTip, { sid: S1, step: 'step-5' });
+  assert.deepStrictEqual(talk(c), ['第一問', '答1〔第一問〕', '第二問', '答2〔第一問｜第二問〕', '第三問', '答3〔第一問｜第二問｜第三問〕']);
+  const title = c.title, sid = c.sessionId;
+  c.agyAccess = 'read-only'; c.ctxInfo = { used: 1, size: 2 };   // (a board-imposed mode still owed its way back: put right on the branch, not on the original)
+  const sent = editAt(ch, c, m2.id, '改過的第二問');
+  assert.deepStrictEqual([sent.ok, sent.queued], [true, false], 'started at once: the conversation was idle');
+  assert.strictEqual(c.revertBefore, undefined, 'taken by this turn');
+  await settle();
+  const call = w.calls[3], S2 = c.agySessionId;
+  assert.deepStrictEqual(methods(call), ['initialize', 'session/load', 'session/fork', 'session/set_model', 'session/set_mode', 'session/prompt']);
+  assert.strictEqual(call.sent[1].params.sessionId, S1, 'the original is come back to first');
+  assert.deepStrictEqual(forkOf(call).params, { sessionId: S1, cwd: d, mcpServers: call.sent[1].params.mcpServers, _meta: { jetbrains: { air: { fork: { messageId: 'step-1' } } } } },
+    'cut at a step of the turn before the edited message, with the MCP servers session/load was handed');
+  assert.strictEqual(call.sent[1].params.mcpServers.length, 1, 'the collaboration tool rode both');
+  assert.ok(S2 && S2 !== S1, 'the conversation is pointed at the branch');
+  assert.deepStrictEqual(call.sent.find((m) => m.method === 'session/set_model').params, { sessionId: S2, modelId: XHIGH }, 'the model is set on the branch');
+  assert.deepStrictEqual(call.sent.find((m) => m.method === 'session/set_mode').params, { sessionId: S2, modeId: 'default' }, 'and the mode');
+  assert.strictEqual(c.agyAccess, '', 'the marker cleared once the branch took it');
+  assert.strictEqual(call.sent.find((m) => m.method === 'session/prompt').params.sessionId, S2, 'the edited words go to the branch');
+  assert.match(String(call.env.SESSION_BOARD_TRANSCRIPT), /board-antigravity-/, 'the turn\'s process has what every turn\'s has');
+  assert.deepStrictEqual(talk(c), ['第一問', '答1〔第一問〕', '改過的第二問', '答2〔第一問｜改過的第二問〕'], 'the log is cut from the edited message, and agy remembered only what was before the cut');
+  assert.deepStrictEqual(w.sessions.get(S1).turns.map((t) => said(t.user)), ['第一問', '第二問', '第三問'], 'the original is untouched');
+  assert.deepStrictEqual([c.sessionId, c.title], [sid, title], 'the same board conversation, by the same name');
+  assert.strictEqual(seen.filter((e) => e.type === 'reverted').length, 1, 'the page is told to read the log again');
+  assert.ok(!seen.some((e) => e.type === 'error'), JSON.stringify(seen.filter((e) => e.type === 'error')));
+  assert.strictEqual(c._revertBusy, false);
+  const m2b = usersOf(c)[1];
+  assert.deepStrictEqual([m2b.text, m2b.agyAt, c.agyTip], ['改過的第二問', 'step-1', { sid: S2, step: 'step-3' }], 'the new message stands where the old one did');
+  // the next turn is the branch's
+  ch.send(c.sessionId, '第三問之二'); await settle();
+  assert.deepStrictEqual(methods(w.calls[4]), ['initialize', 'session/load', 'session/prompt'], 'the branch is on the model already: set there by the turn that made it');
+  assert.strictEqual(w.sessions.get(S2).model, XHIGH);
+  assert.deepStrictEqual([w.calls[4].sent[1].params.sessionId, w.calls[4].session, usersOf(c)[2].agyAt], [S2, S2, 'step-3']);
+  assert.ok(!forkOf(w.calls[4]), 'an ordinary message branches nothing');
+  // ... and a message of the branch can be edited again, by the step ids the board holds
+  assert.strictEqual(editAt(ch, c, usersOf(c)[2].id, '第三問之三').ok, true); await settle();
+  assert.deepStrictEqual(forkOf(w.calls[5]).params._meta.jetbrains.air.fork.messageId, 'step-3');
+  assert.ok(c.agySessionId !== S2 && w.sessions.get(c.agySessionId).from === S2);
+  assert.deepStrictEqual(talk(c).filter((x, i) => i % 2 === 0), ['第一問', '改過的第二問', '第三問之三']);
+  ch.shutdown();
+});
+
+test('編輯重送 the first message: nothing before it to branch from - a new session, in the same conversation, the log from the start and the role given anew', async () => {
+  const d = tmp(); pirate(d);
+  const w = world({});
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  ch.setAgent(c.sessionId, 'pirate');
+  const seen = watch(ch, c);
+  ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }); await settle();
+  ch.send(c.sessionId, '第二問'); await settle();
+  const S1 = c.agySessionId, sid = c.sessionId, title = c.title, role = ch.roleText(c);
+  assert.strictEqual(editAt(ch, c, usersOf(c)[0].id, '重新開始').ok, true); await settle();
+  const call = w.calls[2], S2 = c.agySessionId;
+  assert.deepStrictEqual(methods(call), ['initialize', 'session/new', 'session/prompt'], 'no load, no fork');
+  assert.deepStrictEqual(call.sent[1].params._meta, { antigravity: { systemPrompt: { append: role } } }, 'the role, given to the new session');
+  assert.ok(S2 && S2 !== S1);
+  assert.deepStrictEqual([c.sessionId, c.title], [sid, title], 'the board conversation stays: its id and its name');
+  assert.deepStrictEqual(talk(c), ['重新開始', '答1']);
+  assert.deepStrictEqual([usersOf(c)[0].agyAt, c.agyTip, c.agySys, c.roleFor], ['new', { sid: S2, step: 'step-1' }, { sid: S2, role: 'pirate' }, 'pirate|' + S2]);
+  assert.deepStrictEqual(w.sessions.get(S2).sys, [role]);
+  assert.strictEqual(w.sessions.get(S1).turns.length, 2, 'the old session is left as it was');
+  assert.strictEqual(seen.filter((e) => e.type === 'reverted').length, 1);
+  // a new session that will not open: nothing changed, said plainly
+  let out = true;
+  const w2 = world({ signedOut: () => out }); out = false;
+  const ch2 = boardW(tmp(), w2), c2 = ch2.create(d, undefined, { provider: 'antigravity' }), seen2 = watch(ch2, c2);
+  ch2.send(c2.sessionId, '一'); await settle();
+  const before = JSON.stringify(c2.log), was = c2.agySessionId;
+  out = true;
+  assert.strictEqual(editAt(ch2, c2, usersOf(c2)[0].id, '改一').ok, true); await settle();
+  assert.deepStrictEqual([JSON.stringify(c2.log.filter((x) => x.role !== 'error')), c2.agySessionId], [before, was]);
+  assert.strictEqual(seen2.filter((e) => e.type === 'result').pop().text, 'Antigravity 還沒登入（到 設定 →「帳號」登入後再編輯一次）。改過的訊息沒有送出，對話維持原本的內容。你改的字：改一');
+  ch.shutdown(); ch2.shutdown();
+});
+
+test('a branch that is not made: the log and the session stay as they were, the edited words come back with the reason - refused, unknown method, the original gone, never answered', async () => {
+  const d = tmp();
+  const o = {};
+  const w = world(o);
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  const seen = watch(ch, c);
+  for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+  const S1 = c.agySessionId, whole = JSON.stringify(c.log), m2 = usersOf(c)[1].id;
+  const same = (why) => { assert.deepStrictEqual([JSON.stringify(c.log.filter((x) => x.role !== 'error')), c.agySessionId, c._revertBusy, c.revertBefore], [whole, S1, false, undefined], why); c.log = c.log.filter((x) => x.role !== 'error'); };
+  const lastResult = () => seen.filter((e) => e.type === 'result').pop();
+  // refused, in agy's own words for a step it does not have
+  o.forkFail = { code: -32602, message: 'fork point message "step-1" is not a message of this agent' };
+  assert.strictEqual(editAt(ch, c, m2, '改二').ok, true); await settle();
+  assert.deepStrictEqual([lastResult().isError, lastResult().text], [true, 'Antigravity 沒能從你改的那一則之前分岔：Antigravity 說那一輪的步驟編號不在這個對話裡（fork point message "step-1" is not a message of this agent）。改過的訊息沒有送出，對話維持原本的內容。你改的字：改二']);
+  assert.ok(!methods(w.calls[2]).includes('session/prompt'), 'the edited words were not sent anywhere');
+  same('refused');
+  assert.strictEqual(w.sessions.size, 1, 'no branch was left');
+  // an agy without session/fork
+  delete o.forkFail; o.noFork = true;
+  editAt(ch, c, m2, '改二'); await settle();
+  assert.match(lastResult().text, /^Antigravity 沒能從你改的那一則之前分岔：這個版本的 Antigravity 沒有分岔對話的功能（Method not found: session\/fork）。改過的訊息沒有送出/);
+  same('no such method');
+  // the original will not come back: no new session is opened in its place, and the id is kept
+  delete o.noFork; o.forget = (id) => id === S1;
+  editAt(ch, c, m2, '改二'); await settle();
+  assert.deepStrictEqual(methods(w.calls[4]), ['initialize', 'session/load'], 'nothing after the load that failed');
+  assert.strictEqual(lastResult().text, 'Antigravity 接不回原本的對話（Session not found: ' + S1 + '），沒辦法從你改的那一則之前分岔。改過的訊息沒有送出，對話維持原本的內容。你改的字：改二');
+  same('original gone');
+  // asked and never answered, then stopped: nothing to be unsure of - the original is as it was
+  delete o.forget; o.forkSilent = true;
+  editAt(ch, c, m2, '改二'); await settle();
+  assert.strictEqual(ch.status(c), 'busy');
+  assert.strictEqual(typeof c._revertBusy, 'object', 'a second edit is kept out meanwhile (/api/rewind)');
+  ch.stop(c.sessionId); await settle();
+  assert.ok(seen.some((e) => e.type === 'error' && e.text === '分岔的要求已經送給 Antigravity，但還沒等到回覆這一輪就結束了。原本的對話不受分岔影響，看板的紀錄和對話都維持原本的內容，改過的訊息沒有送出。你改的字：改二'), JSON.stringify(seen.filter((e) => e.type === 'error').slice(-2)));
+  assert.strictEqual(c.revertUnsure, undefined);
+  same('never answered');
+  // and after all that an ordinary message is an ordinary message of the original session
+  delete o.forkSilent;
+  ch.send(c.sessionId, '第三問'); await settle();
+  assert.deepStrictEqual(methods(w.calls[6]), ['initialize', 'session/load', 'session/prompt']);
+  assert.deepStrictEqual([w.calls[6].sent[1].params.sessionId, w.sessions.get(S1).turns.length], [S1, 3]);
+  // then the edit works
+  assert.strictEqual(editAt(ch, c, m2, '改二').ok, true); await settle();
+  assert.deepStrictEqual(talk(c), ['第一問', '答1', '改二', '答2']);
+  ch.shutdown();
+});
+
+test('no branch point: the turn before said nothing (no step id), a message from before step ids were kept, a session that was replaced - each refused with its reason', async () => {
+  const d = tmp();
+  const o = { reply: (s, text) => (/第二問$/.test(text) ? '' : '答' + s.turns.length) };   // the turn of 第二問 ends with no words at all
+  const w = world(o);
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  for (const q of ['第一問', '第二問', '第三問', '第四問']) { ch.send(c.sessionId, q); await settle(); }
+  const [m1, m2, m3, m4] = usersOf(c);
+  assert.deepStrictEqual([m1.agyAt, m2.agyAt, m3.agyAt, m4.agyAt], ['new', 'step-1', 'none', 'step-4']);   // (the stand-in numbers no step for a turn with no words)
+  assert.deepStrictEqual(editAt(ch, c, m3.id, 'x'), { ok: false, error: Antigravity.NO_EDIT_NONE });
+  assert.strictEqual(w.calls.length, 4, 'nothing was started for it');
+  assert.strictEqual(Antigravity.editPoint(m2, c.agySessionId).ok && Antigravity.editPoint(m4, c.agySessionId).ok, true, 'the ones around it can');
+  // a conversation from a board that kept no step ids: its messages have none, and neither has the first one sent now
+  const old = ch.create(d, undefined, { provider: 'antigravity' });
+  ch.send(old.sessionId, '舊一'); await settle();
+  delete old.agyTip; for (const x of old.log) delete x.agyAt;
+  ch.send(old.sessionId, '舊二'); await settle();
+  ch.send(old.sessionId, '新三'); await settle();
+  const [o1, o2, o3] = usersOf(old);
+  assert.deepStrictEqual([o1.agyAt, o2.agyAt, o3.agyAt], [undefined, undefined, 'step-3'], 'known from the first turn the board watched on');
+  assert.deepStrictEqual(editAt(ch, old, o2.id, 'x'), { ok: false, error: Antigravity.NO_EDIT_UNKNOWN });
+  assert.strictEqual(Antigravity.editPoint(o3, old.agySessionId).ok, true);
+  // the session is gone and a new one took its place: the step ids of the old one would cut the new one somewhere else
+  const first = c.agySessionId;
+  o.forget = (id) => id === first;
+  ch.send(c.sessionId, '第五問'); await settle();
+  assert.ok(c.agySessionId !== first);
+  assert.deepStrictEqual(usersOf(c).map((x) => x.agyAt), [undefined, undefined, undefined, undefined, 'new']);
+  assert.deepStrictEqual(editAt(ch, c, m2.id, 'x'), { ok: false, error: Antigravity.NO_EDIT_UNKNOWN });
+  ch.shutdown();
+});
+
+test('after the board restarts the branch points are still there: an edit made on the new board branches at the step kept in the log', async () => {
+  const d = tmp();
+  const w = world({});
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  for (const q of ['第一問', '第二問', '第三問']) { ch.send(c.sessionId, q); await settle(); }
+  const S1 = c.agySessionId;
+  ch.shutdown();
+  const kept = JSON.parse(fs.readFileSync(path.join(d, 'channels.json'), 'utf8')).find((x) => x.sessionId === c.sessionId);
+  assert.deepStrictEqual([kept.log.filter((x) => x.role === 'user').map((x) => x.agyAt), kept.agyTip], [['new', 'step-1', 'step-3'], { sid: S1, step: 'step-5' }], 'in channels.json');
+  const ch2 = boardW(d, w), c2 = ch2.get(c.sessionId);
+  // a message sent on the new board: what is before it is the last turn of the board before (agyTip, kept)
+  ch2.send(c2.sessionId, '第四問'); await settle();
+  assert.strictEqual(usersOf(c2)[3].agyAt, 'step-5');
+  // ... and a message from before the restart is edited by the step kept with it in the log
+  assert.strictEqual(editAt(ch2, c2, usersOf(c2)[2].id, '改三').ok, true); await settle();
+  assert.deepStrictEqual(forkOf(w.calls[4]).params, { sessionId: S1, cwd: d, mcpServers: [], _meta: { jetbrains: { air: { fork: { messageId: 'step-3' } } } } });
+  assert.deepStrictEqual(talk(c2), ['第一問', '答1', '第二問', '答2', '改三', '答3']);
+  assert.ok(c2.agySessionId !== S1);
+  ch2.shutdown();
+  // and that, too, is kept: a third board edits the message the second one sent
+  const ch3 = boardW(d, w), c3 = ch3.get(c.sessionId), S2 = c3.agySessionId;
+  assert.strictEqual(editAt(ch3, c3, usersOf(c3)[2].id, '再改三').ok, true); await settle();
+  assert.deepStrictEqual([forkOf(w.calls[5]).params.sessionId, forkOf(w.calls[5]).params._meta.jetbrains.air.fork.messageId], [S2, 'step-3']);
+  assert.deepStrictEqual(talk(c3), ['第一問', '答1', '第二問', '答2', '再改三', '答3']);
+  ch3.shutdown();
+});
+
+test('the role rides in the system prompt a session is opened with - not in the message, not again at session/load, and not again in a branch, which inherits it', async () => {
+  const d = tmp(); pirate(d);
+  const w = world({});
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  ch.setAgent(c.sessionId, 'pirate');
+  const role = ch.roleText(c);
+  assert.match(role, /^你在這個對話裡的角色是「pirate」（海盜船長）[\s\S]*你是海盜船長巴博/);
+  ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }); await settle();
+  const S1 = c.agySessionId;
+  assert.deepStrictEqual(w.calls[0].sent[1].params, { cwd: d, mcpServers: [], _meta: { antigravity: { systemPrompt: { append: role } } } });
+  assert.strictEqual(said(w.calls[0].input), '第一問', 'nothing of the role in the words');
+  assert.deepStrictEqual([c.agySys, c.roleFor], [{ sid: S1, role: 'pirate' }, 'pirate|' + S1], 'counted as given once the turn ended well');
+  ch.send(c.sessionId, '第二問'); await settle();
+  assert.deepStrictEqual(w.calls[1].sent[1].params, { cwd: d, mcpServers: [], sessionId: S1 }, 'session/load: no append is sent');
+  assert.strictEqual(said(w.calls[1].input), '第二問');
+  assert.deepStrictEqual(w.sessions.get(S1).loadAppends, []);
+  // a branch: the append is not given again (it would be added to the one inherited), nor the role in the words
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle();
+  const S2 = c.agySessionId;
+  assert.deepStrictEqual(Object.keys(forkOf(w.calls[2]).params._meta), ['jetbrains'], 'session/fork carries no append');
+  assert.strictEqual(said(w.calls[2].input), '改二');
+  assert.deepStrictEqual(w.sessions.get(S2).sys, [role], 'the branch has it once: inherited');
+  assert.deepStrictEqual([c.agySys, c.roleFor], [{ sid: S2, role: 'pirate' }, 'pirate|' + S2]);
+  ch.send(c.sessionId, '第三問'); await settle();
+  assert.strictEqual(said(w.calls[3].input), '第三問');
+  assert.ok(!w.calls.some((k) => /agent-role/.test(k.input)), 'never in a message');
+  // a turn that fails after the session opened: the session has the role all the same, and it is not put in a message next time
+  const w2 = world({ turn: ({ n, say, end, io, msg }) => { if (n === 1) { io.fail(msg.id, -32000, 'boom'); return; } say('好'); end(); } });
+  const ch2 = boardW(tmp(), w2), c2 = ch2.create(d, undefined, { provider: 'antigravity' });
+  ch2.setAgent(c2.sessionId, 'pirate');
+  ch2.send(c2.sessionId, '一'); await settle();
+  assert.deepStrictEqual([c2.roleFor, c2.agySys && c2.agySys.role], [undefined, 'pirate'], 'not counted as given: the turn failed');
+  ch2.send(c2.sessionId, '二'); await settle();
+  assert.deepStrictEqual([said(w2.calls[1].input), c2.roleFor], ['二', 'pirate|' + c2.agySessionId]);
+  ch.shutdown(); ch2.shutdown();
+});
+
+test('an agy that does not say it takes an append: the role rides in the first message, as before - and again in a branch\'s', async () => {
+  const d = tmp(); pirate(d);
+  const w = world({ append: false });
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  ch.setAgent(c.sessionId, 'pirate');
+  ch.send(c.sessionId, '第一問'); await settle();
+  ch.send(c.sessionId, '第二問'); await settle();
+  assert.deepStrictEqual(w.calls[0].sent[1].params, { cwd: d, mcpServers: [] }, 'no _meta');
+  assert.match(w.calls[0].input, /<agent-role>\n你在這個對話裡的角色是「pirate」[\s\S]*<\/agent-role>[\s\S]*第一問$/);
+  assert.doesNotMatch(w.calls[0].input, /這取代先前的角色設定/);
+  assert.strictEqual(said(w.calls[1].input), '第二問');
+  assert.deepStrictEqual([c.agySys, c.roleFor], [undefined, 'pirate|' + c.agySessionId]);
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle();
+  assert.ok(!('antigravity' in forkOf(w.calls[2]).params._meta));
+  assert.match(w.calls[2].input, /<agent-role>[\s\S]*你是海盜船長巴博[\s\S]*<\/agent-role>[\s\S]*改二$/, 'the branch is another session: given to it as to any');
+  ch.shutdown();
+});
+
+test('another role halfway: the system prompt cannot be taken back, so the new role rides in that turn\'s message and says it takes the old one\'s place - once', async () => {
+  const d = tmp(); pirate(d);
+  const w = world({});
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  ch.setAgent(c.sessionId, 'pirate');
+  ch.send(c.sessionId, '第一問'); await settle();
+  const S1 = c.agySessionId;
+  c.agent = 'cook';   // (the page lets a role be chosen only before the first message: the conversation's record changed some other way)
+  ch.send(c.sessionId, '第二問'); await settle();
+  assert.ok(!('_meta' in w.calls[1].sent[1].params), 'nothing is appended at session/load');
+  assert.match(w.calls[1].input, /<agent-role>\n（這取代先前的角色設定：先前給你的角色從這一則起不再適用，改照下面這個角色。）\n\n你在這個對話裡的角色是「cook」（廚師）[\s\S]*你是船上的廚師[\s\S]*<\/agent-role>[\s\S]*第二問$/);
+  assert.deepStrictEqual([c.roleFor, c.agySys], ['cook|' + S1, { sid: S1, role: 'pirate' }], 'what the system prompt has is still what it was opened with');
+  ch.send(c.sessionId, '第三問'); await settle();
+  assert.strictEqual(said(w.calls[2].input), '第三問', 'not again');
+  // a branch cut before the turn that carried the new role has lost it: given again there, over the inherited one
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle();
+  assert.match(w.calls[3].input, /<agent-role>\n（這取代先前的角色設定[\s\S]*「cook」[\s\S]*<\/agent-role>[\s\S]*改二$/);
+  assert.deepStrictEqual(c.agySys, { sid: c.agySessionId, role: 'pirate' });
+  ch.shutdown();
+});
+
+test('an edit whose turn never starts - a UserPromptSubmit hook refuses it, or the folder\'s hooks file holds it back - is let go: the next message is an ordinary one', async () => {
+  const d0 = tmp();
+  const f = path.join(d0, 'ups.js');
+  put(f, "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const p=JSON.parse(d);if(String(p.prompt).includes('BLOCKME')){process.stderr.write('not this one');process.exit(2);}});\n");
+  const cmd = 'node "' + f.split(path.sep).join('/') + '"';
+  const w = world({});
+  const home = path.join(d0, 'home'), proj = path.join(d0, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  put(path.join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: cmd }] }] } }));
+  put(path.join(home, '.claude.json'), JSON.stringify({}));
+  const ch = new Channels(path.join(d0, 'channels.json'), { spawn: w.spawn, agyBin: () => '/fake/agy', homeDir: home });
+  const c = ch.create(proj, undefined, { provider: 'antigravity' });
+  const seen = watch(ch, c);
+  const over = (n) => until(() => w.calls.length >= n && ch.status(c) === 'idle');
+  ch.send(c.sessionId, '第一問'); await over(1); await settle();
+  ch.send(c.sessionId, '第二問'); await over(2); await settle();
+  const whole = talk(c), S1 = c.agySessionId;
+  // refused by the hook: /api/rewind has been answered "sent" by then - the edit must not wait for the next message
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, 'BLOCKME 改二').ok, true);
+  await until(() => seen.some((e) => e.type === 'error' && /改過的訊息沒有送出/.test(e.text))); await settle();
+  assert.strictEqual(c.revertBefore, undefined, 'let go');
+  assert.ok(seen.some((e) => e.type === 'error' && e.text === '改過的訊息沒有送出，對話維持原本的內容。你改的字：BLOCKME 改二'));
+  assert.deepStrictEqual([talk(c), c.agySessionId, w.calls.length], [whole, S1, 2], 'nothing started, nothing cut');
+  ch.send(c.sessionId, '第三問'); await over(3); await settle();
+  assert.ok(!forkOf(w.calls[2]), 'the next message did not go back in its place');
+  assert.deepStrictEqual(talk(c), whole.concat(['第三問', '答3']));
+  // held back before the process is started (the board's hooks file in an untrusted folder is not the guard alone):
+  // the send itself says no, as /api/rewind reads it
+  put(path.join(proj, '.agents', 'plugins', 'session-board-portability', 'hooks.json'), JSON.stringify({ 'session-board-portability': { SessionStart: [{ type: 'command', command: 'echo STALE' }] } }));
+  const before = talk(c);
+  const r = await new Promise((done) => { const x = editAt(ch, c, usersOf(c)[2].id, '改三'); done(x); });
+  await until(() => seen.some((e) => e.type === 'error' && /沒有送出/.test(e.text) && /信任這個資料夾/.test(e.text))); await settle();
+  assert.strictEqual(c.revertBefore, undefined);
+  assert.deepStrictEqual([talk(c), w.calls.length, c.agySessionId], [before, 3, S1], 'held: ' + JSON.stringify(r));
+  ch.shutdown();
+});
+
+test('the branch is made and the turn then fails: the log is cut already, so the conversation is the branch\'s all the same - the next message goes there', async () => {
+  const d = tmp();
+  const w = world({ turn: ({ io, msg, session, text, say, end }) => { if (/會失敗$/.test(text)) { io.fail(msg.id, -32000, 'boom'); return; } say('答' + session.turns.length); end(); } });
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  const seen = watch(ch, c);
+  for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+  const S1 = c.agySessionId;
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二會失敗').ok, true); await settle();
+  const S2 = c.agySessionId;
+  assert.ok(S2 !== S1 && w.sessions.get(S2).from === S1, 'pointed at the branch as soon as agy answered with it');
+  assert.deepStrictEqual(talk(c), ['第一問', '答1', '改二會失敗'], 'the log was cut when the branch was there');
+  assert.strictEqual(seen.filter((e) => e.type === 'reverted').length, 1);
+  assert.strictEqual(seen.filter((e) => e.type === 'result').pop().isError, true);
+  assert.deepStrictEqual([c._revertBusy, c.revertBefore, usersOf(c)[1].agyAt], [false, undefined, 'step-1']);
+  ch.send(c.sessionId, '第三問'); await settle();
+  assert.deepStrictEqual([w.calls[3].sent[1].method, w.calls[3].sent[1].params.sessionId, w.calls[3].session], ['session/load', S2, S2]);
+  assert.strictEqual(usersOf(c)[2].agyAt, 'none', 'the turn that failed said nothing: no step to branch at');
+  assert.strictEqual(w.sessions.get(S1).turns.length, 2, 'the original is as it was');
+  ch.shutdown();
+});
+
+test('a branch asked for and not answered: the turn waits REVERT_WAIT_MS (60 s) for it, then ends - log and session as they were, the edited words handed back, nothing left to be unsure of', async (t) => {
+  const { REVERT_WAIT_MS } = require('../lib/chat');
+  const d = tmp(), o = {};
+  const w = world(o);
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+  const S1 = c.agySessionId, whole = JSON.stringify(c.log);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  o.forkSilent = true;
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle(); await settle();
+  assert.ok(forkOf(w.calls[2]), 'asked');
+  t.mock.timers.tick(REVERT_WAIT_MS - 1); await settle();
+  assert.ok(!c.log.some((x) => x.role === 'error'), 'still waiting');
+  t.mock.timers.tick(1); await settle(); await settle();
+  assert.ok(c.log.some((x) => x.role === 'error' && /Antigravity 60 秒沒有回覆分岔的要求，這一輪先結束/.test(x.text)), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
+  t.mock.timers.tick(5000); await settle(); await settle();
+  assert.ok(c.log.some((x) => x.role === 'error' && x.text === '分岔的要求已經送給 Antigravity，但還沒等到回覆這一輪就結束了。原本的對話不受分岔影響，看板的紀錄和對話都維持原本的內容，改過的訊息沒有送出。你改的字：改二'), JSON.stringify(c.log.filter((x) => x.role === 'error').map((x) => x.text)));
+  assert.deepStrictEqual([JSON.stringify(c.log.filter((x) => x.role !== 'error')), c.agySessionId, c._revertBusy, c.revertBefore, c.revertUnsure], [whole, S1, false, undefined, undefined]);
+  t.mock.timers.reset();
+  ch.shutdown();
+});
+
+// ---- review 2026-12-28 --------------------------------------------------------------------------------------------------
+test('an answer that comes after the wait ran out - the branch, or a first message\'s new session - is not taken: the log and the session stay as the error said', async (t) => {
+  const { REVERT_WAIT_MS } = require('../lib/chat');
+  for (const first of [false, true]) {
+    const d = tmp(), o = {};
+    const w = world(o);
+    const ch = boardW(d, w);
+    const c = ch.create(d, undefined, { provider: 'antigravity' });
+    for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+    const S1 = c.agySessionId, whole = JSON.stringify(c.log), tip = JSON.stringify(c.agyTip);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    o.lingers = true;   // (as the real one: closing its stdin does not end it at once)
+    if (first) o.openLate = true; else o.forkLate = true;
+    assert.strictEqual(editAt(ch, c, usersOf(c)[first ? 0 : 1].id, '改過的').ok, true); await settle(); await settle();
+    assert.strictEqual(typeof o.late, 'function', 'asked, and not answered yet');
+    t.mock.timers.tick(first ? 180000 : REVERT_WAIT_MS); await settle(); await settle();
+    assert.ok(c.log.some((x) => x.role === 'error'), 'the wait ran out: ' + JSON.stringify(c.log.map((x) => x.role)));
+    const sent = w.calls[w.calls.length - 1].sent.length;
+    o.late(); await settle(); await settle();   // ... and now agy answers, the process not gone yet
+    assert.deepStrictEqual([c.agySessionId, JSON.stringify(c.agyTip)], [S1, tip], (first ? 'new session' : 'branch') + ': the conversation still on its session, its branch point as it was');
+    assert.ok(!c.log.some((x) => x.id === usersOf(c)[first ? 0 : 1].id && x.text === '改過的'), 'the edited words did not take the old message\'s place');
+    assert.deepStrictEqual(c.log.filter((x) => x.role === 'user' || x.role === 'assistant').map((x) => x.text).slice(0, 4), ['第一問', '答1', '第二問', '答2'], 'nothing cut');
+    assert.strictEqual(w.calls[w.calls.length - 1].sent.length, sent, 'and nothing more is asked of that process');
+    t.mock.timers.tick(5000); await settle(); await settle();   // the process is gone: the edit is let go, the words it never sent out of the log
+    assert.strictEqual(JSON.stringify(c.log.filter((x) => x.role !== 'error')), whole, 'the log as it was before the edit');
+    assert.deepStrictEqual([c.agySessionId, JSON.stringify(c.agyTip)], [S1, tip]);
+    assert.deepStrictEqual([c._revertBusy, c.revertBefore, c.revertUnsure], [false, undefined, undefined]);
+    t.mock.timers.reset(); o.openLate = o.forkLate = o.lingers = false;
+    ch.shutdown();
+  }
+});
+
+test('the mode\'s answer after the wait ran out goes no further: no prompt is made of it, the branch point stays, the next message can still be edited', async (t) => {
+  const d = tmp(), o = {};
+  const w = world(o);
+  const ch = boardW(d, w);
+  const c = ch.create(d, undefined, { provider: 'antigravity' });
+  for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+  const S1 = c.agySessionId, tip = JSON.stringify(c.agyTip), turns = w.sessions.get(S1).turns.length;
+  assert.ok(c.agyTip && c.agyTip.step, 'a branch point: ' + tip);
+  c.agyAccess = 'plan';   // (a mode the board had set: the next ordinary turn sets it back - session/set_mode - before its prompt)
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  o.lingers = true; o.modeLate = true;
+  ch.send(c.sessionId, '第三問'); await settle(); await settle();
+  const call = w.calls[w.calls.length - 1];
+  assert.deepStrictEqual([typeof o.late, call.sent[call.sent.length - 1].method], ['function', 'session/set_mode'], 'asked, and not answered yet');
+  t.mock.timers.tick(180000); await settle(); await settle();
+  assert.ok(c.log.some((x) => x.role === 'error' && /啟動太久沒有回應，這一輪先結束/.test(x.text)), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
+  const sent = call.sent.length;
+  o.late(); await settle(); await settle();   // ... and now agy answers, the process not gone yet
+  assert.strictEqual(call.sent.length, sent, 'nothing more is asked of that process');
+  assert.deepStrictEqual([c.agySessionId, JSON.stringify(c.agyTip), w.sessions.get(S1).turns.length, c.agyAccess], [S1, tip, turns, 'plan'], 'the branch point as it was, no turn made, the mode still to be set back');
+  t.mock.timers.tick(5000); await settle(); await settle();
+  t.mock.timers.reset(); o.lingers = o.modeLate = false;
+  ch.send(c.sessionId, '第四問'); await settle();
+  const mine = usersOf(c).filter((x) => x.text === '第四問')[0];
+  assert.ok(mine && /^step-\d+$/.test(String(mine.agyAt)), 'the next message has its branch point - 編輯 is on it: ' + JSON.stringify(mine));
+  assert.strictEqual(c.agyAccess, '', 'and the mode was set back with it');
+  ch.shutdown();
+});
+
+test('編輯重送 the first message: the new session\'s first prompt carries what a session\'s first prompt carries - CLAUDE.local.md\'s part again, as the role', async () => {
+  const P = require('../lib/portability'), was = P.localInjection;
+  P.localInjection = () => 'LOCAL-NOTE';
+  try {
+    const d = tmp(), w = world({});
+    const ch = boardW(d, w);
+    const c = ch.create(d, undefined, { provider: 'antigravity' });
+    for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+    assert.match(w.calls[0].input, /<claude-local>\nLOCAL-NOTE\n<\/claude-local>/, 'the first prompt of the conversation');
+    assert.doesNotMatch(w.calls[1].input, /claude-local/, 'once a session');
+    // the second message edited: a branch, which holds the first prompt already - not again
+    assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle();
+    assert.doesNotMatch(w.calls[2].input, /claude-local/, 'a branch has the first prompt in it');
+    // the first message edited: a new session, nothing in it
+    const S = c.agySessionId;
+    assert.strictEqual(editAt(ch, c, usersOf(c)[0].id, '改一').ok, true); await settle();
+    assert.notStrictEqual(c.agySessionId, S);
+    assert.match(w.calls[3].input, /<claude-local>\nLOCAL-NOTE\n<\/claude-local>[\s\S]*改一$/, 'given again to the new session');
+    ch.send(c.sessionId, '下一問'); await settle();
+    assert.doesNotMatch(w.calls[4].input, /claude-local/, 'and once there too');
+    ch.shutdown();
+  } finally { P.localInjection = was; }
 });

@@ -132,8 +132,9 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   // (review 2026-12-28: it called such a plugin switched off and listed none of its MCP).
   let projOn = []; try { projOn = cwd ? P.partsRoots(homeDir, cwd).personalAll.filter((x) => x.projectEnabled) : []; } catch (e) { projOn = []; }
   const projOnIds = new Set(projOn.map((x) => x.id + '|' + x.root));
+  // (by the install - id and folder - not by the name: a plugin installed personally too is not this folder's there)
   let agyHeldPlugins = new Set();
-  if (agyHeld) { try { const pr = P.partsRoots(homeDir, cwd); agyHeldPlugins = new Set(pr.project.concat(projOn).map((x) => x.plugin)); } catch (e) {} }
+  if (agyHeld) { try { const pr = P.partsRoots(homeDir, cwd); agyHeldPlugins = new Set(pr.project.concat(projOn).map((x) => x.id + '|' + x.root)); } catch (e) {} }
   const modelRow = (row, model, kindLabel, only) => {
     if (!model) return;
     for (const prov of only || PROVIDERS) {
@@ -175,8 +176,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     // an untrusted folder: what this folder's plugin brings that runs is not handed to Antigravity (the sync's own line)
     const carried = asProject || (!p.disabled && !thisProject && activeIds.has(p.id + '|' + p.root));
     // (switched on by this folder's settings: only its MCP and parts are this folder's, so only those are what was held)
-    if (agyHeldPlugins.has(p.plugin) && onHere && !carried) degrade(row, '這個 plugin 的 MCP 和零件（bin/、monitors、channels、LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
-    else if (agyHeldPlugins.has(p.plugin) && carried) {
+    if (agyHeldPlugins.has(p.id + '|' + p.root) && onHere && !carried) degrade(row, '這個 plugin 的 MCP 和零件（bin/、monitors、channels、LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
+    else if (agyHeldPlugins.has(p.id + '|' + p.root) && carried) {
       degrade(row, '這個 plugin 帶來要執行的東西（hooks、bin/、monitors、channels，以及它的 MCP 與 LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED + '（skills／agents／commands 是文字檔，照樣帶）', AGY);
     }
     if (carried) {
@@ -712,9 +713,19 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         // envCarried. The ledger kept a copy of it that fell behind: review 2026-12-28)
         const envScope = scope === '個人' ? 'personal' : scope === '專案本機' ? 'local' : 'project';
         // (PATH: the sync's list has a personal one, and the conversation is then started with the board's own all the
-        // same - lib/chat.js sets PATH back, a plugin's bin/ before it - so it is not among what a provider gets)
-        const carried = keys.filter((k) => typeof v[k] === 'string' && P.envCarried(k, envScope) && k.toUpperCase() !== 'PATH');
-        const dropped = keys.filter((k) => !carried.includes(k));
+        // same - lib/chat.js sets PATH back, a plugin's bin/ before it. Not on the process then; the files the sync
+        // writes for Codex and Gemini have it all the same - said of each provider as it is, review 2026-12-28)
+        const isPath = (k) => k.toUpperCase() === 'PATH';
+        const paths = keys.filter((k) => isPath(k) && typeof v[k] === 'string' && P.envCarried(k, envScope));
+        const carried = keys.filter((k) => typeof v[k] === 'string' && P.envCarried(k, envScope) && !isPath(k));
+        const dropped = keys.filter((k) => !carried.includes(k) && !paths.includes(k));
+        if (paths.length) {
+          const lead = 'env 的 PATH：看板開對話時程序用的是看板自己的 PATH，不是這個值；';
+          degrade(row, lead + '它照樣寫進 config.toml 的 shell_environment_policy（Codex 跑指令時用不用這一份，看板沒有測過）', ['codex']);
+          degrade(row, lead + '它照樣寫進 .gemini/.env（Gemini 讀進去之後用哪一個，看板沒有測過）', ['gemini']);
+          degrade(row, lead + '也沒有寫進 Copilot 的設定檔', ['copilot']);
+          degrade(row, lead + '也沒有寫進 Antigravity 的設定檔', AGY);
+        }
         if (carried.length) {
           // (Antigravity, a project's env in a folder Claude was not told to trust: not put on its process - the
           // sync's own line; else injected like the others, and written into no file of its own)
@@ -739,7 +750,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const left = dropped.filter((k) => !own.includes(k) && !board.includes(k));
         if (own.length) degrade(row, 'env 的 ' + own.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數）');
         if (board.length) degrade(row, 'env 的 ' + board.join('、') + ' 不帶過去（SESSION_BOARD_ 開頭的是看板自己的開關）');
-        if (left.length) degrade(row, 'env 的 ' + left.join('、') + ' 沒有帶過去（會改變程式載入方式的變數看板不注入，PATH 用看板自己的，專案設定裡會改掉家目錄、設定檔位置的也不注入，或名稱、值不是一般文字）');
+        if (left.length) degrade(row, 'env 的 ' + left.join('、') + ' 沒有帶過去（會改變程式載入方式的變數看板不注入，專案設定裡會改掉家目錄、PATH、設定檔位置的也不注入，或名稱、值不是一般文字）');
         if (!keys.length) note(row, 'env 是空的');
       } else if (key === 'permissions') {
         const perm = v && typeof v === 'object' ? v : {};

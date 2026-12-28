@@ -51,6 +51,27 @@ status line 上的 agents / MCP 呼叫 / skills / 近期編輯 / 動作歷史 / 
 
 官方頁也查不到的模型，6 小時內不會再重查，金額維持 `~`。每次抓取最多 45 秒，逾時記下失敗原因後結束；同一時間最多只有一支背景程序在抓。完全找不到同系列的模型不計價（算 0），也會標 `~`。
 
+## 其他 CLI 的全機用量：Codex、Copilot、Gemini、Antigravity
+
+狀態列本身只顯示 Claude Code 的花費，但 cc-statusline 也負責蒐集這台電腦上另外四家 CLI 的用量，給別的 plugin（例如看板的戰情室）讀。每家每月一份 `~/.claude/usage-data/<家>/<yyyy-mm>.json`：token、送出的訊息數、每個對話一列。不含對話文字、不估金額。欄位說明與誰可以讀見 `docs/data-boundary.md`。
+
+| 家 | 立即蒐集的指令 | 讀它自己的什麼紀錄 |
+| --- | --- | --- |
+| Codex | `node scripts/codex-usage.js --refresh` | `~/.codex` 的 `sessions/`、`archived_sessions/` |
+| Copilot | `node scripts/copilot-usage.js --refresh` | `~/.copilot/session-state/*/events.jsonl` |
+| Gemini | `node scripts/gemini-usage.js --refresh` | `~/.gemini/tmp/*/chats/` |
+| Antigravity（1.22.0 起） | `node scripts/antigravity-usage.js --refresh` | `~/.gemini/antigravity-cli/conversations/*.db` |
+
+每支都只讀有變的紀錄，印一行結果（`ok`、讀了幾個檔、失敗時的原因）。紀錄被那一家自己清掉之後，算過的數字留著。每天一次，`scripts/tool-check.js` 會用另一種算法把每個對話再算一遍，對不上的寫進 `<家>/check.json`。
+
+Antigravity 那一支的幾件事：
+
+- 它的對話紀錄是 SQLite 資料庫，所以要 **Node 22.13 以上**（用 Node 內建的 SQLite）。版本不夠時不讀，結果裡會寫原因。
+- 不動 Antigravity 的檔：把資料庫複製到系統暫存資料夾再讀，讀完就刪。
+- 從別的對話分岔出來的對話（看板的「編輯重送」）一開始帶著原對話的步驟；每個步驟只算在做它的那個對話，不會算兩次。
+- 資料庫的格式沒有公開文件，是實測對出來的（agy 1.6.4、Windows）。Antigravity 改版後讀不懂的對話不會算進去，結果的 `failed` 會說有幾個。
+- macOS、Linux 的資料夾位置是照 `agy` 的說明推的，沒有在那兩個系統上實跑。
+
 ## ⚠️ 安裝需手動一步（plugin 無法自動接上 status line）
 
 Claude Code **不支援由 plugin 自動設定主 status line**（plugin.json 沒有這個欄位，此為官方限制）。所以裝完 plugin 後，還需要在 `settings.json` 加一段 `statusLine` 指到本 plugin 帶的腳本——但**這步不必自己動手：直接跟 Claude 說「幫我設定 statusline」即可**，它會觸發 `/cc-statusline-setup` 替你寫入（先問你要寫哪個 scope、同意才寫）。想手動加的話照下方步驟。

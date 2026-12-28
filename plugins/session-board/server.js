@@ -2821,7 +2821,7 @@ function createServer(token, port, deps = {}) {
             // useId: a step's own id, as Claude's items carry it (the page joins a live completion and a refused step's
             // way round by it). Its outcome rides as `failed`, the useIds of the failed steps on the page sent - the one
             // contract Claude's pages have (lib/history.js readHistory); a refusal (declined) is not a failure (2026-12-22)
-            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, useId: x.role === 'tool' && x.useId ? x.useId : undefined, boardOk: x.role === 'tool' && x.boardOk ? true : undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, images: x.images || undefined, imgAt: Array.isArray(x.files) && x.files.length ? x.files.map((f, i) => i) : undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
+            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, useId: x.role === 'tool' && x.useId ? x.useId : undefined, boardOk: x.role === 'tool' && x.boardOk ? true : undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, images: x.images || undefined, imgAt: Array.isArray(x.files) && x.files.length ? x.files.map((f, i) => i) : undefined, canEdit: x.role === 'user' && ((ch0.provider === 'codex' && !!x.turnId) || (ch0.provider === 'antigravity' && Antigravity.editPoint(x, ch0.agySessionId).ok)) ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22); Antigravity can branch before it (session/fork, 2026-12-28 - lib/antigravity.js editPoint). cmd: a notice card's copyable command survives a reload (2026-12-22)
             const off0 = (k) => { const v = q.get(k); return v != null && /^\d{1,15}$/.test(v) ? Number(v) : undefined; };
             const before0 = off0('before'), after0 = off0('after');
             let from0, items0, max0;
@@ -3181,13 +3181,14 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/usage') {
           const ym = String(q.get('month') || ymOf(new Date()));
-          const force = q.get('force') === '1', [r, codexAll, copilotAll, geminiAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force), ProviderUsage.copilotMonth(ym, force), ProviderUsage.geminiMonth(ym, force)]);
+          // (deps.usageTool: a test's stand-in for cc-statusline's collectors, by provider - undefined: the real one is looked for)
+          const toolOf = (name) => (typeof deps.usageTool === 'function' ? { tool: deps.usageTool(name) } : undefined);
+          const force = q.get('force') === '1', [r, codexAll, copilotAll, geminiAll, antigravityAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force, toolOf('codex')), ProviderUsage.copilotMonth(ym, force, toolOf('copilot')), ProviderUsage.geminiMonth(ym, force, toolOf('gemini')), ProviderUsage.antigravityMonth(ym, force, toolOf('antigravity'))]);
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
-          // row is this month's total above, Codex's, Copilot's and Gemini's every run on this computer (cc-statusline's
-          // files; the board's own conversations only where it is too old for them) - added beside the cached month, never into it.
-          // Antigravity has no row (2026-12-27): lib/provider-usage.js counts each provider's own conversations by name, so
-          // its conversations are in nobody's figures - not gathered yet, and not lent to another's row.
-          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll) }));
+          // row is this month's total above, Codex's, Copilot's, Gemini's and (2026-12-28) Antigravity's every run on this
+          // computer (cc-statusline's files; the board's own conversations only where it is too old for them - for
+          // Antigravity's, a cc-statusline from before scripts/antigravity-usage.js) - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll, antigravityAll) }));
           return send(res, 400, r);
         }
         if (p === '/api/stream') {
@@ -4185,19 +4186,24 @@ function createServer(token, port, deps = {}) {
         // go back: the turn that carries the edited words first cuts its thread before the edited message's turn
         // (thread/revert, lib/chat.js), and only then is the board's log cut the same way - a revert that fails, a stop or a
         // restart leaves the log whole. Copilot and Gemini have no way back: refused plainly (the page does not offer it there).
+        // Antigravity (2026-12-28) cannot go back either, but it can branch: the turn that carries the edited words opens a
+        // branch of its session cut just before the edited message (session/fork - or, for the first message of a session, a
+        // new session), the conversation goes on in it and the log is cut then, by the same contract as Codex's (lib/chat.js).
+        // A message with no branch point the board knows is refused with the reason (lib/antigravity.js editPoint).
         if (isTurnProvider(c.provider)) {
-          const word = PROVIDER_WORD[c.provider];
-          if (c.provider !== 'codex') return send(res, 400, { ok: false, error: word + ' 沒有退回到某一則的方法，這個對話不能編輯重送' });
+          const word = PROVIDER_WORD[c.provider], agy = c.provider === 'antigravity';
+          if (c.provider !== 'codex' && !agy) return send(res, 400, { ok: false, error: word + ' 沒有退回到某一則的方法，這個對話不能編輯重送' });
           const log = Array.isArray(c.log) ? c.log : [], i = log.findIndex((x) => x && x.id === body.at && x.role === 'user');
           if (i < 0) return send(res, 400, { ok: false, error: '找不到這則訊息，可能已經太舊、不在看板的紀錄裡了' });
-          if (!log[i].turnId || !c.threadId) return send(res, 400, { ok: false, error: '這則是看板開始記 Codex 回合編號之前送的，沒辦法退回到它，不能編輯重送' });
+          if (!agy && (!log[i].turnId || !c.threadId)) return send(res, 400, { ok: false, error: '這則是看板開始記 Codex 回合編號之前送的，沒辦法退回到它，不能編輯重送' });
+          if (agy) { const pt = Antigravity.editPoint(log[i], c.agySessionId); if (!pt.ok) return send(res, 400, { ok: false, error: pt.error }); }
           // its pictures: the files they were sent from (2026-12-24) - gone since: said before anything is stopped
           const files = keep.map((k) => (Array.isArray(log[i].files) ? log[i].files[k] : undefined));
           const off = (Array.isArray(log[i].files) ? log[i].files : []).filter((f, k) => !keep.includes(k));   // taken off: not attached again by a path in the words
           if (files.some((f) => !f || !require('fs').existsSync(f))) return send(res, 400, { ok: false, error: '這則訊息的圖已經不在了，沒有重來。把圖拿掉再送，或重新貼一次' });
           // one edit at a time: the one before has not gone back yet (its thread/revert waits for the next turn) - a second cut
           // now would go back to the wrong turn or lose what the first put aside (review 2026-12-22)
-          if (rewinding.has(sid) || (c.revertBefore && c.revertBefore.turnId) || c._revertBusy) return send(res, 409, { ok: false, error: '上一次編輯還在退回中，等它送出後再改' });
+          if (rewinding.has(sid) || c.revertBefore || c._revertBusy) return send(res, 409, { ok: false, error: agy ? '上一次編輯還在處理中，等它送出後再改' : '上一次編輯還在退回中，等它送出後再改' });
           rewinding.add(sid);
           let still = false;
           try {
@@ -4213,8 +4219,13 @@ function createServer(token, port, deps = {}) {
           if (j < 0) return send(res, 409, { ok: false, error: '停下來的時候這則訊息已經不在紀錄裡了，沒有重來' });
           // something else started or queued while it stopped (a schedule, LINE, a collaboration): the edit would be taken
           // by that turn, or go back under it - refused, nothing changed (review 2026-12-22)
-          if (c.proc || (Array.isArray(c.turnQueue) && c.turnQueue.length)) return send(res, 409, { ok: false, error: '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改' });
-          c.revertBefore = { turnId: c.log[j].turnId, atId: c.log[j].id };   // taken by the next turn only (lib/chat.js)
+          // (c._proxy: one that is in its UserPromptSubmit hook still - neither started nor queued yet, and it would take
+          // the branch point or the going back for its own; review 2026-12-28)
+          if (c.proc || c._proxy || (Array.isArray(c.turnQueue) && c.turnQueue.length)) return send(res, 409, { ok: false, error: '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改' });
+          // (Antigravity: where the branch is cut, read again now that the turn has stopped - and the session it is a step of)
+          const pt = agy ? Antigravity.editPoint(c.log[j], c.agySessionId) : null;
+          if (agy && !pt.ok) return send(res, 409, { ok: false, error: pt.error });
+          c.revertBefore = agy ? { agyAt: pt.at, sid: String(c.agySessionId || ''), atId: c.log[j].id } : { turnId: c.log[j].turnId, atId: c.log[j].id };   // taken by the next turn only (lib/chat.js)
           // a collaboration's notice in the part gone back from (the edited message on): Codex forgets it with the revert, so it is
           // told again after the edited words, as a Claude conversation's edit does (Rewind.told; 2026-12-22: it was not)
           const again = inCollabs.filter((x) => (c.log || []).slice(j).some((e) => e && e.role === 'user' && typeof e.text === 'string' && e.text.startsWith('（看板自動送出）') && e.text.slice(0, 60).includes(tag(x))));   // the board's own notice only, as Rewind.told (boardSaid): words of yours quoting it are not it
@@ -4222,8 +4233,9 @@ function createServer(token, port, deps = {}) {
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
           for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
           fresh();
-          // waitsRevert: sent, not done - Codex has yet to go back; the turn's own events say how it went (the page says so)
-          return send(res, 200, { ok: true, sessionId: sid, inPlace: true, waitsRevert: true });
+          // waitsRevert: sent, not done - Codex has yet to go back (Antigravity: to answer with the branch, or for a first
+          // message - fresh - with a new session); the turn's own events say how it went (the page says so, by provider)
+          return send(res, 200, Object.assign({ ok: true, sessionId: sid, inPlace: true, waitsRevert: true }, agy ? { provider: 'antigravity', fresh: pt.at === 'new' } : {}));
         }
         const file = S.findTranscript(sid, c.cwd, S.DEFAULTS.projectsDir);
         if (!file) return send(res, 400, { ok: false, error: '這個對話還沒有紀錄' });

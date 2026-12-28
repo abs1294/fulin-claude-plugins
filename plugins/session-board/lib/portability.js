@@ -5431,7 +5431,11 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       return { env: envFrom(sources, ['project']).env, model: modelOf(['project']), open: !!open };
     };
     if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數、會改掉程序或設定目錄的變數，或值不是文字）');
-    const keys = Object.keys(env).sort();
+    // (PATH: among what is written into Codex's and Gemini's own files, and not on the process of a conversation the
+    // board starts - lib/chat.js keeps the board's own there. The report said it was put on the process: review 2026-12-28)
+    const keys = Object.keys(env).filter((k) => k.toUpperCase() !== 'PATH').sort();
+    if (Object.keys(env).some((k) => k.toUpperCase() === 'PATH')) report.degraded.push('settings ' + label + ' env 的 PATH：看板開 ' + word + ' 對話時程序用的是看板自己的 PATH，不是這個值'
+      + (want.codex || want.gemini ? '；寫進設定檔的那一份（Codex 的 config.toml、Gemini 的 .gemini/.env）照寫' : ''));
     if (keys.length && agyHeld && isProject) report.skipped.push('settings ' + label + ' env（' + keys.join('、') + '）→ Antigravity：' + AGY_UNTRUSTED);   // (the names only - never a value)
     else if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
       + (want.copilot && !want.codex && !want.gemini ? '；Copilot 的設定檔有 env 欄位，但看板沒有寫進去，你在終端機自己開的 Copilot 不會有這幾個變數' : '')

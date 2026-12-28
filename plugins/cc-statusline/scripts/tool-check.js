@@ -1,6 +1,7 @@
-// What was counted of Codex, Copilot and Gemini against their own logs, counted a second way (asked 2026-12-24: only Claude's was
+// What was counted of Codex, Copilot, Gemini and Antigravity against their own logs, counted a second way (asked 2026-12-24: only Claude's was
 // compared every day). Each tool's collector says how (TOOL.recount): Codex - what each call gave for itself, against the growth of
-// the running total; Copilot - its closing account; Gemini - its own total of each reply. A log that comes out otherwise is read again
+// the running total; Copilot - its closing account; Gemini - its own total of each reply; Antigravity - what it wrote down of each
+// model call (gen_metadata), against what its steps say. A log that comes out otherwise is read again
 // at once, and only what is still off after that is told. Started by usage-check.js. Public: ~/.claude/usage-data/<tool>/check.json
 //   {v: 1, at, months: {"2026-12": {runs, compared, gone, off, tok}}, unread}
 //   runs: logs with use that month (a conversation can have more than one); compared: whose log is there and was read; gone: whose is not (nothing to compare with);
@@ -9,7 +10,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const { ymOf, dirOf } = require('./lib-tool-usage');
-const V = 1, EVERY_MS = 24 * 3600000, RETRY_MS = 3600000, NAMES = ['codex', 'copilot', 'gemini'];
+const V = 1, EVERY_MS = 24 * 3600000, RETRY_MS = 3600000, NAMES = ['codex', 'copilot', 'gemini', 'antigravity'];
 const readJson = (f) => { try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j && typeof j === 'object' ? j : null; } catch (e) { return null; } };
 const write = (f, j) => { const tmp = f + '.' + process.pid + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(j)); try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (_) {} throw e; } };
 
@@ -27,9 +28,10 @@ function checkTool(name, o = {}) {
     own = (readJson(path.join(DIR, '.own.json')) || {}).files || {}; files = {}; off = {}; unread = 0; there = new Set();
     for (const [k, p] of TOOL.files()) {
       there.add(k); const e = own[k], was = kept.files[k];
-      let size, mtime; try { const st = fs.statSync(p); size = st.size; mtime = st.mtimeMs; } catch (x) { continue; }
+      let size, mtime; try { const st = TOOL.stat ? TOOL.stat(p) : fs.statSync(p); size = st.size; mtime = st.mtimeMs; } catch (x) { continue; }
       if (e && e.size >= 0) { size = e.size; mtime = e.mtime; }   // as far as it was counted: it may have gone on since
       let c = was && was[0] === size && was[1] === mtime ? was[2] : null;
+      if (!c && TOOL.recountFile) { try { c = TOOL.recountFile(p); } catch (x) { unread++; continue; } read++; }   // (no text: as it is now, not as far as it was counted)
       if (!c) {
         let b; try { b = fs.readFileSync(p).subarray(0, size); } catch (x) { unread++; continue; }
         c = TOOL.recount(function* (word) { for (let i = b.indexOf(word); i >= 0;) { const a = b.lastIndexOf(10, i) + 1; let z = b.indexOf(10, i); if (z < 0) z = b.length; yield b.toString('utf8', a, z); i = b.indexOf(word, z); } }, () => b.toString('utf8'));

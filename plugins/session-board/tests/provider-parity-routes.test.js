@@ -85,6 +85,13 @@ test('routes and page for a Codex/Copilot conversation: /btw, 編輯重送, the 
     assert.deepStrictEqual([rq, rqj.error], [409, '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改']);
     assert.strictEqual(JSON.stringify(channels.get(CX).log), before, 'log untouched');
     assert.strictEqual(channels.get(CX).revertBefore, undefined);
+    // ... or one still in its UserPromptSubmit hook - neither started nor queued yet (review 2026-12-28: let through)
+    channels.settled = async (sid) => { if (settled0) await settled0.call(channels, sid); channels.get(sid)._proxy = { cancelled: false }; };
+    const [rp, rpj] = await call('/api/rewind', { sessionId: CX, at: U2, text: '二改' });
+    channels.settled = settled0; channels.get(CX)._proxy = null;
+    assert.deepStrictEqual([rp, rpj.error], [409, '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改']);
+    assert.strictEqual(JSON.stringify(channels.get(CX).log), before, 'log untouched');
+    assert.strictEqual(channels.get(CX).revertBefore, undefined);
     // Codex: back before the second message, the edited words sent
     const [rs3, rj3] = await call('/api/rewind', { sessionId: CX, at: U2, text: '二改' });
     assert.deepStrictEqual([rs3, rj3.ok, rj3.inPlace, rj3.waitsRevert], [200, true, true, true], 'sent, not yet gone back: the page says so');

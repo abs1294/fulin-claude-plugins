@@ -790,11 +790,11 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     }, AID);
     assert.deepStrictEqual(asked, { verify: [400, require(SB + '/lib/assets').NO_VERIFY.antigravity], commands: ['btw'] });
     assert.match(asked.verify[1], /^Antigravity 這一欄沒有實測按鈕/);
-    // ── the war room. The board counts no monthly usage for Antigravity: its conversations make no row (asked of the board's own
-    // counting, with a conversation that has usage). The cards are drawn from the rows the board sends - so, were one sent for
-    // Antigravity or for a provider the page does not know, each card is named for its own provider, never lent another's name ──
+    // ── the war room. Antigravity has a row of its own (2026-12-28: asked of the board's own counting, with a conversation that
+    // has usage - before, it made none). The cards are drawn from the rows the board sends - so the one sent for Antigravity,
+    // or for a provider the page does not know, is named for its own provider, never lent another's name ──
     const ym = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })();
-    assert.deepStrictEqual(require(SB + '/lib/provider-usage').aggregate([{ sessionId: AID, provider: 'antigravity', agyUsage: { input: 1200, cached: 200, output: 300, thoughts: 0, total: 1500, turns: 2 } }], ym, null, null, null, null).rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini'], 'the month\'s rows: none for Antigravity');
+    assert.deepStrictEqual(require(SB + '/lib/provider-usage').aggregate([{ sessionId: AID, provider: 'antigravity', agyUsage: { input: 1200, cached: 200, output: 300, thoughts: 0, total: 1500, turns: 2 } }], ym, null, null, null, null).rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini', 'antigravity'], 'the month\'s rows: one for Antigravity, after the others');
     {
       const z = { in: 0, out: 0, cw: 0, cr: 0 }, total = Object.assign({}, z, { tok: 9000, cost: 12.5, n: 42 });
       const row = (provider, tokens) => ({ provider, tokens, credits: null, premiumRequests: null, turns: 3, conversations: 1, legacy: 0, list: [] });
