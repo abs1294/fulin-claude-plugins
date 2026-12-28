@@ -296,6 +296,7 @@ function endedReader(dir = path.join(DATA_DIR, 'ended'), every = 3600000) {
 }
 
 const VERSION = require('./.claude-plugin/plugin.json').version;
+const { Lead } = require('./lib/lead'), { BriefGuard } = require('./lib/briefguard');
 // What a web page opened through /api/view may load from its folder: the kinds a page is made of, nothing else. No
 // data files (.json, .txt, .csv, .md, .pdf): the page may not fetch (connect-src 'none'), so it could not use them, and
 // served they would be readable by anyone holding the address - a page in a project's root has the project under it.
@@ -951,7 +952,7 @@ function createServer(token, port, deps = {}) {
   // read: the 3-second /api/sessions poll used to rewrite accounts.json
   // clearing it (2026-12-21 review). A minute is soon enough: the next
   // used-up episode is asked about by the poll after this tick.
-  if (!deps.noTimers) { const t = setInterval(() => { try { accounts.clearRecoveredSnoozes(); } catch (e) {} }, 60000); if (t.unref) t.unref(); }
+  if (!deps.noTimers) { const t = setInterval(() => { try { if (leading()) accounts.clearRecoveredSnoozes(); } catch (e) {} }, 60000); if (t.unref) t.unref(); }
   // A board Codex turn ended: its reply just wrote a fresh rate_limits
   // snapshot into Codex's log, so cc-statusline is asked to gather it now
   // (the data-boundary entry, docs/data-boundary.md) -- otherwise the figures
@@ -1018,6 +1019,11 @@ function createServer(token, port, deps = {}) {
   // terminal windows: not background runs, and not a window that is merely
   // watching a background job (reopening that would run the job twice).
   const keeper = deps.keeper || null;
+  // Several boards on the same data: one of them does what is done unasked (lib/lead.js). One started by something other
+  // than this file's own start, on the real data - a preview of one's own making - never does.
+  const realData = () => { try { return path.resolve(os.homedir()).toLowerCase() === path.resolve(os.userInfo().homedir).toLowerCase(); } catch (e) { return true; } };
+  const lead = deps.lead || new Lead({ file: config.CONFIG_FILE, port: Number(port), usualPort: DEFAULT_PORT, version: VERSION, root: __dirname, allowed: !!deps.official || !realData(), onChange: (mine, holder) => leadChanged(mine, holder) });
+  const leading = () => lead.mine();
   // What is kept across a shutdown: a session you have a terminal window for. That includes one that Claude Code's
   // background service runs while your window watches it ("parked") - to you it is a session open in a terminal,
   // and nothing else brings it back after a restart (2026-11-15: the one session of that kind was the one left out).
@@ -1027,7 +1033,7 @@ function createServer(token, port, deps = {}) {
   if (inbox) inbox.triageModel = () => pref('decideModel');
   const schedules = deps.schedules || new Sched.Schedules();
   let runner = null;   // made further down, once what it needs exists
-  if (inbox) { setTimeout(() => inbox.tick(), 20000).unref(); setInterval(() => inbox.tick(), 60000).unref(); }
+  if (inbox) { const look = () => { if (leading()) inbox.tick(); }; setTimeout(look, 20000).unref(); setInterval(look, 60000).unref(); }
   const pickedIds = (body) => (Array.isArray(body.messageIds) ? body.messageIds.filter((x) => Number.isInteger(x)).slice(0, 2000) : []);
 
   // Sessions taken off the list by hand. Kept in the database, so it survives a restart.
@@ -1839,7 +1845,7 @@ function createServer(token, port, deps = {}) {
       await step('refreshing the keep-alive file', () => Keepalive.refresh(path.join(__dirname, 'scripts', 'start.js')));
       await step('putting back what was taken away while the plugin was not installed', () => { const r = require('./lib/keepalive').restoreRemoved(path.join(__dirname, 'scripts', 'start.js'), Keepalive, autostart); if (r) { console.log(new Date().toISOString() + ' installed again: ' + r); setupForget(); } });
       await step('the keep-alive task on a new install', () => { const r = require('./lib/keepalive').firstStart(path.join(__dirname, 'scripts', 'start.js'), Keepalive); if (r) { console.log(new Date().toISOString() + ' new install: bringing the board back when it stops - ' + r); setupForget(); } });
-      await step('bringing the kept sessions back', async () => { if (config.load().autoRestore) { const r = keeper.restorable(); if (r.length) await restore(r.map((x) => x.sessionId), 'terminal', config.load().autoContinue); } });
+      await step('bringing the kept sessions back', async () => { if (config.load().autoRestore && leading()) { const r = keeper.restorable(); if (r.length) await restore(r.map((x) => x.sessionId), 'terminal', config.load().autoContinue); } });
     }, 3000);
     stopOnClose.push(starting, setInterval(watch, 10000));
     // A finished month is saved without anyone having to open it.
@@ -2084,7 +2090,7 @@ function createServer(token, port, deps = {}) {
   // carry on, the name you gave it, whether it is the LINE secretary's.
   const carryOn = (from, to) => {
     moveMember(from, to);
-    try { relay.rebind(from, to); } catch (e) {}   // its messaging token follows (lib/collabrelay.js; relay is made below)
+    try { if (!leading()) relay.reload(); relay.rebind(from, to); } catch (e) {}   // its messaging token follows (lib/collabrelay.js; relay is made below)
     const named = customTitles()[from]; if (named) config.setValue('customTitles', Object.assign({}, customTitles(), { [to]: named }));   // (the one left behind keeps it as well: that is what it was)
     for (const k of ['openedBy', 'shownAt']) { const v = config.value(k, {}); if (v && typeof v === 'object' && v[from]) config.setValue(k, Object.assign({}, v, { [to]: v[from] })); }
     try { if (schedules && schedules.moveSession) schedules.moveSession(from, to); } catch (e) {}
@@ -2123,8 +2129,10 @@ function createServer(token, port, deps = {}) {
   // Node built-ins, 127.0.0.1 only, a per-member token in a 0600 spec file.
   const relayDir = deps.collabRelayDir || (channels.file ? path.dirname(channels.file) : DATA_DIR);
   const relay = deps.collabRelay || new CollabRelay.Relay({ file: path.join(relayDir, 'collab-relay.json') });
+  // Whether this board runs it. What is written down (m.owner) may be another board's view of it: not gone by here.
+  const isOurs = (m) => m.owner === 'board' || !!channels.get(m.sessionId);
   const memberProvider = (m) => {
-    if (m.owner !== 'board') return 'claude';
+    if (!isOurs(m)) return 'claude';
     const ch = channels.get(m.sessionId);
     return (ch && ch.provider) || m.provider || 'claude';
   };
@@ -2135,7 +2143,7 @@ function createServer(token, port, deps = {}) {
   // The MCP entry for a member process about to start (lib/chat.js asks).
   // All four providers; terminal members get none (native SendMessage only).
   const collabMcpFor = (sid) => {
-    const mine = activeMemberships(sid).filter(({ m }) => m.owner === 'board');
+    const mine = activeMemberships(sid).filter(({ m }) => isOurs(m));
     if (!mine.length) return null;
     const token = relay.issueToken({ sessionId: sid, memberships: mine.map(({ c, m }) => ({ collabId: c.id, name: m.name })) });
     const specFile = CollabRelay.writeSpec(relayDir, sid, { url: 'http://127.0.0.1:' + port + '/api/collab/relay', token });
@@ -2158,7 +2166,7 @@ function createServer(token, port, deps = {}) {
     const m = c.members.find((x) => x.sessionId === rec.toSessionId);
     if (!m) { relay.setState(rec.id, 'failed', '收件成員已經不在合作裡'); return 'failed'; }
     const text = CollabRelay.wrap(rec.fromName, rec.text, rec.id);
-    if (m.owner !== 'board' || !channels.get(m.sessionId)) {
+    if (!channels.get(m.sessionId)) {
       // a terminal member: peer delivery can take a minute (a helper session
       // is started) - it runs in the background, never blocking the sender's
       // tool call or the drain; the record settles when it lands
@@ -2180,7 +2188,7 @@ function createServer(token, port, deps = {}) {
   };
   let relayDraining = false;
   const relayDrain = async () => {
-    if (relayDraining) return;
+    if (relayDraining || !leading()) return;
     relayDraining = true;
     try { for (const rec of relay.queued()) await relayDeliver(rec); } catch (e) {} finally { relayDraining = false; }
   };
@@ -2190,6 +2198,7 @@ function createServer(token, port, deps = {}) {
     const to = String((params && params.to) || '').trim();
     const text = CollabRelay.cleanText(params && params.message);
     if (!to || !text) return { ok: false, error: '要填 to（對方代號）和 message' };
+    if (!leading()) return { ok: false, error: notLeading('替合作成員傳訊息') + '，訊息沒有送出' };
     const mine = activeMemberships(identity.sessionId)
       .filter(({ c, m }) => identity.memberships.some((x) => x.collabId === c.id && x.name === m.name));
     if (!mine.length) return { ok: false, error: '你現在不在進行中的合作裡（合作可能已經結束），訊息沒有送出' };
@@ -2214,7 +2223,7 @@ function createServer(token, port, deps = {}) {
     if (relay.saveError) return { ok: false, error: '看板存不進傳訊佇列（' + relay.saveError.slice(0, 80) + '），訊息沒有送出' };
     const state = await relayDeliver(rec);
     if (state === 'delivered') return { ok: true, text: '已送達 ' + target.name + '（' + target.role + '）。不用等回覆，先做別的事。' };
-    if (state === 'queued') return { ok: true, text: target.owner !== 'board'
+    if (state === 'queued') return { ok: true, text: !isOurs(target)
       ? '已交給看板轉交 ' + target.name + '（' + target.role + '，終端機 session），轉交要一點時間，結果會記在合作頁。不用重送，也不用等回覆。'
       : target.name + '（' + target.role + '）正在忙，訊息已排隊，它做完手邊的回合就送達。不用重送，也不用等回覆。' };
     return { ok: false, error: '送不到 ' + target.name + '：' + (relay.recordsFor(c.id).find((r) => r.id === rec.id) || {}).note };
@@ -2230,16 +2239,28 @@ function createServer(token, port, deps = {}) {
     }
     return { ok: true, text: lines.join('\n') };
   };
+  // The brief a member is sent by the board itself: held to a number (lib/briefguard.js). -> whether it is sent
+  const briefKey = (c, m) => c.id + ':' + m.sessionId;
+  const briefs = new BriefGuard({
+    read: () => config.value('collabBriefs', {}), write: (v) => config.setValue('collabBriefs', v),
+    stopped: (k) => notices.openList().some((n) => n.key === 'collab-brief:' + k),
+    stop: (k) => {
+      const [cid, sid] = k.split(':'), s = cache.list.find((x) => x.sessionId === sid);
+      notices.open({ key: 'collab-brief:' + k, kind: 'board', title: '合作 #' + cid + ' 的說明一直要重送，已經停下來', text: '對話「' + ((s && s.title) || sid.slice(0, 8)) + '」短時間內一直被要求再收一次同一份合作說明，看板已停止自動送給它，免得一直叫醒它、耗用額度。常見原因是這台電腦還開著另一個舊版看板或預覽版。把那一個關掉後，把這則通知按掉就會恢復。' });
+    },
+  });
   if (!deps.noTimers) {
+    lead.beat();
     // collaborations already under way when the board tool arrived: their
     // members' context still says SendMessage - told the new way once
     const rebrief = setTimeout(() => {
+      if (!leading()) return;
       const all = collabList(); let changed = false;
       for (const c of all) {
         const targets = Collab.relayRebriefTargets(c, memberProvider);
         if (!targets) continue;
         c.relayBriefV = Collab.RELAY_BRIEF_V; changed = true;
-        for (const m of targets) { tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {}); }
+        for (const m of targets) { if (briefs.allow(briefKey(c, m) + ':relay', 'relay')) tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {}); }
       }
       if (changed) saveCollabs(all);
     }, 4000);
@@ -2257,6 +2278,7 @@ function createServer(token, port, deps = {}) {
   let lastPids = new Map(); const turned = new Map(), healed = new Map();   // sessionId -> the other name it was called back from: once for each
   const renamedTo = new Map();
   const trackCollabNames = (list) => {
+    if (!leading()) return;   // another board on the same data does this: both writing it down is what went round and round
     // /clear in a terminal: the same process (its start time stays - measured 2026-11-25; a process id used again has
     // another) under another session id, whose transcript begins with that very command, given after the old id was last
     // seen there - the member follows. /resume changes the id too, to a conversation that was there before: not followed.
@@ -2286,8 +2308,11 @@ function createServer(token, port, deps = {}) {
         const s = list.find((x) => x.sessionId === m.sessionId); const now = s ? String(s.addr || s.name || '') : '';
         const also = []; let diff = false;
         const code = codeOf(m.sessionId); if (code && code !== m.name) { also.push(m.name); m.name = code; diff = true; }   // one it was given in another collaboration before 0.22.0
-        const owner = s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner;
-        if (owner !== m.owner) { m.owner = owner; diff = true; later.push([m, Collab.briefText(c, Object.assign({}, m, { provider: memberProvider(m) }))]); }   // moved between the board and a terminal: told again, the way to reach people differs there
+        // (one run through `claude -p`, as a board runs its own, is not in a terminal: another board's conversation)
+        const owner = !s || (s.owner !== 'board' && s.headless && /^sdk/.test(s.entrypoint)) ? m.owner : s.owner === 'board' ? 'board' : 'terminal';
+        // moved between the board and a terminal: told again, the way to reach people differs there. Not allowed to be told
+        // (again and again): not written down either - another board writing it back would tell it each time in its turn
+        if (owner !== m.owner && briefs.allow(briefKey(c, m), owner)) { m.owner = owner; diff = true; later.push([m, Collab.briefText(c, Object.assign({}, m, { provider: memberProvider(m) }))]); }
         if (now && now !== m.seenName) { m.seenName = now; also.push(now); diff = true; }
         // renamed in Claude Code (a /rename typed in it): the others look for it by its own name - told again, once it is idle
         if (now && now !== m.name && s.owner === 'board' && !m.pending && channels.get(m.sessionId) && channels.get(m.sessionId).proc && channels.status(channels.get(m.sessionId)) === 'idle' && healed.get(m.sessionId) !== now) heal.push([m, now]);
@@ -2303,15 +2328,15 @@ function createServer(token, port, deps = {}) {
       for (const m of c.members) {
         if (!m.pending || rewinding.has(m.sessionId)) continue;
         const ch = channels.get(m.sessionId);
-        if (!ch) { if (m.owner === 'terminal' && list.some((x) => x.sessionId === m.sessionId && x.owner !== 'board')) { delete m.pending; changed = true; later.push([m, Collab.briefText(c, m)]); } continue; }   // moved to a terminal meanwhile: told there, once it is open
+        if (!ch) { if (m.owner === 'terminal' && list.some((x) => x.sessionId === m.sessionId && x.owner !== 'board')) { delete m.pending; changed = true; briefs.note(briefKey(c, m), m.owner); later.push([m, Collab.briefText(c, m)]); } continue; }   // moved to a terminal meanwhile: told there, once it is open
         if (channels.status(ch) !== 'idle' || (ch.tasks && ch.tasks.size)) continue;
-        delete m.pending; changed = true;
+        delete m.pending; changed = true; briefs.note(briefKey(c, m), m.owner);
         later.push([m, Collab.briefText(c, m), true]);
       }
     }
     for (const [m, other] of heal) setImmediate(() => { try { if (healed.get(m.sessionId) !== other && channels.quietly(m.sessionId, '/rename ' + m.name)) healed.set(m.sessionId, other); } catch (e) {} });
     if (!changed) return;
-    saveCollabs(all);
+    if (!saveCollabs(all)) return;   // not written down: it would be found changed, and told, at every look
     // after it is written down: telling a member asks for the list, which comes back here
     for (const [m, text, name] of later) { if (name) nameIt(m); tellMember(m, text).catch(() => {}); }
     const st = Collab.settings();
@@ -2325,6 +2350,7 @@ function createServer(token, port, deps = {}) {
   const createCollab = async (body) => {
     const goal = String(body.goal || '').trim().slice(0, 2000);
     if (!goal) return { status: 400, ok: false, error: '要寫共同目標' };
+    if (!leading()) return { status: 409, ok: false, error: notLeading('開始合作') };
     const raw = Array.isArray(body.members) ? body.members : [];
     if (raw.length < 2 || raw.length > 8) return { status: 400, ok: false, error: '要選 2 到 8 個 session' };
     const list = sessions(), members = [], seen = new Set();
@@ -2369,6 +2395,7 @@ function createServer(token, port, deps = {}) {
         if (later) { m.pending = true; r.rename = 'after-turn'; r.brief = 'after-turn'; results.push(r); continue; }
         r.rename = nameIt(m);
       } else r.rename = 'by-you';   // a terminal session: only its user can type /rename (a slash command in a message is not run)
+      briefs.note(briefKey(c, m), m.owner);
       const t = await tellMember(m, Collab.briefText(c, m)); r.brief = t.state; if (t.note) r.note = t.note;
       results.push(r);
     }
@@ -2387,7 +2414,7 @@ function createServer(token, port, deps = {}) {
       // board-relayed messages (the board's own records, Codex members
       // included) merged with the transcript timeline, never doubled
       timeline: CollabRelay.mergeTimeline(relay.recordsFor(c.id), Collab.timeline(files), c.members),
-      renameCommands: c.members.filter((m) => m.owner === 'terminal').map((m) => ({ sessionId: m.sessionId, role: m.role, command: '/rename ' + m.name, done: m.seenName === m.name })),
+      renameCommands: c.members.filter((m) => !isOurs(m)).map((m) => ({ sessionId: m.sessionId, role: m.role, command: '/rename ' + m.name, done: m.seenName === m.name })),
     });
   };
   // The user's answer to a question in the ledger: written in word for word, and every member told.
@@ -2410,6 +2437,21 @@ function createServer(token, port, deps = {}) {
   // NOT fed by tell() below - a Windows notification says something just happened and is gone; the centre keeps a
   // state, opened and closed by the events themselves.
   const notices = deps.notices || new Notices();
+  const whichBoard = (h) => (h ? '另一個看板（' + h.version + '，連接埠 ' + h.port + '，程序編號 ' + h.pid + '，資料夾 ' + h.root + '）' : '正式的看板');
+  const notLeading = (what) => '這個看板不負責自動送訊息，不能' + what + '。請到' + whichBoard(lead.holder) + '操作，或先把它關掉';
+  // Said once by the board that does not send by itself, in the notifications both show; over when it is the only one again
+  const DOUBLE = 'board-double:' + port + ':' + process.pid; let saidDouble = false;
+  function leadChanged(mine, holder) {
+    if (mine) relay.reload();   // at once: what asked is about to go through the queue, which the board before left on the disk
+    setImmediate(() => { try {
+      if (mine) { if (saidDouble) { saidDouble = false; notices.close(DOUBLE, 'only one'); } return; }
+      saidDouble = true; console.log('another board does the sending by itself: ' + JSON.stringify(holder));
+      notices.open({ key: DOUBLE, kind: 'board', update: true, title: '同時開著兩個看板，連接埠 ' + port + ' 這一個不自動送訊息', text: '兩個看板共用同一份資料。合作說明、排程、自動接續這些不用你按就會做的事，由' + whichBoard(holder) + '負責；連接埠 ' + port + ' 這一個（' + VERSION + '，資料夾 ' + __dirname + '）只做你在它頁面上按的事。不需要兩個的話，把其中一個關掉。' });
+    } catch (e) {} });
+  }
+  // (one killed says nothing as it goes: its notice is closed by the board that is left)
+  lead.o.onBeat = () => { for (const n of notices.openList()) { const m = /^board-double:\d+:(\d+)$/.exec(n.key); if (m && !S.pidAlive(Number(m[1]))) notices.close(n.key, 'ended'); } };
+  lead.look();
   // (what an earlier start said and is not so any more: closed)
   if (!BOOT_CONFIG_DROPPED) notices.close('boot-config', 'resolved');
   if (!seedErrors.length && !deps.noTimers) notices.close('verify-seed', 'resolved');
@@ -2491,13 +2533,13 @@ function createServer(token, port, deps = {}) {
     const c = r.counts;
     return p.ok ? { ok: true, note: '已用 LINE 送出：今天 ' + c.today + '、還沒做 ' + c.rest + '、看起來做完 ' + (c.done + c.answered) + '、對話在等你 ' + c.waiting } : { ok: false, error: p.error };
   })().finally(() => { digestJob = null; }));
-  if (schedules && schedules.endStale) { try { schedules.endStale(); } catch (e) {} }
+  if (schedules && schedules.endStale && leading()) { try { schedules.endStale(); } catch (e) {} }
   runner = deps.noSchedules ? null : new Runner(schedules, { digest: deps.digest || runDigest, goal: goal2, goalLive: goal2Live, sessions, channels, isDir, peer, peerCheck: deps.peerCheck || peerSeen, takeOver, tell: deps.tell || tell, newId: () => crypto.randomUUID(), opened: noteOpened, newProvider: () => queueProvider().provider,
     // a health check run by a schedule syncs every account first, as the automatic and hand-sent ones do (review 2026-12-15)
     beforeSend: (text) => { if (String(text || '').trim() === '/harness:review') accounts.syncForHealthCheck(); } });
   // those opened before the board kept this (0.20.0): the schedules' own record of their runs says which
   try { const v = openedBy(), add = schedules.runs(2000).filter((r) => (r.how === 'new' || r.how === 'fork') && r.sessionId && !v[r.sessionId]); if (add.length) config.setValue('openedBy', Object.assign({}, ...add.map((r) => ({ [r.sessionId]: { by: 'schedule', name: String(r.name || '').slice(0, 80), at: r.startedAt } })), v)); } catch (e) {}
-  if (runner && !deps.noTimers) { const t = setInterval(() => { runner.tick(); }, 20000); if (t.unref) t.unref(); setTimeout(() => { runner.tick(); }, 4000).unref(); }
+  if (runner && !deps.noTimers) { const t = setInterval(() => { if (leading()) runner.tick(); }, 20000); if (t.unref) t.unref(); setTimeout(() => { if (leading()) runner.tick(); }, 4000).unref(); }
   // A goal2 run that ended while the conversation that started it was no longer waiting for it (closed, or its wait
   // ended - asked 2026-11-26: "看板關掉 session，goal2 做完要通知誰" -> back to that conversation, not LINE). goal2 0.8.0
   // lists such runs (--pending: none while that conversation's own wait is alive, nor in the first minute); the board
@@ -2538,12 +2580,12 @@ function createServer(token, port, deps = {}) {
     }
     return done;
   })().catch(() => []).finally(() => { goalTelling = null; }));
-  if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { tellGoalRuns(); }, 60000); if (t.unref) t.unref(); setTimeout(() => { tellGoalRuns(); }, 30000).unref(); }
+  if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { if (leading()) tellGoalRuns(); }, 60000); if (t.unref) t.unref(); setTimeout(() => { if (leading()) tellGoalRuns(); }, 30000).unref(); }
   // The working-day calendar of the country chosen (lib/workdays.js), for the schedules that go by working days: looked
   // for once a day, fetched only when
   // one of them needs a year not on this computer yet (or this year's or next year's is a day old)
   // (refresh() itself fetches only the years missing or a day old: asking it once a day is all that is needed)
-  const calCheck = () => { try { if (outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron)))) Workdays.refresh().catch(() => {}); } catch (e) {} };
+  const calCheck = () => { try { if (leading() && outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron)))) Workdays.refresh().catch(() => {}); } catch (e) {} };
   if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(calCheck, 86400000); if (t.unref) t.unref(); setTimeout(calCheck, 60000).unref(); }
   // Sessions that stopped moving - stuck, out of quota, cut off by an error on the server's side (lib/watchdog.js):
   // told to you, and where the settings say so, asked to carry on when the cause is gone.
@@ -2586,10 +2628,11 @@ function createServer(token, port, deps = {}) {
     notices: { open: (n) => notices.open(n), update: (k, title, text) => notices.update(k, title, text), close: (k, by) => notices.close(k, by), isOpen: (k) => notices.openList().some((n) => n.key === k), list: () => notices.openList() },
     recall: () => config.value('machineState', null), remember: (st) => config.setValue('machineState', st) });
   // (a throw: the database held for a moment - looked at again in five seconds)
-  if (!deps.noSchedules && !deps.noTimers) { machine.look(); const t = setInterval(() => { try { machine.tick(); } catch (e) {} }, MachineLib.EVERY); if (t.unref) t.unref(); }
+  if (!deps.noSchedules && !deps.noTimers) { machine.look(); const t = setInterval(() => { try { if (leading()) machine.tick(); } catch (e) {} }, MachineLib.EVERY); if (t.unref) t.unref(); }
   // The monthly budget (lib/budget.js): looked at every ten minutes against this month's figure; said once per point per month.
   const budgetCheck = async () => {
     try {
+      if (!leading()) return;
       const st = Budget.clean(config.value('budget', {})); if (!st.monthly) return;
       const now = new Date(), r = await monthly.get(ymOf(now), false);
       if (!r || !r.ok || !r.priced || !r.total) return;
@@ -2637,11 +2680,11 @@ function createServer(token, port, deps = {}) {
     startReview: async (folder) => { try { const sync = accounts.syncForHealthCheck(); const c = channels.create(path.resolve(folder), undefined, { provider: queueProvider().provider }); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true, sharedSync: sync.lines }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
     tell: (t, x) => (deps.tell || tell)(t, x),
   });
-  if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { auto.tick(); }, 600000); if (t.unref) t.unref(); setTimeout(() => { auto.tick(); }, 90000).unref(); }
-  if (dog && !deps.noTimers) { const t = setInterval(() => { dog.tick(); }, 30000); if (t.unref) t.unref(); setTimeout(() => { dog.tick(); }, 15000).unref(); }
+  if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { if (leading()) auto.tick(); }, 600000); if (t.unref) t.unref(); setTimeout(() => { if (leading()) auto.tick(); }, 90000).unref(); }
+  if (dog && !deps.noTimers) { const t = setInterval(() => { if (leading()) dog.tick(); }, 30000); if (t.unref) t.unref(); setTimeout(() => { if (leading()) dog.tick(); }, 15000).unref(); }
   // A conversation come to wait for you, told to your phones while you are away from this computer (lib/push.js)
   const pusher = deps.pusher || new Push.Pusher();
-  if (!deps.noTimers) { const t = setInterval(() => { pusher.tick(sessions()).catch(() => {}); }, 30000); if (t.unref) t.unref(); setTimeout(() => { pusher.tick(sessions()).catch(() => {}); }, 20000).unref(); }
+  if (!deps.noTimers) { const t = setInterval(() => { if (leading()) pusher.tick(sessions()).catch(() => {}); }, 30000); if (t.unref) t.unref(); setTimeout(() => { if (leading()) pusher.tick(sessions()).catch(() => {}); }, 20000).unref(); }
   // The ends of every old transcript read once, a little at a time, a minute after starting: the first search (never
   // limited in time) and 「更早的」 then answer from what is remembered instead of reading a thousand files first.
   // everything said in every conversation, for the search (lib/saidindex.js): looked through a minute and a half after starting, then whenever a search finds it a minute old
@@ -3685,6 +3728,7 @@ function createServer(token, port, deps = {}) {
         const all = collabList(); const c = all.find((x) => x.id === Number(body.id));
         if (!c) return send(res, 404, { ok: false, error: '找不到這個合作' });
         c.state = 'ended'; c.endedAt = Date.now(); saveCollabs(all);
+        for (const m of c.members) { notices.close('collab-brief:' + briefKey(c, m), 'collab ended'); briefs.forget(briefKey(c, m)); }
         for (const m of c.members) {
           if (activeMemberships(m.sessionId).length) continue;   // still in another collaboration
           relay.revokeSession(m.sessionId);   // their messaging tokens end with it
@@ -4349,7 +4393,7 @@ function createServer(token, port, deps = {}) {
         for (const k of ['textSize', 'textSizeTouch']) if (r.ok && body[k] !== undefined) config.setValue(k, Number(body[k]));
         // (對外連線's 版本與更新 switched either way: what was asked of GitHub - or not asked - is asked again on the next round:
         // switched off and on the same day, the check from before stood - review 2026-12-02)
-        if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { auto.tick().catch(() => {}); }, 300); }
+        if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { if (leading()) auto.tick().catch(() => {}); }, 300); }
         if (r.ok && given.length) { for (const k of given) config.setValue(k, body[k]); fresh(); if (given.includes('machineAlert')) { try { machine.tick(); } catch (e) {} } }   // (off and on again within five seconds counts as both)
         // Converted hooks switched off: the generated configs go now, not at
         // each provider's next sync (2026-12-12) - the page says they are
@@ -4855,6 +4899,7 @@ function createServer(token, port, deps = {}) {
   };
   server.on('close', () => { if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; } });
   server.on('close', stopSignIns);
+  server.on('close', () => { if (saidDouble) try { notices.close(DOUBLE, 'ended'); } catch (e) {} lead.release(); });
   server.on('close', () => { if (remote) { try { remote.server.close(); } catch (e) {} remote = null; } });
   return server;
 }
@@ -4865,7 +4910,7 @@ if (require.main === module) {
   require('./lib/history').keepNames(path.join(DATA_DIR, 'peernames.json'));   // whom an address was, once its session has ended
   // started again in place of a new one that did not come up (scripts/start.js --back): which. Not left for what it starts
   const fellBack = process.env.SESSION_BOARD_FELL_BACK || ''; delete process.env.SESSION_BOARD_FELL_BACK;
-  const server = createServer(token, port, { fellBack, keeper: new K.Keeper(path.join(DATA_DIR, 'keep.json')), inbox: new InboxService() });
+  const server = createServer(token, port, { official: true, fellBack, keeper: new K.Keeper(path.join(DATA_DIR, 'keep.json')), inbox: new InboxService() });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `port ${port} is already in use` : String(e));
     process.exit(1);

@@ -97,6 +97,8 @@ class Relay {
       }
     }
   }
+  // The queue as another board on the same data left it (lib/lead.js): read when this one takes over
+  reload() { try { const j = JSON.parse(fs.readFileSync(this.file, 'utf8')); if (j && Array.isArray(j.queue) && Array.isArray(j.records)) this.state = { queue: j.queue, records: j.records }; } catch (e) {} }
   _save() {
     if (!this.file) return true;
     try {

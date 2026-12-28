@@ -394,6 +394,9 @@ auto 模式擋下某個動作時，對話裡那張卡片和輸入框上方的提
 | `scripts/office-to-pdf.ps1` | 用本機 Office 把 Word／Excel／PowerPoint 轉成 PDF |
 | `scripts/start.js` | 啟動／查狀態／停止 |
 | `scripts/try-board.js` | 重開前把新版試開一次，看開不開得起來 |
+| `scripts/preview.js` | 開發時看畫面用的預覽版：用自己的資料夾（預設 `~/.claude/session-board-preview`），碰不到正式的資料和對話。`node scripts/preview.js --port 4323` |
+| `lib/lead.js` | 同一份資料開了好幾個看板時，由哪一個負責自動送訊息 |
+| `lib/briefguard.js` | 合作說明自動重送的次數上限 |
 | `scripts/focus-window.ps1` | 用 session 的程序（沒有就用視窗標題）找到它的終端機視窗並帶到最前面 |
 | `scripts/pick-folder.ps1` | 跳出 Windows 的資料夾選擇視窗 |
 
