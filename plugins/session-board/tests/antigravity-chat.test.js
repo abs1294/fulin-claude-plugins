@@ -1312,7 +1312,7 @@ test('the role rides in the system prompt a session is opened with - not in the 
   ch.shutdown(); ch2.shutdown();
 });
 
-test('an agy that does not say it takes an append: the role rides in the first message, as before - and again in a branch\'s', async () => {
+test('an agy that does not say it takes an append: the role rides in the first message, as before - a branch that still has that message has the role, one without it gets it again', async () => {
   const d = tmp(); pirate(d);
   const w = world({ append: false });
   const ch = boardW(d, w);
@@ -1327,7 +1327,37 @@ test('an agy that does not say it takes an append: the role rides in the first m
   assert.deepStrictEqual([c.agySys, c.roleFor], [undefined, 'pirate|' + c.agySessionId]);
   assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改二').ok, true); await settle();
   assert.ok(!('antigravity' in forkOf(w.calls[2]).params._meta));
-  assert.match(w.calls[2].input, /<agent-role>[\s\S]*你是海盜船長巴博[\s\S]*<\/agent-role>[\s\S]*改二$/, 'the branch is another session: given to it as to any');
+  assert.doesNotMatch(w.calls[2].input, /agent-role/, 'the branch holds the first message, the role in it: not given again');
+  assert.strictEqual(said(w.calls[2].input), '改二');
+  assert.deepStrictEqual([c.roleFor, c.roleAt], ['pirate|' + c.agySessionId, usersOf(c)[0].id], 'the role is this branch\'s now, in the message that carried it');
+  ch.send(c.sessionId, '第三問'); await settle();
+  assert.doesNotMatch(w.calls[3].input, /agent-role/);
+  // the first message edited: a new session, nothing in it - the role again
+  assert.strictEqual(editAt(ch, c, usersOf(c)[0].id, '改一').ok, true); await settle();
+  assert.match(w.calls[4].input, /<agent-role>[\s\S]*你是海盜船長巴博[\s\S]*<\/agent-role>[\s\S]*改一$/);
+  assert.deepStrictEqual([c.roleFor, c.roleAt], ['pirate|' + c.agySessionId, usersOf(c)[0].id]);
+  // a conversation from before (which message carried the role is not known): a branch gets it again, as it did
+  ch.send(c.sessionId, '下一問'); await settle();
+  c.roleAt = undefined;
+  assert.strictEqual(editAt(ch, c, usersOf(c)[1].id, '改下一問').ok, true); await settle();
+  assert.match(w.calls[6].input, /<agent-role>[\s\S]*<\/agent-role>[\s\S]*改下一問$/, 'not known where it rode: given to the branch as to any session');
+  // another role chosen, then a later message edited: the branch still holds the first role, so the new one says it takes its place
+  ch.send(c.sessionId, '再下一問'); await settle();
+  const old = c.roleFor; assert.ok(c.roleAt && old === 'pirate|' + c.agySessionId);
+  c.agent = 'cook'; const text = ch.roleText; ch.roleText = () => '你是廚師';
+  assert.strictEqual(editAt(ch, c, usersOf(c).slice(-1)[0].id, '改再下一問').ok, true); await settle();
+  assert.match(w.calls[8].input, /<agent-role>\n（這取代先前的角色設定[\s\S]*你是廚師[\s\S]*改再下一問$/);
+  assert.strictEqual(c.roleFor, 'cook|' + c.agySessionId);
+  // that message edited again: the one that carried the second role is gone, the first is still in the branch - said again
+  const firstAt = c.roleWas[0].at;
+  assert.strictEqual(editAt(ch, c, usersOf(c).slice(-1)[0].id, '三改').ok, true); await settle();
+  assert.match(w.calls[9].input, /<agent-role>\n（這取代先前的角色設定[\s\S]*你是廚師[\s\S]*三改$/);
+  assert.deepStrictEqual([c.roleFor, c.roleWas], ['cook|' + c.agySessionId, [{ role: 'pirate', at: firstAt }]]);
+  // ... and with the first role chosen again, the branch has it already: not given
+  c.agent = 'pirate'; ch.roleText = text;
+  assert.strictEqual(editAt(ch, c, usersOf(c).slice(-1)[0].id, '四改').ok, true); await settle();
+  assert.doesNotMatch(w.calls[10].input, /agent-role/);
+  assert.deepStrictEqual([c.roleFor, c.roleAt, c.roleWas], ['pirate|' + c.agySessionId, firstAt, undefined]);
   ch.shutdown();
 });
 
@@ -1496,6 +1526,33 @@ test('the mode\'s answer after the wait ran out goes no further: no prompt is ma
   ch.shutdown();
 });
 
+test('an answer to initialize or to the model after the wait ran out goes no further either: the conversation keeps its session and its branch point', async (t) => {
+  for (const stage of ['initialize', 'model']) {
+    const d = tmp(), o = {};
+    const w = world(o);
+    const ch = boardW(d, w);
+    const c = ch.create(d, undefined, { provider: 'antigravity' });
+    for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+    const S1 = c.agySessionId, tip = JSON.stringify(c.agyTip), turns = w.sessions.get(S1).turns.length, seen = c.modelSeen;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    o.lingers = true;
+    // (initialize: an agy that says it cannot come back to a session - taken, the board would let go of the stored one;
+    // the model: one the conversation names and this agy has - taken, the board would go on to the mode and the prompt)
+    if (stage === 'initialize') { o.initLate = true; o.caps = { loadSession: false }; } else { o.modelLate = true; o.models = [MODEL, 'gemini-other']; c.model = 'gemini-other'; }
+    ch.send(c.sessionId, '第三問'); await settle(); await settle();
+    const call = w.calls[w.calls.length - 1];
+    assert.deepStrictEqual([typeof o.late, call.sent[call.sent.length - 1].method], ['function', stage === 'initialize' ? 'initialize' : 'session/set_model'], stage + ': asked, and not answered yet');
+    t.mock.timers.tick(180000); await settle(); await settle();
+    assert.ok(c.log.some((x) => x.role === 'error' && /啟動太久沒有回應，這一輪先結束/.test(x.text)), stage + ': ' + JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
+    const sent = call.sent.length, notes = c.log.filter((x) => x.role === 'notice').length;
+    o.late(); await settle(); await settle();   // ... and now agy answers, the process not gone yet
+    assert.deepStrictEqual([call.sent.length, c.agySessionId, JSON.stringify(c.agyTip), w.sessions.get(S1).turns.length, c.modelSeen, c.log.filter((x) => x.role === 'notice').length], [sent, S1, tip, turns, seen, notes], stage + ': nothing asked, nothing let go of, nothing said');
+    t.mock.timers.tick(5000); await settle(); await settle();
+    t.mock.timers.reset(); o.lingers = o.initLate = o.modelLate = false; o.caps = undefined;
+    ch.shutdown();
+  }
+});
+
 test('編輯重送 the first message: the new session\'s first prompt carries what a session\'s first prompt carries - CLAUDE.local.md\'s part again, as the role', async () => {
   const P = require('../lib/portability'), was = P.localInjection;
   P.localInjection = () => 'LOCAL-NOTE';
@@ -1516,6 +1573,37 @@ test('編輯重送 the first message: the new session\'s first prompt carries wh
     assert.match(w.calls[3].input, /<claude-local>\nLOCAL-NOTE\n<\/claude-local>[\s\S]*改一$/, 'given again to the new session');
     ch.send(c.sessionId, '下一問'); await settle();
     assert.doesNotMatch(w.calls[4].input, /claude-local/, 'and once there too');
+    ch.shutdown();
+  } finally { P.localInjection = was; }
+});
+
+test('CLAUDE.local.md\'s part is once a SESSION, not once a conversation: again when agy no longer has the stored session; a conversation from before is taken as given to the session it has, and where it rode as not known', async () => {
+  const P = require('../lib/portability'), was = P.localInjection;
+  P.localInjection = () => 'LOCAL-NOTE';
+  try {
+    const d = tmp(), o = {}, w = world(o);
+    const ch = boardW(d, w);
+    const c = ch.create(d, undefined, { provider: 'antigravity' });
+    for (const q of ['第一問', '第二問']) { ch.send(c.sessionId, q); await settle(); }
+    const S1 = c.agySessionId;
+    assert.deepStrictEqual([c.localFor, c.localAt, c.localInjected], [S1, usersOf(c)[0].id, undefined], 'the session it went to, and the message that carried it');
+    o.forget = (id) => id === S1;   // agy's own records of it are gone: the next message opens a new session
+    ch.send(c.sessionId, '第三問'); await settle();
+    assert.notStrictEqual(c.agySessionId, S1);
+    assert.match(w.calls[2].input, /<claude-local>\nLOCAL-NOTE\n<\/claude-local>[\s\S]*第三問$/, 'the new session has nothing in it: given again');
+    assert.deepStrictEqual([c.localFor, c.localAt], [c.agySessionId, usersOf(c)[2].id]);
+    ch.send(c.sessionId, '第四問'); await settle();
+    assert.doesNotMatch(w.calls[3].input, /claude-local/, 'once there');
+    // a conversation from before 2026-12-28: only that it was given
+    c.localFor = undefined; c.localAt = undefined; c.localInjected = true;
+    ch.send(c.sessionId, '第五問'); await settle();
+    assert.doesNotMatch(w.calls[4].input, /claude-local/, 'given to the session the conversation has');
+    assert.deepStrictEqual([c.localFor, c.localAt, c.localInjected], [c.agySessionId, undefined, undefined]);
+    // ... a branch of it: which message carried it is not known - twice rather than not at all
+    const last = usersOf(c).slice(-1)[0];
+    assert.strictEqual(editAt(ch, c, last.id, '改五').ok, true); await settle();
+    assert.match(w.calls[5].input, /<claude-local>\nLOCAL-NOTE\n<\/claude-local>[\s\S]*改五$/);
+    assert.deepStrictEqual([c.localFor, c.localAt], [c.agySessionId, usersOf(c).slice(-1)[0].id]);
     ch.shutdown();
   } finally { P.localInjection = was; }
 });

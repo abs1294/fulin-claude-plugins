@@ -21,7 +21,8 @@
 // o.models: the model ids it has; o.forkFail: {code, message} every fork is refused with; o.forkSilent: a fork is never
 // answered; o.noFork: session/fork is a method it does not know; o.forget(id): a session it no longer has;
 // o.signedOut(): "Authentication required" to session/new|load.
-// o.forkLate / o.openLate / o.modeLate: a fork / a session/new|load / a set_mode is answered only when the test calls
+// o.initLate / o.forkLate / o.openLate / o.modelLate / o.modeLate: initialize / a fork / a session/new|load / a set_model /
+// a set_mode is answered only when the test calls
 // o.late(); o.lingers: the process does not end when its stdin is closed, only when it is killed.
 const { EventEmitter } = require('events');
 const { fakeProcess } = require('./_fake');
@@ -49,6 +50,7 @@ function world(o = {}, pidBase = 7600) {
   const script = (msg, io, call, n) => {
     const params = msg.params || {};
     if (msg.method === 'initialize') {
+      if (o.initLate && !msg._late) { o.late = () => { msg._late = true; script(msg, io, call, n); }; return; }   // answered when the test says
       io.respond(msg.id, { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' }, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
         agentCapabilities: Object.assign({ loadSession: true, sessionCapabilities: { fork: {} } }, o.append === false ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } }, o.caps) });
     } else if (msg.method === 'session/new' || msg.method === 'session/load') {
@@ -102,6 +104,7 @@ function world(o = {}, pidBase = 7600) {
       else if (['default', 'accept-edits', 'auto', 'plan'].includes(params.modeId)) { s.mode = params.modeId; io.respond(msg.id, {}); }
       else io.fail(msg.id, -32602, 'Unknown mode: ' + params.modeId);
     } else if (msg.method === 'session/set_model') {
+      if (o.modelLate && !msg._late) { o.late = () => { msg._late = true; script(msg, io, call, n); }; return; }   // answered when the test says
       const s = has(params.sessionId);
       if (!s) io.fail(msg.id, -32002, 'Session not found: ' + params.sessionId);
       else if ((o.models || [MODEL]).includes(params.modelId)) { s.model = params.modelId; io.respond(msg.id, {}); }

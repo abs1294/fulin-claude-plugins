@@ -485,7 +485,10 @@ class Channels {
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
-      localInjected: c.localInjected || undefined,
+      // CLAUDE.local.md's part: the session it went to and the message of the log that carried it (promptFor, finish);
+      // roleAt: the message that carried the role, where one did (not a system prompt). localInjected: from before 2026-12-28
+      localInjected: c.localInjected || undefined, localFor: c.localFor || undefined, localAt: c.localAt || undefined, roleAt: c.roleAt || undefined,
+      roleWas: c.roleWas && c.roleWas.length ? c.roleWas : undefined,   // the roles earlier messages of this session carried, before the one in roleFor: [{role, at}], oldest first (finish, _ungive)
       roleFor: c.roleFor || undefined,   // the role (roleText) went to this Copilot/Gemini session ('agent|session id', set once a turn carrying it ended well): not again there, again in a new session or for another role
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
@@ -2025,17 +2028,19 @@ class Channels {
     }
     const contexts = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(proxy.contexts || []);
     c.hookContext = [];
-    // CLAUDE.local.md that could not ride in a tracked mirror (phase 2):
-    // injected once, on this conversation's first prompt for the provider.
-    // (編輯重送 of an Antigravity conversation's first message opens a new session - c.revertBefore, still there at this
-    // point, says so: that session's first prompt carries it again, as it carries the role again. review 2026-12-28)
-    const editNew = c.provider === 'antigravity' && !!c.revertBefore && c.revertBefore.agyAt === 'new';
-    if ((!c.localInjected || editNew) && !c.boardInternal && isConverted(c.provider)) {
-      try {
-        const local = Portability.localInjection(this.homeDir, c.cwd, c.provider);
-        if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
-      } catch (e) {}
-    }
+    // CLAUDE.local.md that could not ride in a tracked mirror (phase 2): in front of the first prompt a SESSION gets,
+    // once - decided in promptFor once the session is known, as the role and the note are. c.localFor: the session it
+    // went to; c.localAt: the message of the log that carried it (both set once that turn ended well - finish).
+    // Until 2026-12-28 it was once a CONVERSATION (c.localInjected), and a new session under the same conversation never
+    // got it: the provider no longer had the stored one, or 編輯重送 took the message that carried it (Codex: its thread
+    // gone back to before the first turn; Antigravity: a first message edited into a new session). Now a session that
+    // is not the one it went to gets it; a part of the log gone back from takes it along when the message that carried
+    // it is in that part (_ungive); an Antigravity branch that still has that message has it (editDone).
+    // (from before: given to the session the conversation has now; which message carried it is not known. No session -
+    // its first turn failed before there was one: not given to any)
+    if (c.localInjected && c.localFor === undefined && ad.idField && c[ad.idField]) c.localFor = String(c[ad.idField]);
+    c.localInjected = undefined;
+    let localGiven = null, localText, roleInMessage = false;   // localGiven: the session this turn's prompt carried it to; localText: read once, when first needed
     // Copilot/Gemini/Antigravity have no developer-instructions slot: the conversation's role (roleText) rides in the first prompt a
     // session gets, decided once the session is known (a resume that came back as a new session gets it again). It
     // counts as given only when that turn ended well (roleFor, set in finish) - a turn that failed gives it again.
@@ -2057,10 +2062,16 @@ class Channels {
       const sys = ad.fork && c.agySys && c.agySys.sid === sid ? String(c.agySys.role || '') : '';   // the role this session's system prompt has
       const inSys = !!roleWord && !!sys && sys === c.agent;
       const give = !!roleWord && c.roleFor !== key && !inSys;
-      if (give || (inSys && c.roleFor !== key)) roleGiven = sid;   // (in the system prompt: counted as given once a turn of the session ends well, as a role in a message is)
+      if (give || (inSys && c.roleFor !== key)) { roleGiven = sid; roleInMessage = give; }   // (in the system prompt: counted as given once a turn of the session ends well, as a role in a message is)
       const before = give && ad.fork && !!sid && ((!!sys && sys !== c.agent) || (typeof c.roleFor === 'string' && c.roleFor.endsWith('|' + sid) && c.roleFor !== key));
       const roleSaid = (before ? '（這取代先前的角色設定：先前給你的角色從這一則起不再適用，改照下面這個角色。）\n\n' : '') + roleWord;
-      const all = give ? ['<agent-role>\n' + roleSaid.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(contexts) : contexts;
+      const sKey = String(sessionId || (ad.idField && c[ad.idField]) || '-');
+      let ctx = contexts;
+      if (c.localFor !== sKey && !c.boardInternal && isConverted(c.provider)) {
+        if (localText === undefined) { try { localText = String(Portability.localInjection(this.homeDir, c.cwd, c.provider) || '').trim(); } catch (e) { localText = ''; } }
+        if (localText) { ctx = ['<claude-local>\n' + localText + '\n</claude-local>'].concat(contexts); localGiven = sKey; }
+      }
+      const all = give ? ['<agent-role>\n' + roleSaid.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(ctx) : ctx;
       // (a command, /x, is only one at the very start: told with the next message)
       const tell = !c.boardInternal && !/^\s*\//.test(String(text)) && c.deliverFor !== String(sessionId || (ad.idField && c[ad.idField]) || '-');
       if (tell) { noteGiven = String(sessionId || ''); this._told(c); }
@@ -2439,7 +2450,8 @@ class Channels {
       rvState = 'done'; freeEdit(); c.deliverFor = undefined;   // (what told it may be in the part gone back from: told again)
       const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
       if (at >= 0 && from >= 0 && from < at) { this._ungive(c, c.log.splice(from, at - from)); this._save(); }
-      else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
+      else this._ungive(c, null);
+      if (at >= 0 && from < 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
       this._emit(c, { type: 'reverted' });   // the page reads the log again now, without the part gone back from
       sendTurn();
     };
@@ -2464,7 +2476,7 @@ class Channels {
       if (how === 'gone') {
         const log = c.log || [], from = log.findIndex((x) => x && x.id === unsure.atId), to = unsure.upToId ? log.findIndex((x) => x && x.id === unsure.upToId) : -1;
         const cut = from >= 0 && to >= from;
-        if (cut) this._ungive(c, c.log.splice(from, to - from + 1));
+        this._ungive(c, cut ? c.log.splice(from, to - from + 1) : null);
         said = 'Codex 已經退回到你上次改的那一則之前（上次的退回其實有成功）'
           + (cut ? '，看板紀錄也拿掉了那一則和之後的內容' : '，但那幾則已經不在看板紀錄裡，畫面上沒有拿掉')
           + '。上次改過的字沒有送出，要送請再送一次（上次的錯誤訊息裡有你改的字）。';
@@ -3041,12 +3053,21 @@ class Channels {
       // message up to this turn's own; this turn's message takes the edited one's place, branch point and all.
       const editDone = (nid, fresh) => {
         rvState = 'done'; freeEdit();
+        const was = String(c[idF] || '');
         c[idF] = nid;
         c.agyTip = fresh ? undefined : { sid: nid, step: rv.agyAt };   // the branch ends with the turn that step is in
         if (fresh) c.ctxInfo = undefined;   // a new session: the old one's context is not its
         const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
         if (at >= 0 && from >= 0 && from < at) this._ungive(c, c.log.splice(from, at - from));
-        else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；' + W + ' 那邊已經從你改的那一則之前接著跑。');
+        else this._ungive(c, null);
+        if (at >= 0 && from < 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；' + W + ' 那邊已經從你改的那一則之前接著跑。');
+        // a branch holds the original up to the cut: CLAUDE.local.md's part, and a role a message carried, are in it when
+        // the message that carried them is still in the log (_ungive let go of them otherwise) - not given to it again
+        if (!fresh && was) {
+          if (c.localAt && c.localFor === was) c.localFor = nid;
+          // (whichever role it is: one chosen since then says that it takes that one's place - promptFor)
+          if (c.roleAt && String(c.roleFor || '').endsWith('|' + was)) c.roleFor = c.roleFor.slice(0, -was.length) + nid;
+        }
         const now = userAt(); if (now >= 0) c.log[now].agyAt = fresh ? 'new' : rv.agyAt;
         this._save();
         this._emit(c, { type: 'reverted' });   // the page reads the log again now, without the part gone back from
@@ -3339,7 +3360,13 @@ class Channels {
       // not mark the queue item used up (2026-12-11).
       if (errText && !sawResult && ad.isQuotaError(said === undefined ? errText : said)) quota(errText);
       if (noteGiven != null && !errText && sawResult && !resultError) c.deliverFor = String((ad.idField && c[ad.idField]) || noteGiven || '');
-      if (roleGiven != null && !errText && sawResult && !resultError) { c.roleFor = c.agent + '|' + (ad.idField ? String(c[ad.idField] || roleGiven) : roleGiven); }
+      if (roleGiven != null && !errText && sawResult && !resultError) {
+        const end = '|' + (ad.idField ? String(c[ad.idField] || roleGiven) : roleGiven), prev = String(c.roleFor || '');
+        if (!prev.endsWith(end)) c.roleWas = undefined;   // another session: nothing of the old one's is in it
+        else if (c.roleAt && roleInMessage && prev !== c.agent + end) c.roleWas = (c.roleWas || []).concat({ role: prev.slice(0, -end.length), at: c.roleAt }).slice(-20);
+        c.roleFor = c.agent + end; c.roleAt = roleInMessage ? userId : undefined;
+      }
+      if (localGiven != null && !errText && sawResult && !resultError) { c.localFor = String((ad.idField && c[ad.idField]) || localGiven); c.localAt = userId; }
       // The turn is over: the server is told once (finish runs once -- a second
       // call finds c.proc already gone), so a Codex turn's fresh rate_limits
       // snapshot is gathered now instead of at the next Claude reply or ↻.
@@ -4086,7 +4113,21 @@ class Channels {
   // page adds 「依這台電腦的 Claude Code 設定」 then - effectiveMode is never empty, so the page cannot tell by itself.
   inheritsMode(c) { return !this.bypasses(c) && !c.mode; }
   // what replies gone back from said they handed over goes with them, and the turn is the last one still there
-  _ungive(c, gone) { const ids = new Set(gone.map((x) => x && x.id)); c.gave = (c.gave || []).filter((x) => !ids.has(x.id));
+  // (and what rode in a message that is gone is not given any more: CLAUDE.local.md's part - where it rode not known, a
+  // conversation from before 2026-12-28, it is taken as gone: twice rather than not at all - and a role a message carried.
+  // gone null: the provider went back, and the part it went back from is not in the log any more: what rode in it is not
+  // known either)
+  _ungive(c, gone) {
+    if (!gone) { c.localFor = c.localAt = undefined; if (c.roleAt) c.roleFor = c.roleAt = undefined; c.roleWas = undefined; return; }
+    const ids = new Set(gone.map((x) => x && x.id)); c.gave = (c.gave || []).filter((x) => !ids.has(x.id));
+    if (c.localFor !== undefined && (!c.localAt || ids.has(c.localAt))) { c.localFor = undefined; c.localAt = undefined; }
+    // (the role an earlier message carried, still there, is the one the session has then)
+    const was = (c.roleWas || []).filter((x) => x && !ids.has(x.at));
+    if (c.roleAt && ids.has(c.roleAt)) {
+      const back = was.pop(), f = String(c.roleFor || '');
+      c.roleFor = back ? back.role + f.slice(f.lastIndexOf('|')) : undefined; c.roleAt = back ? back.at : undefined;
+    }
+    c.roleWas = was.length ? was : undefined;
     const last = (c.log || []).filter((x) => x && x.role === 'user' && Delivered.startsTurn(x.text)).pop(); c.turnAt = last ? last.ts : 0; }
   _told(c) { if (this.onTold) { try { this.onTold(c.sessionId); } catch (e) {} } }
   // A turn ended well: told a moment later (its last reply is in the transcript then), unless something followed it - you

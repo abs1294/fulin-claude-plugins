@@ -92,7 +92,7 @@ test('a role on copilot: a first turn that failed has not given it - the next on
 function codexServer(o = {}) {
   let turns = 0;
   return fakeCodexRpc((p, msg, call, n) => {
-    if (msg.method === 'thread/revert') { if (o.refuse) lines(p, [{ id: msg.id, error: { code: -32600, message: 'cannot revert' } }]); else lines(p, [{ id: msg.id, result: { thread: { id: 'th-1', turns: [] } } }]); return; }
+    if (msg.method === 'thread/revert') { if (o.onRevert) o.onRevert(); if (o.refuse) lines(p, [{ id: msg.id, error: { code: -32600, message: 'cannot revert' } }]); else lines(p, [{ id: msg.id, result: { thread: { id: 'th-1', turns: [] } } }]); return; }
     if (msg.method === 'turn/start') { turns++; lines(p, [{ id: msg.id, result: { turn: { id: 'T' + turns, status: 'inProgress', items: [] } } }, { method: 'item/completed', params: { item: { id: 'a' + turns, type: 'agentMessage', text: '答' + turns } } }]); turnDone(p); return; }
     codexHandshake(p, msg, call, n, { threadId: 'th-1' });
   });
@@ -420,3 +420,86 @@ test('the LINE secretary reads a reply as said by the one that runs the conversa
   assert.match(out, /Codex 最後說：好了/);
   assert.doesNotMatch(out, /Claude 最後說/);
 });
+
+// ---- CLAUDE.local.md's part: once a session (2026-12-28) -----------------------------------------------------------
+// Until then it was once a conversation (c.localInjected): a new session under the same conversation never got it.
+const withLocal = async (run) => { const P = require('../lib/portability'), was = P.localInjection; P.localInjection = () => 'LOCAL-NOTE'; try { await run(); } finally { P.localInjection = was; } };
+const LOCAL = /<claude-local>\nLOCAL-NOTE\n<\/claude-local>/;
+test('CLAUDE.local.md\'s part on Codex: with the first prompt of the thread, and again when 編輯重送 takes the turn that carried it', () => withLocal(async () => {
+  const d = tmp(), o = {}, fake = codexServer(o);
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const users = () => c.log.filter((x) => x.role === 'user');
+  ch.send(c.sessionId, '一'); await ticks(8); ch.send(c.sessionId, '二'); await ticks(8);
+  assert.match(fake.calls[0].input, LOCAL);
+  assert.doesNotMatch(fake.calls[1].input, /claude-local/, 'once a thread');
+  assert.deepStrictEqual([c.localFor, c.localAt, c.localInjected], ['th-1', users()[0].id, undefined]);
+  rewind(c, users()[1]); ch.send(c.sessionId, '二改'); await ticks(10);
+  assert.doesNotMatch(fake.calls[2].input, /claude-local/, 'the first turn is still in the thread: not again');
+  rewind(c, users()[0]); ch.send(c.sessionId, '一改'); await ticks(10);
+  assert.match(fake.calls[3].input, LOCAL, 'the turn that carried it is gone back from: again, with the edited words');
+  assert.match(fake.calls[3].input, /一改$/);
+  assert.deepStrictEqual([c.localFor, c.localAt], ['th-1', users()[0].id]);
+  ch.send(c.sessionId, '下一則'); await ticks(8);
+  assert.doesNotMatch(fake.calls[4].input, /claude-local/);
+  // a conversation from before: only that it was given - to the thread it has; an edit then gives it again (where it rode is not known)
+  c.localFor = undefined; c.localAt = undefined; c.localInjected = true;
+  ch.send(c.sessionId, '再一則'); await ticks(8);
+  assert.doesNotMatch(fake.calls[5].input, /claude-local/);
+  assert.deepStrictEqual([c.localFor, c.localInjected], ['th-1', undefined]);
+  rewind(c, users().slice(-1)[0]); ch.send(c.sessionId, '再改'); await ticks(10);
+  assert.match(fake.calls[6].input, LOCAL, 'twice rather than not at all');
+  // the edited message fell out of the board's log while the thread went back: what rode in that part is not known - again
+  assert.ok(c.localAt);
+  ch.send(c.sessionId, '又一則'); await ticks(8);
+  const gone = users().slice(-1)[0];
+  o.onRevert = () => { c.log.splice(c.log.findIndex((x) => x.id === gone.id), 1); };
+  rewind(c, gone); ch.send(c.sessionId, '改又一則'); await ticks(10);
+  assert.doesNotMatch(fake.calls[7].input, /claude-local/);
+  assert.match(fake.calls[8].input, LOCAL);
+  assert.ok(c.log.some((x) => /舊的那幾則已經不在看板紀錄裡/.test(x.text || '')));
+  ch.shutdown();
+}));
+
+test('CLAUDE.local.md\'s part on a conversation from before whose first turn failed before there was a session: the first message of the new one carries it', () => withLocal(async () => {
+  for (const [provider, mk, idF, bin] of [['codex', codexServer, 'threadId', 'codexBin'], ['copilot', () => fakeCopilotRpc((p) => { lines(p, [{ type: 'assistant.message', content: '答' }, { type: 'result', exitCode: 0 }]); p.emit('exit', 0); }), 'copilotSessionId', 'copilotBin']]) {
+    const d = tmp(), fake = mk();
+    const ch = new Channels(path.join(d, 'channels.json'), { spawn: fake.spawn, [bin]: () => '/fake/' + provider, [provider + 'Sync']: noSync, homeDir: d });
+    const c = ch.create(d, undefined, { provider });
+    c.localInjected = true;   // as the board before 2026-12-28 left it: taken as given when it was sent
+    assert.ok(!c[idF], provider);
+    ch.send(c.sessionId, '一'); await ticks(12);
+    assert.match(fake.calls[0].input, LOCAL, provider);
+    assert.strictEqual(c.localFor, c[idF], provider);
+    ch.shutdown();
+  }
+}));
+
+test('CLAUDE.local.md\'s part on Copilot and Gemini: again when the stored session is gone and the message starts a new one', () => withLocal(async () => {
+  for (const [provider, mk, idF, opts, events] of [
+    ['copilot', fakeCopilotRpc, 'copilotSessionId', { copilotBin: () => '/fake/copilot', copilotSync: noSync }, [{ type: 'assistant.message', content: '答' }, { type: 'result', exitCode: 0 }]],
+    ['gemini', fakeGeminiRpc, 'geminiSessionId', { geminiBin: () => '/fake/gemini', geminiSync: noSync }, [{ type: 'message', role: 'assistant', content: '答' }, { type: 'result', status: 'success' }]]]) {
+    const d = tmp();
+    const script = (p) => { lines(p, events); p.emit('exit', 0); };
+    const fake = mk(script);
+    const ch = new Channels(path.join(d, 'channels.json'), Object.assign({ spawn: fake.spawn, homeDir: d }, opts));
+    const c = ch.create(d, undefined, { provider });
+    const idle = async () => { for (let i = 0; i < 200 && ch.status(c) !== 'idle'; i++) await ticks(1); await ticks(2); };
+    ch.send(c.sessionId, '一'); await idle(); ch.send(c.sessionId, '二'); await idle();
+    const S1 = c[idF];
+    assert.ok(S1, provider + ': a session');
+    assert.match(fake.calls[0].input, LOCAL, provider);
+    assert.doesNotMatch(fake.calls[1].input, /claude-local/, provider + ': once a session');
+    assert.strictEqual(c.localFor, S1, provider);
+    script.sessionError = 'session not found';   // the provider no longer has it
+    ch.send(c.sessionId, '三'); await idle();
+    assert.ok(c.log.some((x) => /接不回來了/.test(x.text || '')), provider + ': said');
+    assert.ok(c[idF] && c[idF] !== S1, provider + ': a new session');
+    assert.match(fake.calls[2].input, LOCAL, provider + ': the new session has nothing in it - given again');
+    assert.strictEqual(c.localFor, c[idF], provider);
+    script.sessionError = '';
+    ch.send(c.sessionId, '四'); await idle();
+    assert.doesNotMatch(fake.calls[3].input, /claude-local/, provider + ': once there');
+    ch.shutdown();
+  }
+}));
