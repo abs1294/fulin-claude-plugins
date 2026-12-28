@@ -224,7 +224,7 @@ test('Enter where a name is typed: the wait shows beside the box, as a click on 
   if (!b) return t.skip(pw ? 'no Chromium / Chrome / Edge here: ' + why : 'no playwright');
   t.after(() => b.close());
   const { p, errs } = await board(b, t);
-  await p.click('#list .item[data-sid]', { button: 'right' });
+  await p.click('#list .item[data-sid]', { button: 'right' }); await p.click('.menu-at .more-item:text-is("改名")');   // (a menu since 2026-12-28)
   await p.waitForSelector('#list .rename-in'); await p.keyboard.type('新的名字'); await p.keyboard.press('Enter');
   await p.waitForFunction(() => !!document.querySelector('#list .ld'), null, { timeout: 1400 });   // (the board answers after 1.5 s here)
   // ...and Enter in a box that asks nothing (the filter) leaves no wait behind on whatever is asked next

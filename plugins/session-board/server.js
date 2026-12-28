@@ -1132,6 +1132,11 @@ function createServer(token, port, deps = {}) {
   const OUT_NAMES = { outboundUpdates: '版本與更新', outboundPlugins: '外掛搜尋與推薦', outboundHolidays: '假日行事曆' };
   const outWho = (kind) => (pref('outbound') !== true ? '對外連線' : '對外連線的「' + OUT_NAMES[kind] + '」');
   Workdays.setCountry(pref('workdayCountry'));
+  // the groups of the left column's list (lib/groups.js)
+  const Groups = require('./lib/groups');
+  const sideGroups = () => Groups.read(config.value('sideGroups', null));
+  const handedFromOf = (sid) => { const c = channels.get(sid); return (c && c.handedFrom && c.handedFrom.sessionId) || ''; };
+  const keepGroup = (from, to) => { const g = Groups.move(config.value('sideGroups', null), from, to, (x) => handedFromOf(x) || (x === from ? handedFromOf(to) : '')); if (g) config.setValue('sideGroups', g); };   // (after /clear the conversation is under its new id already)
   // Names given on the board (sessionId -> name): above every other title (lib/sessions.js).
   const customTitles = () => { const v = config.value('customTitles', {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
   // Every conversation the board itself started, remembered after it ends: those are yours, whatever their entrypoint
@@ -1666,6 +1671,7 @@ function createServer(token, port, deps = {}) {
       if (keeper) for (const s of list) if (keepable(s)) s.kept = keeper.isKept(s.sessionId);
       for (const s of list) if (s.cwd) s.next = nextFor(s.cwd);
       const hidden = new Set(hiddenList()), pinned = new Set(pinnedList());
+      const groups = sideGroups(), placeOf = Groups.placer(groups);
       const quietDays = autoHideDays(), shownAt = config.value('shownAt', {}) || {};
       cronListed = new Set(list.map((s) => s.sessionId));
       for (const s of list) {
@@ -1692,6 +1698,8 @@ function createServer(token, port, deps = {}) {
           s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); s.access = channels.accessFor ? channels.accessFor(c) : ''; s.accessSource = channels.accessSourceFor ? channels.accessSourceFor(c) : ''; s.accessDetail = channels.accessDetailFor ? channels.accessDetailFor(c) : null; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
+        // the group it is in on the left, and whether you put it there yourself (else its folder did)
+        if (groups.groups.length) { const [g, own] = placeOf(s.sessionId, s.cwd, handedFromOf); if (g) s.grp = g; if (own) s.grpOwn = true; }
         // its fixed name, when the board gives it one (the ID button copies it)
         // (only one written down - the one it runs or will run under; one worked out here could still change when written
         // down, a clash made its own - review 2026-12-01)
@@ -2093,6 +2101,7 @@ function createServer(token, port, deps = {}) {
     try { if (!leading()) relay.reload(); relay.rebind(from, to); } catch (e) {}   // its messaging token follows (lib/collabrelay.js; relay is made below)
     const named = customTitles()[from]; if (named) config.setValue('customTitles', Object.assign({}, customTitles(), { [to]: named }));   // (the one left behind keeps it as well: that is what it was)
     for (const k of ['openedBy', 'shownAt']) { const v = config.value(k, {}); if (v && typeof v === 'object' && v[from]) config.setValue(k, Object.assign({}, v, { [to]: v[from] })); }
+    keepGroup(from, to);   // it stays in its group
     try { if (schedules && schedules.moveSession) schedules.moveSession(from, to); } catch (e) {}
     if (bySecretary().has(from)) { setSecretary(to, true); setSecretary(from, false); }
     fresh();
@@ -2843,7 +2852,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, antigravity: { installed: !!agyBin(), installHint: AGY_INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: shownList(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
+        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, antigravity: { installed: !!agyBin(), installHint: AGY_INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: shownList(), groups: sideGroups().groups, inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -4350,6 +4359,7 @@ function createServer(token, port, deps = {}) {
         if (!S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '它還沒有對話內容，沒有東西可以複製' });
         const c = channels.create(s.cwd, crypto.randomUUID());
         c.forkOf = s.sessionId; c.title = ('分身：' + (s.title || '')).slice(0, 60);
+        keepGroup(s.sessionId, c.sessionId);   // beside the one it was copied from
         if (channels._save) channels._save();
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId });
@@ -4573,6 +4583,13 @@ function createServer(token, port, deps = {}) {
         if (!f) return send(res, 404, { ok: false, error: '這個檔案現在不在了' });
         handed.mark(sid, f.abs, body.on);
         return send(res, 200, { ok: true, on: body.on });
+      }
+      // the groups on the left: one change at a time (lib/groups.js change), the whole of them back
+      if (p === '/api/groups') {
+        const r = Groups.change(config.value('sideGroups', null), body);
+        if (!r.ok) return send(res, r.status, { ok: false, error: r.error });
+        config.setValue('sideGroups', r.state); fresh();
+        return send(res, 200, { ok: true, groups: r.state.groups, ids: r.ids });
       }
       if (p === '/api/pin') {
         // one conversation pinned (first in the list) or not; at most 200 kept, the newest

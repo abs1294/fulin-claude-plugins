@@ -299,6 +299,26 @@
   .item .m:has(.by) { line-height: 20px; }
   .item .m .fold { font-weight: 600; color: var(--ink); opacity: .75; }
   .group.flat { margin-top: 6px; }
+  /* the groups of the list (asked 2026-12-28): a heading each, that folds; its ⋯ comes with the pointer, on a touch screen it is always there */
+  .side-g + .side-g { margin-top: 8px; }
+  .side-gh { display: flex; align-items: center; gap: 4px; min-height: 32px; border-radius: var(--r-m); }
+  .side-gt { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px 0 8px; border: 0; background: none; color: var(--ink); border-radius: var(--r-m); font-size: var(--fs-sm); text-align: left; touch-action: pan-y; }
+  button.side-gt { cursor: pointer; } button.side-gt:hover { background: var(--active); }
+  .side-gt .chev { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--dim); } .side-gt .chev .ico { width: 14px; height: 14px; transition: transform .15s; } .side-gt[aria-expanded="false"] .chev .ico { transform: rotate(-90deg); }
+  .side-gt b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .side-gt .n, .side-gt .sm { flex: none; font-size: var(--fs-xs); color: var(--dim); font-variant-numeric: tabular-nums; }
+  .side-gt .sms { margin-left: auto; display: flex; gap: 8px; } .side-gt .sm { display: inline-flex; align-items: center; gap: 4px; }
+  .side-gt .sm i { width: 8px; height: 8px; border-radius: 50%; } .side-gt .sm.wait i { background: var(--dot-wait); } .side-gt .sm.stuck i { background: var(--dot-stuck); } .side-gt .sm.done i { background: var(--dot-done); }
+  .side-gh .more-btn { width: 28px; height: 28px; }
+  @media (hover: hover) and (pointer: fine) { .side-gh .more-btn { opacity: 0; } .side-gh:hover .more-btn, .side-gh .more-btn:focus-visible, .side-gh .more-btn[aria-expanded="true"] { opacity: 1; } }
+  @media (pointer: coarse) { .side-gh, .side-gt { min-height: 44px; } .side-gh .more-btn { width: 44px; height: 44px; } }
+  @media (prefers-reduced-motion: reduce) { .side-gt .chev .ico { transition: none; } }
+  .side-gh.drag-after { box-shadow: 0 0 0 2px var(--accent); background: var(--active); }   /* where the conversation being dragged would go */
+  .grp-ghost { position: fixed; z-index: 70; pointer-events: none; max-width: 240px; padding: 8px 12px; border-radius: var(--r-m); background: var(--bg); color: var(--ink); box-shadow: var(--sh-pop); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .m .gtag { font-weight: 600; color: var(--accent); }
+  .side-find .grp-add { flex: none; width: 34px; height: 34px; padding: 0; display: inline-grid; place-items: center; } .side-find .grp-add[hidden] { display: none; } .side-find .grp-add .ico { width: 16px; height: 16px; }
+  @media (pointer: coarse) { .side-find .grp-add { width: 44px; height: 44px; } }
+  .more-wrap.menu-at { position: fixed; z-index: 60; width: 0; height: 0; } .more-wrap.menu-at > .more-btn.more-face { visibility: hidden; border: 0; width: 0; height: 0; min-width: 0; min-height: 0; padding: 0; } .menu-at > .more-menu { max-height: calc(100vh / var(--zv, var(--z, 1)) - 16px); overflow-y: auto; }
   /* the pin: under the dot (asked 2026-12-01) - shown when pinned; an empty place that shows it while the pointer is on the row */
   .item .pinmark { grid-column: 1; grid-row: 2; justify-self: center; align-self: center; width: 14px; height: 14px; color: var(--dim); visibility: hidden; cursor: pointer; display: grid; place-items: center; }
   .item .pinmark .ico { width: 12px; height: 12px; }
@@ -2366,6 +2386,15 @@
   :root[data-skin] .cw-dlg-head h3 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
   :root[data-skin] .cw-dlg > input { margin: 0 20px; font-family: inherit; }
   :root[data-skin] .cw-dlg .cw-list { flex: 1; min-height: 0; max-height: none; margin: 10px 0 0; padding: 0 12px; }
+  /* a group's window: no blur, so the shared mic can stand in it (a blurred box holds what is fixed in it) */
+  :root[data-skin] .cw-dlg.grp-dlg { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; animation: none; width: min(440px, calc(100vw / var(--zv, var(--z, 1)) - 32px)); }
+  .grp-dlg .grp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 20px 0; display: flex; flex-direction: column; gap: 8px; } .grp-dlg .grp-body > input { width: 100%; box-sizing: border-box; font-family: inherit; }
+  .grp-dlg .grp-lab { font-size: var(--fs-sm); font-weight: 600; } .grp-dlg .grp-note, .grp-dlg .cw-sub { margin: 0; font-size: var(--fs-sm); color: var(--dim); }
+  .grp-dlg .grp-pick { border: 1px solid var(--line); border-radius: var(--r-m); max-height: 280px; overflow-y: auto; flex: none; }
+  .grp-dlg .grp-row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px; cursor: pointer; } .grp-dlg .grp-row + .grp-row { border-top: 1px solid var(--line); } .grp-dlg .grp-row.off { color: var(--dim); cursor: default; }
+  .grp-dlg .grp-row .nm { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .grp-dlg .grp-row small { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--dim); }
+  .grp-dlg .grp-err { margin: 0; color: var(--red); font-size: var(--fs-sm); } .grp-dlg .cw-dlg-foot { gap: 8px; }
+  @media (pointer: coarse) { .grp-dlg .grp-row { min-height: 44px; } }
   :root[data-skin] .cw-dlg-foot { display: flex; justify-content: flex-end; padding: 12px 20px 18px; }
   :root[data-skin] .cw-none { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 72px; border-radius: var(--r-m); border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, transparent); background: var(--btn); font: inherit; font-weight: 600; color: var(--btn-ink); cursor: pointer; }
   :root[data-skin] .cw-none .p { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--tint); font-size: var(--fs-lg); }
@@ -3129,7 +3158,7 @@
     </div>
     <div class="nav-edge" id="navEdge" role="separator" aria-orientation="horizontal" aria-label="上面這塊的高度" tabindex="0" title="拖曳調整上面這塊的高度（短於內容時可捲動）；雙擊恢復"></div>
     <div class="of-chips" id="sideChips" aria-label="各狀態的 session 數"></div>
-    <div class="pathrow side-find" id="sideFind"><input type="search" id="listQ" placeholder="篩選清單" aria-label="篩選對話清單：比對標題、資料夾和最後說的一句（找對話裡的內容請到辦公室搜尋）" autocomplete="off"><button class="of-chip" id="listWait" type="button" aria-pressed="false" hidden></button></div>
+    <div class="pathrow side-find" id="sideFind"><input type="search" id="listQ" placeholder="篩選清單" aria-label="篩選對話清單：比對標題、資料夾和最後說的一句（找對話裡的內容請到辦公室搜尋）" autocomplete="off"><button class="of-chip" id="listWait" type="button" aria-pressed="false" hidden></button><button class="btn grp-add" id="grpAdd" type="button" aria-label="新增群組" title="新增群組：把清單裡的對話分組" hidden><svg viewBox="0 0 24 24" class="ico" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.900a2 2 0 0 1-1.700-.900L9.600 3.900A2 2 0 0 0 7.900 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button></div>
     <nav class="list" id="list" aria-label="所有 session"></nav>
     <div class="side-quota" id="sideQuota" hidden></div>
     <div class="side-foot" id="sideFoot"><span id="sideFootText"></span><span class="side-phone" id="sidePhone"></span></div>
@@ -3864,7 +3893,7 @@ function grip(title) { const g = document.createElement('span'); g.className = '
 // not scroll the page), suppressClick (letting go is not a press), roll(pt) -> scrolled?
 // (the list rolls itself at its ends while held there), onStart, onHeld(held), onDrop(at), onAlt(dir)
 function dragReorder(handle, opts) {
-  let from = null, over = null, held = false, raf = 0, pt = null;
+  let from = null, over = null, held = false, raf = 0, pt = null, quit = false;   // quit: put back with Esc, the button still down - letting go of it is no press either
   const clear = () => { for (const x of opts.marks()) x.classList.remove('drag-before', 'drag-after'); };
   const mark = () => { clear(); over = pt ? opts.spot(pt.x, pt.y) : null; if (over) over.el.classList.add(over.after ? 'drag-after' : 'drag-before'); };
   const roll = () => { raf = 0; if (!held || !pt || !opts.roll) return; if (opts.roll(pt)) { mark(); raf = requestAnimationFrame(roll); } };
@@ -3879,7 +3908,7 @@ function dragReorder(handle, opts) {
     if (e.isPrimary === false) return;   /* a second finger does not start (or end) the drag */
     if (opts.mouseOnly && e.pointerType !== 'mouse') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    from = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    quit = false; from = { x: e.clientX, y: e.clientY, id: e.pointerId };
   });
   handle.addEventListener('pointermove', (e) => {
     if (!from || e.pointerId !== from.id) return;
@@ -3896,14 +3925,14 @@ function dragReorder(handle, opts) {
     if (!raf && opts.roll) raf = requestAnimationFrame(roll);
   });
   handle.addEventListener('pointerup', (e) => {
-    if (!from || e.pointerId !== from.id) return;
-    const was = held; end(true);
+    if (!quit && (!from || e.pointerId !== from.id)) return;
+    const was = held || quit; if (!quit) end(true); quit = false;
     if (was && opts.suppressClick) { const stop = (c) => { c.preventDefault(); c.stopPropagation(); }; handle.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => handle.removeEventListener('click', stop, true), 60); }
   });
   handle.addEventListener('pointercancel', (e) => { if (from && e.pointerId === from.id) end(false); });
   handle.addEventListener('lostpointercapture', () => { if (held) end(false); });
   handle.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && held) { e.preventDefault(); return end(false); }
+    if (e.key === 'Escape' && held) { e.preventDefault(); quit = true; return end(false); }
     if (!opts.onAlt || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
     e.preventDefault(); opts.onAlt(e.key === 'ArrowUp' ? -1 : 1);
   });
@@ -4655,6 +4684,7 @@ function drawList() {
   // 等你 goes with its chip: where the chip is not shown (a narrow window - the counts above stand there) nothing is
   // left filtered with no way to turn it off
   { const b = $('listWait'); if (listWaitOnly && b && getComputedStyle(b).display === 'none') listWaitOnly = false; }
+  if (grpHold || (moreOpen && moreOpen.wrap.closest('.side-gh'))) { grpDirty = true; return; }   // (one being dragged, or a group's own menu open: drawn again after)
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
   navApply();
   $('warBtn').classList.toggle('active', view === 'war');
@@ -4676,8 +4706,9 @@ function drawList() {
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
   { const b = $('listWait'); if (b) { const n = officeCounts().wait, t = '等你 ' + n; b.hidden = !n && !listWaitOnly; b.classList.toggle('on', listWaitOnly); b.setAttribute('aria-pressed', String(listWaitOnly)); if (b.textContent !== t) b.textContent = t; b.title = listWaitOnly ? '顯示全部對話' : '只看在等你回應的 ' + n + ' 個' + (prefs().keyShortcuts !== false ? '（' + altWord('J') + ' 直接跳到下一個）' : ''); } }
+  { const b = $('grpAdd'); if (b) b.hidden = !sideGroups; }   // (an older board has no groups)
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
-  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.handedOff, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden + '|' + listQ + '|' + listWaitOnly;   // (pinned: its place and its pin - review 2026-12-01)
+  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.handedOff, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden + '|' + listQ + '|' + listWaitOnly + '|' + JSON.stringify([sideGroups, [...grpShut], sessions.map((s) => s.grp || '')]);   // (pinned: its place and its pin - review 2026-12-01)
   if (shape !== listShape) {
     listShape = shape;
     listRows($('list'));
@@ -4700,8 +4731,8 @@ function listRows(list) {
   {
     const top = list.scrollTop;
     const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sid : null;
+    const keepG = document.activeElement && list.contains(document.activeElement) && document.activeElement.matches('.side-gt') ? document.activeElement.dataset.gt : null;
     list.textContent = '';
-    const groups = new Map();
     const hiddenCount = sessions.filter((s) => s.hidden).length;
     // One list, ordered by when you last said something in each, newest first; not set out by folder (the folder is
     // named on each row). One you have not said anything in yet goes by when its state last changed.
@@ -4709,11 +4740,15 @@ function listRows(list) {
   // stood at the very end of the list, and the way back to what you were writing could not be found (2026-11-25)
   const ordered = listOrdered();
     // pinned first (asked 2026-12-01), each part by the same order
-    groups.set('', listPick(ordered, { q: listQ, waitOnly: listWaitOnly, active, showHidden, state: deskState }));
-    for (const [, rows] of groups) {
-      if (!rows.length) continue;
-      const g = el('div', 'group flat');
-      for (const s of rows) {
+    const picked = listPick(ordered, { q: listQ, waitOnly: listWaitOnly, active, showHidden, state: deskState });
+    // in your groups when there are any (listSections); filtered, one list as before, each row saying its group
+    for (const sec of listSections(picked, { groups: sideGroups, filtered: listFiltered(), showHidden })) {
+      if (!sec.rows.length && !sec.head) continue;
+      const g = el('div', 'group flat' + (sec.head ? ' side-g' : ''));
+      if (sec.head) grpHead(g, sec);
+      const shut = sec.fold && grpShut.has(sec.key);
+      for (const s of sec.rows) {
+        if (shut && !grpPeeks(s)) continue;
         const b = el('button', 'item ' + s.group + reviewOf(s) + (s.sessionId === active ? ' active' : ''));
         b.type = 'button';
         b.dataset.sid = s.sessionId;
@@ -4735,7 +4770,8 @@ function listRows(list) {
         // Nothing about it is written on the row.
         if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
         b.addEventListener('click', () => openChat(s.sessionId));
-        b.addEventListener('contextmenu', (e) => { e.preventDefault(); const t = b.querySelector('.t'); if (t) renameIn(t, s); });
+        b.addEventListener('contextmenu', (e) => { e.preventDefault(); rowMenu(s, e.clientX, e.clientY, b); });
+        if (sideGroups && sideGroups.length && !listFiltered()) grpDragRow(b, s, list);
         if (isTouchScreen() && (!s.hidden || s.pinned)) swipePin(b, s);   // (a phone: slide the row left for 釘選, as in Messages or Gmail)
         // why it is faded (asked 2026-11-20): kept on the row, the once-a-second update of the row's hover text (tickList)
         // puts it in each time - set here as a title, it was wiped within the second
@@ -4758,12 +4794,236 @@ function listRows(list) {
       list.append(more);
     }
     if (keep) { const again = list.querySelector('[data-sid="' + CSS.escape(keep) + '"]'); if (again) again.focus(); }
+    if (keepG !== null) { const again = list.querySelector('.side-gt[data-gt="' + CSS.escape(keepG) + '"]'); if (again) again.focus(); }
     if (top) list.scrollTop = top;   // (drawn again where it was scrolled to)
   }
+}
+/* ── the groups of the list (asked 2026-12-28) ──
+   Made and named by you, kept by the board (lib/groups.js), the same on a phone. null: an older board, which has none -
+   nothing about them is shown then. Which are folded up is this browser's own. */
+let sideGroups = null, grpHold = false, grpDirty = false;
+const GRP_SHUT = 'sb.groupsShut';
+const grpShut = new Set((() => { try { const v = JSON.parse(localStorage.getItem(GRP_SHUT) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } })());
+const listFiltered = () => !!listQ.trim() || listWaitOnly;
+const grpLater = () => { if (!grpDirty || grpHold) return; grpDirty = false; drawList(); };
+// The rows, in the order they stand: pinned, your groups in your order, the ones in none, the hidden ones (when shown).
+// With no groups, or filtered: one part with no heading, as the list always was.
+function listSections(rows, o) {
+  if (!o.groups || !o.groups.length || o.filtered) return [{ key: '', rows }];
+  const known = new Set(o.groups.map((g) => g.id)), off = (s) => !!o.showHidden && !!s.hidden, up = (s) => !!s.pinned && !off(s);
+  const where = (s) => (known.has(s.grp) ? s.grp : ''), left = rows.filter((s) => !off(s) && !up(s));
+  const out = [], pins = rows.filter(up), hid = rows.filter(off);
+  if (pins.length) out.push({ key: 'pinned', head: '釘選', rows: pins });
+  for (const g of o.groups) out.push({ key: g.id, head: g.name, group: g, drop: true, fold: true, rows: left.filter((s) => where(s) === g.id) });
+  out.push({ key: 'none', head: '未分組', drop: true, fold: true, rows: left.filter((s) => !where(s)) });
+  if (hid.length) out.push({ key: 'hidden', head: '已隱藏', rows: hid });
+  return out;
+}
+// still shown in a group folded up: the one open, and one that waits for your answer
+const grpPeeks = (s) => s.sessionId === active || deskState(s) === 'wait';
+function grpFold(key) {
+  if (grpShut.has(key)) grpShut.delete(key); else grpShut.add(key);
+  const ids = new Set((sideGroups || []).map((g) => g.id).concat('none')); for (const k of [...grpShut]) if (!ids.has(k)) grpShut.delete(k);
+  try { localStorage.setItem(GRP_SHUT, JSON.stringify([...grpShut])); } catch (e) {}
+  drawList();
+}
+// a part's heading: pressed, it folds; a group's has its ⋯, and is dragged (or Alt+↑↓) to another place
+function grpHead(box, sec) {
+  box.dataset.sec = sec.key; if (sec.drop) box.dataset.gid = sec.group ? sec.group.id : '';
+  box.setAttribute('role', 'group'); box.setAttribute('aria-label', sec.head);
+  const h = el('div', 'side-gh'), t = el(sec.fold ? 'button' : 'div', 'side-gt'), chev = el('span', 'chev');
+  if (sec.fold) chev.innerHTML = '<svg ' + SVG_ATTR + '><path d="m6 9 6 6 6-6"/></svg>';
+  t.append(chev, el('b', '', sec.head), el('span', 'n', String(sec.rows.length)));
+  if (sec.fold) {
+    t.type = 'button'; t.dataset.gt = sec.key; t.setAttribute('aria-expanded', String(!grpShut.has(sec.key)));
+    t.append(el('span', 'sms')); t.addEventListener('click', () => grpFold(sec.key));
+  }
+  h.append(t); box.append(h);
+  const g = sec.group; if (!g) return;
+  t.title = g.name + (g.folders.length ? '\n自動放進來的資料夾：' + g.folders.join('、') : '') + '\n（拖曳或按 Alt+↑↓ 調整順序；Mac 是 Option）';
+  const mk = (words, go) => { const b = el('button', '', words); b.type = 'button'; b.addEventListener('click', go); return b; };
+  const i = sideGroups.findIndex((x) => x.id === g.id), up = mk('往上移', () => grpShift(g.id, -1)), down = mk('往下移', () => grpShift(g.id, 1));
+  up.hidden = i <= 0; down.hidden = i >= sideGroups.length - 1;
+  let armed = 0;
+  const del = mk('刪除群組', async () => {
+    if (Date.now() - armed > 5000) { armed = Date.now(); del.textContent = '確定刪除？對話不會刪，再按一次'; setTimeout(() => { if (del.isConnected) del.textContent = '刪除群組'; }, 5000); return; }
+    moreClose(); if (await grpSend({ op: 'del', id: g.id })) say('已刪除群組「' + g.name + '」，對話都還在');
+  });
+  del.dataset.keep = '1'; del.className = 'danger sep';
+  h.append(moreMenu([mk('改名與資料夾…', () => grpEdit(g)), mk('一次加入多個對話…', () => grpFill(g)), up, down, del], '群組「' + g.name + '」的動作'));
+  dragReorder(t, {
+    heldEl: h, mouseOnly: true, suppressClick: true,
+    marks: () => box.parentNode ? box.parentNode.querySelectorAll('.side-g') : [],
+    spot: (x, y) => {
+      const all = [...box.parentNode.querySelectorAll('.side-g')].filter((n) => n.dataset.gid && n !== box).map((n) => [n, n.getBoundingClientRect()]);
+      if (!all.length) return null;
+      const near = all.reduce((a, b) => (Math.abs((b[1].top + b[1].bottom) / 2 - y) < Math.abs((a[1].top + a[1].bottom) / 2 - y) ? b : a));
+      return { el: near[0], id: near[0].dataset.gid, after: y > (near[1].top + near[1].bottom) / 2 };
+    },
+    roll: (pt) => grpRoll(box.parentNode, pt), onStart: () => t.focus(), onHeld: grpHeld,
+    onDrop: (at) => { if (!at) return; const ids = sideGroups.map((x) => x.id).filter((x) => x !== g.id); ids.splice(ids.indexOf(at.id) + (at.after ? 1 : 0), 0, g.id); grpOrder(ids); },
+    onAlt: (dir) => grpShift(g.id, dir),
+  });
+}
+// while something of the list is held it is not drawn again; after it, a moment later (the press that ends a drag comes first)
+const grpHeld = (on) => { grpHold = on; if (!on) { grpDirty = true; setTimeout(grpLater, 80); } };
+function grpRoll(list, pt) {
+  if (!list) return false;
+  const r = list.getBoundingClientRect(), dir = pt.y < r.top + 28 ? -1 : pt.y > r.bottom - 28 ? 1 : 0; if (!dir) return false;
+  const was = list.scrollTop; list.scrollTop += dir * 8; return list.scrollTop !== was;
+}
+// a conversation dragged onto a group (its heading or anywhere in it); a mouse only - on a phone a row slides, and is moved by its menu
+function grpDragRow(b, s, list) {
+  let ghost = null;
+  dragReorder(b, {
+    heldEl: b, mouseOnly: true, suppressClick: true,
+    marks: () => list.querySelectorAll('.side-gh'),
+    spot: (x, y) => {
+      if (ghost) { const k = VP.rectPerCss || 1; ghost.style.left = (x / k + 12) + 'px'; ghost.style.top = (y / k + 8) + 'px'; }
+      const l = list.getBoundingClientRect(); if (x < l.left || x > l.right || y < l.top || y > l.bottom) return null;
+      const n = [...list.querySelectorAll('.side-g')].find((g) => { const r = g.getBoundingClientRect(); return g.dataset.gid !== undefined && y >= r.top && y <= r.bottom; });
+      return n ? { el: n.querySelector('.side-gh'), after: true, to: n.dataset.gid } : null;
+    },
+    roll: (pt) => grpRoll(list, pt), onStart: () => b.focus(),
+    onHeld: (on) => { if (on) { ghost = el('div', 'grp-ghost', s.title || '對話'); document.body.append(ghost); } else if (ghost) { ghost.remove(); ghost = null; } grpHeld(on); },
+    onDrop: (at) => { if (at && at.to !== (s.grp || '')) grpPut([s.sessionId], at.to, s); },
+  });
+}
+// how many wait, may be stuck, are done to look at in a group folded up: said on its heading (with the clock, as the rows are)
+function grpSums(now) {
+  for (const t of document.querySelectorAll('.side-gt[data-gt]')) {
+    const box = t.querySelector('.sms'), key = t.dataset.gt, c = { wait: 0, stuck: 0, done: 0 };
+    if (grpShut.has(key)) for (const s of sessions) if (!s.hidden && !s.pinned && ((sideGroups || []).some((g) => g.id === s.grp) ? s.grp : 'none') === key) { const k = deskState(s, now); if (k in c) c[k]++; }
+    const shape = JSON.stringify(c); if (box.dataset.shape === shape) continue;
+    box.dataset.shape = shape; box.textContent = '';
+    for (const k of ['wait', 'stuck', 'done']) if (c[k]) { const x = el('span', 'sm ' + k); x.title = DESK[k] + ' ' + c[k] + ' 個'; x.append(el('i'), String(c[k])); x.setAttribute('aria-label', x.title); box.append(x); }
+  }
+}
+// one change, sent; the list drawn from what the board then says. false: it did not take (said here, or by tell in a window)
+async function grpSend(body, tell = (m) => say(m, true)) {
+  let r; try { r = await api('/api/groups', body); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+  if (!r.ok) { tell((r.data && r.data.error) || '改不了'); await poll(); return false; }
+  await poll(); return r.data;
+}
+async function grpPut(sids, to, s) {
+  if (!(await grpSend({ op: 'put', sids, to }))) return;
+  const g = (sideGroups || []).find((x) => x.id === to);
+  say((g ? '已移到「' + g.name + '」' : '已移出群組') + (s && s.pinned ? '；它有釘選，還是排在最上面' : ''));
+}
+const grpOrder = (ids) => { if (ids.join() !== sideGroups.map((x) => x.id).join()) grpSend({ op: 'order', ids }); };
+function grpShift(id, dir) { const ids = sideGroups.map((x) => x.id), i = ids.indexOf(id), j = i + dir; if (i < 0 || j < 0 || j >= ids.length) return; ids.splice(i, 1); ids.splice(j, 0, id); grpOrder(ids); }
+// a menu where the pointer is (x, y as the pointer says them); on a phone, the sheet from the bottom as any other
+function menuAt(items, label, x, y, backTo) {
+  moreClose();
+  const w = moreMenu(items, label, ' '), k = VP.rectPerCss || 1;
+  w.classList.add('menu-at'); w.style.left = x / k + 'px'; w.style.top = y / k + 'px'; w.backTo = backTo; document.body.append(w);
+  const by = window.event;   // (the press that asked for it goes on to the page: not a press outside the menu)
+  w.querySelector('.more-btn').dispatchEvent(new MouseEvent('click', { cancelable: true, detail: 1 })); if (moreOpen) moreOpen.by = by;
+}
+const grpItem = (words, go, cls) => { const b = el('button', cls || '', words); b.type = 'button'; b.addEventListener('click', go); return b; };
+// 移到群組: the groups, the one it is in ticked
+function grpMenu(s, x, y, backTo) {
+  s = sessions.find((q) => q.sessionId === s.sessionId) || s;   // (the heading keeps the one it was drawn with)
+  const in_ = (sideGroups || []).some((g) => g.id === s.grp) ? s.grp : '';
+  const to = (id, name) => { const b = grpItem(name, () => { if (id !== in_) grpPut([s.sessionId], id, s); }); b.setAttribute('aria-pressed', String(id === in_)); return b; };
+  const items = (sideGroups || []).map((g) => to(g.id, g.name));
+  if (items.length) items.push(to('', '未分組'));
+  items.push(grpItem('＋ 新增群組…', () => grpEdit(null, s), items.length ? 'sep' : ''));
+  menuAt(items, '移到群組', x, y, backTo);
+}
+// a row's own menu, by the right button (it opened the name's box at once until 2026-12-28; that is its first item now)
+function rowMenu(s, x, y, row) {
+  const again = () => { const list = row.closest('.list') || $('list'); return row.isConnected ? row : list && list.querySelector('.item[data-sid="' + CSS.escape(s.sessionId) + '"]'); };
+  const back = () => { const b = again(); if (b) b.focus(); };
+  const items = [grpItem('改名', () => setTimeout(() => { const b = again(), t = b && b.querySelector('.t'); if (t) renameIn(t, s); }, 0))];
+  if (!s.hidden || s.pinned) items.push(grpItem(s.pinned ? '取消釘選' : '釘選', () => pinIt(s, !s.pinned)));
+  if (sideGroups) { const mv = grpItem('移到群組 ›', () => grpMenu(s, x, y, back)); mv.dataset.keep = '1'; items.push(mv); }
+  if (s.hiddenWhy !== 'program') items.push(grpItem(s.hidden ? '放回清單' : '從清單隱藏', async () => {
+    const on = !s.hidden; let r; try { r = await api('/api/hide', { sessionId: s.sessionId, hidden: on }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+    if (!r.ok) return say(r.data.error || '改不了', true);
+    await poll(); if (view === 'chat' && active === s.sessionId) drawHead(); say(on ? '已從清單隱藏，對話照常執行。清單最下面可以再顯示' : '已放回清單');
+  }, 'sep'));
+  menuAt(items, s.title || '對話', x, y, back);
+}
+// The folders conversations are in: [{ key, path, name, n }], most first. grpKey: the same as the board's folderKey (lib/groups.js; a
+// test holds the two together). A drive's own root keeps its slash: "D:" alone is not a whole path.
+const grpRoot = (p) => String(p || '').replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/i, '').replace(/(.)[\\/]+$/, '$1').replace(/^[a-z]:$/i, '$&\\');
+const grpKey = (p) => grpRoot(p).replace(/[\\/]+/g, '/').replace(/(.)\/$/, '$1').toLowerCase();
+function grpFolders(more = []) {
+  const at = new Map(), add = (p, n) => { const k = grpKey(p); if (!k) return; const h = at.get(k); if (h) h.n += n; else at.set(k, { key: k, path: grpRoot(p), n }); };
+  for (const s of sessions) if (s.cwd && !s.hidden) add(s.cwd, 1);
+  for (const f of more) add(f, 0);
+  const out = [...at.values()].sort((a, b) => b.n - a.n || a.path.localeCompare(b.path)), segs = out.map((f) => f.path.split(/[\\/]/).filter(Boolean)), end = (g, d) => g.slice(-1 - d).join('/').toLowerCase();
+  // (folders of one name: as many of the folders above said too as tells them apart)
+  out.forEach((f, i) => { const g = segs[i]; let d = 0; while (d < g.length - 1 && segs.some((x, j) => j !== i && end(x, d) === end(g, d))) d++; f.name = (g[g.length - 1] || f.path) + (d ? '（' + g.slice(-1 - d, -1).join('/') + '）' : ''); });
+  return out;
+}
+// a window over the page: a title, what is in it, 取消 and one button; closed, it is gone. ok() answers false to stay open
+function grpDialog(title, sub, parts, words, ok) {
+  const d = el('dialog', 'cw-dlg grp-dlg'), h = el('h3', '', title), x = el('button', 'cw-rm', '×'), head = el('div', 'cw-dlg-head'), tw = el('div'), body = el('div', 'grp-body'), foot = el('div', 'cw-dlg-foot');
+  h.id = 'grpDlgT'; d.setAttribute('aria-labelledby', h.id); x.type = 'button'; x.setAttribute('aria-label', '關閉');
+  tw.append(h); if (sub) tw.append(el('p', 'cw-sub', sub)); head.append(tw, x);
+  const err = el('p', 'grp-err'); err.hidden = true; err.setAttribute('role', 'alert');
+  const tell = (m) => { err.textContent = m; err.hidden = !m; fmicPlace(); };   // (the window grew: the mic goes with its box)
+  const no = grpItem('取消', () => d.close(), 'btn'), go = grpItem(words, null, 'btn primary');
+  go.addEventListener('click', async () => { if (go.disabled) return; tell(''); go.disabled = true; try { if (await ok(tell)) d.close(); } finally { go.disabled = false; } });
+  body.append(...parts, err); foot.append(no, go); d.append(head, body, foot);
+  x.addEventListener('click', () => d.close()); let down = null; d.addEventListener('pointerdown', (e) => { down = e.target; }); d.addEventListener('click', (e) => { if (e.target === d && down === d) d.close(); });   // (pressed and let go on the dimmed page, not a selection that ended there)
+  d.addEventListener('close', () => { if (fmic.btn && d.contains(fmic.btn)) { if (voice.state && voice.target && d.contains(voice.target)) voiceFinish(); fmicHide(true); document.body.append(fmic.btn, fmic.st); } d.remove(); });
+  document.body.append(d); d.showModal(); return { d, go, no, tell };
+}
+function grpTicks(rows, onChange) {
+  const box = el('div', 'grp-pick');
+  for (const r of rows) {
+    const l = el('label', 'grp-row' + (r.off ? ' off' : '')), c = el('input', 'cw-tick'), nm = el('span', 'nm', r.name); c.type = 'checkbox'; c.checked = !!r.on; c.disabled = !!r.off; nm.title = r.tip || r.name; r.box = c; r.row = l;
+    c.addEventListener('change', () => { if (onChange) onChange(); }); l.append(c, nm, el('small', '', r.note || '')); box.append(l);
+  }
+  return box;
+}
+// a group made (s: the conversation to put in it), or one's name and folders changed
+function grpEdit(g, s) {
+  const name = el('input'); name.type = 'text'; name.maxLength = 30; name.value = g ? g.name : ''; name.placeholder = '例如：客戶維護'; name.setAttribute('aria-label', '群組名稱'); name.autocomplete = 'off';
+  const mine = new Set((g ? g.folders : []).map(grpKey)), whose = (k) => (sideGroups || []).find((x) => (!g || x.id !== g.id) && x.folders.some((f) => grpKey(f) === k));
+  const rows = grpFolders(g ? g.folders : []).map((f) => { const o = whose(f.key); return { name: f.name, tip: f.path, path: f.path, on: mine.has(f.key), off: !!o, note: o ? '已屬於「' + o.name + '」' : f.n + ' 個對話' }; });
+  const parts = [el('span', 'grp-lab', '名稱'), name];
+  if (rows.length) parts.push(el('span', 'grp-lab', '這些資料夾的對話自動放進來（可不選）'), grpTicks(rows), el('p', 'grp-note', '之後在勾選的資料夾開的新對話，也會直接進這一組。你親手移走的對話不會被搬回來。'));
+  const w = grpDialog(g ? '改名與資料夾' : '新增群組', s ? '建立後把「' + (s.title || '這個對話') + '」放進去' : '', parts, g ? '儲存' : '建立', async (tell) => {
+    const folders = rows.filter((r) => r.box.checked && !r.off).map((r) => r.path);
+    if (!name.value.trim()) { tell('群組要有名字'); name.focus(); return false; }
+    const r = await grpSend(g ? { op: 'set', id: g.id, name: name.value, folders } : { op: 'add', groups: [{ name: name.value, folders }], sids: s ? [s.sessionId] : [] }, tell);
+    if (r) say(g ? '已儲存群組「' + name.value.trim() + '」' : '已建立群組「' + name.value.trim() + '」' + (s || folders.length ? '' : '。把對話拖進去，或在對話的選單按「移到群組」'));
+    return r;
+  });
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); w.go.click(); } });
+  name.focus();
+}
+// the first time: a group for each folder with more than one conversation, all at once
+function grpStart() {
+  const rows = grpFolders().slice(0, 30).map((f) => ({ name: f.name, tip: f.path, path: f.path, on: f.n > 1, note: f.n + ' 個對話' }));
+  const on = () => rows.filter((r) => r.box.checked), words = () => { w.go.textContent = '建立這 ' + on().length + ' 組'; w.go.disabled = !on().length; };
+  const w = grpDialog('先照資料夾分好？', '目前還沒有群組。看板可以先一個資料夾建一組，之後再改名、調整。', [grpTicks(rows, () => words())], '建立', async (tell) => {
+    const r = await grpSend({ op: 'add', fit: true, groups: on().map((x) => ({ name: x.name, folders: [x.path] })) }, tell);   // (fit: the board makes the folders' names fit to be groups' names)
+    if (r) say('已建立 ' + r.ids.length + ' 個群組'); return r;
+  });
+  w.no.textContent = '自己從空的開始'; w.no.addEventListener('click', () => grpEdit(null)); words(); w.go.focus();
+}
+// many at once: every conversation listed, the ones in this group ticked
+function grpFill(g) {
+  const q = el('input'); q.type = 'search'; q.placeholder = '搜尋標題或資料夾'; q.setAttribute('aria-label', '搜尋對話');
+  const rows = listOrdered().filter((s) => !s.hidden).map((s) => { const o = (sideGroups || []).find((x) => x.id === s.grp); return { sid: s.sessionId, name: s.title || '新對話', tip: (s.title || '') + '\n' + (s.cwd || ''), on: s.grp === g.id, was: s.grp === g.id, note: (s.folder || '') + (o && o.id !== g.id ? ' · 在「' + o.name + '」' : ''), hay: ((s.title || '') + ' ' + (s.folder || '')).toLowerCase() }; });
+  q.addEventListener('input', () => { const ws = q.value.toLowerCase().split(/\s+/).filter(Boolean); for (const r of rows) r.row.hidden = !ws.every((x) => r.hay.includes(x)); });
+  grpDialog('加入「' + g.name + '」', '勾起來的放進這一組，拿掉勾的回到未分組', [q, grpTicks(rows)], '完成', async (tell) => {
+    const inn = rows.filter((r) => r.box.checked && !r.was).map((r) => r.sid), out = rows.filter((r) => !r.box.checked && r.was).map((r) => r.sid);
+    if (inn.length && !(await grpSend({ op: 'put', sids: inn, to: g.id }, tell))) return false;
+    if (out.length && !(await grpSend({ op: 'put', sids: out, to: '' }, tell))) return false;
+    if (inn.length || out.length) say([inn.length ? '加入 ' + inn.length + ' 個' : '', out.length ? '移出 ' + out.length + ' 個' : ''].filter(Boolean).join('、')); return true;
+  });
+  q.focus();
 }
 // what changes with the clock on the list's rows (each round, also when the rows were not drawn again); the rail; the counts
 function tickList() {
   const now = Date.now();
+  grpSums(now);
   drawRail(sessions);   // every round: "maybe stuck" comes with the clock, not with a change in the list
   // The line under each name, and whether it may be stuck: both change with the clock, so they are set on every round, also when the list itself was not rebuilt.
   { const c = officeCounts(), box = $('sideChips'); if (box) { const shape = JSON.stringify(c); if (box.dataset.shape !== shape) { box.dataset.shape = shape; box.textContent = ''; for (const k of ['wait', 'stuck', 'run', 'done', 'idle']) { if (!c[k]) continue; const b = el('button', 'of-chip'); b.type = 'button'; b.append(DESK[k] + ' ', el('b', '', String(c[k]))); b.addEventListener('click', () => { officeFilter = k; drawOffice(); }); box.append(b); } } } }
@@ -4777,6 +5037,7 @@ function tickList() {
     m.textContent = ''; { const [w, c] = rowTag(s); if (w) m.append(el('span', 'by ' + c, w)); }
     const off = queueDiff(s); if (off) m.append(el('span', 'by model', offModel(s)));
     if (m.dataset.folder) m.append(el('b', 'fold', m.dataset.folder), ' · ');
+    if (listFiltered() && s && s.grp) { const g = (sideGroups || []).find((x) => x.id === s.grp); if (g) m.append(el('span', 'gtag', g.name), ' · '); }
     // The time is when YOU last spoke in it - what the list is ordered by - so that the order can be read off the rows.
     // (How long it has been in its present state is in the hover text. Never spoke in it: that time is shown instead.)
     const said = (s && s.saidByBoard ? 0 : Number(m.dataset.said)) || 0, held = ago(now - Number(m.dataset.since)), mine = said ? ago(now - said) : '';
@@ -6173,11 +6434,14 @@ function moreClose(focus) {
   if (menu.dataset.own) { menu.remove(); const sc = document.querySelector('.sheet-scrim'); if (sc) sc.remove(); }
   else if (menu.classList.contains('sheet')) { menu.classList.remove('sheet'); menu.querySelectorAll(':scope > .sheet-x').forEach((x) => x.remove()); wrap.append(menu); const sc = document.querySelector('.sheet-scrim'); if (sc) sc.remove(); }
   if (focus) btn.focus();
+  if (wrap.classList.contains('menu-at')) wrap.remove();
+  if (grpDirty && !grpHold) setTimeout(grpLater, 0);   // (the list left as it was while a menu of its own was open)
   if (headWait) { headWait = false; drawHead(); if (focus) { const nb = document.querySelector('#head .head-acts .more-btn'); if (nb) nb.focus(); } }   // (the heading drawn anew: focus to its new ⋯)
+  if (focus && wrap.backTo) wrap.backTo();
 }
 // (where the press was, by the path it took when it was made: the menu may change under it - 要交給誰 going a level in takes
 // the row pressed away - and something outside may take itself away too; neither is judged by where the node is now)
-document.addEventListener('click', (e) => { if (!moreOpen) return; const path = e.composedPath ? e.composedPath() : [e.target]; if (!path.includes(moreOpen.wrap) && !path.includes(moreOpen.menu)) moreClose(); });
+document.addEventListener('click', (e) => { if (!moreOpen || moreOpen.by === e) return; const path = e.composedPath ? e.composedPath() : [e.target]; if (!path.includes(moreOpen.wrap) && !path.includes(moreOpen.menu)) moreClose(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && moreOpen) { e.stopPropagation(); moreClose(true); } }, true);
 // typing in a field of the open menu (輸入資料夾路徑…): the keyboard coming up changes the height and may move the page
 const moreTyping = () => !!(moreOpen && onTouch() && document.activeElement && moreOpen.menu.contains(document.activeElement) && document.activeElement.matches('input, textarea'));   /* (a touch screen: where a keyboard comes up - a computer's menu goes on closing when its window changes) */
@@ -6186,6 +6450,7 @@ window.addEventListener('resize', () => { const w = innerWidth !== moreW; moreW 
 // (not a field's own text scrolling: a path field scrolls back to its start when it loses focus to the menu - review 2026-11-30)
 document.addEventListener('scroll', (e) => { if (moreOpen && !moreOpen.menu.contains(e.target) && !(e.target.matches && e.target.matches('input, textarea')) && !moreTyping()) moreClose(); }, true);   // (typing in the menu: the page may be moved to show the field)
 function moreMenu(items, label, face) {
+  const CAN = 'button:not([disabled]):not([hidden])';   // the items the keyboard goes through
   const wrap = el('span', 'more-wrap'), btn = el('button', 'more-btn' + (face ? ' more-face' : ''), face || '⋯'), menu = el('div', 'more-menu');
   btn.type = 'button'; btn.title = label; btn.setAttribute('aria-label', label); btn.setAttribute('aria-haspopup', 'menu'); btn.setAttribute('aria-expanded', 'false');
   menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', label); menu.hidden = true;
@@ -6206,16 +6471,16 @@ function moreMenu(items, label, face) {
       const t = el('div', 'sheet-x sheet-title', label);
       menu.classList.add('sheet'); menu.style.left = menu.style.top = ''; menu.prepend(t);
       document.body.append(scrim, menu); moreGuard();
-      if (e.detail === 0) { const first = menu.querySelector('button:not([disabled])'); if (first) first.focus(); }
+      if (e.detail === 0) { const first = menu.querySelector(CAN); if (first) first.focus(); }
       return;
     }
     const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, right: b.right / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = innerHeight / k;
     menu.style.left = Math.max(8, Math.min(VP.widthCss - w - 8, face ? r.left : r.right - w)) + 'px';   // a menu with words on its button opens under its left edge
     menu.style.top = (r.bottom + h + 8 > H ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
-    const first = menu.querySelector('button:not([disabled])'); if (first) first.focus({ focusVisible: e.detail === 0 });   // the ring only when opened from the keyboard
+    const first = menu.querySelector(CAN); if (first) first.focus({ focusVisible: e.detail === 0 });   // the ring only when opened from the keyboard
   });
   menu.addEventListener('keydown', (e) => {
-    const list = [...menu.querySelectorAll('button:not([disabled])')], i = list.indexOf(document.activeElement);
+    const list = [...menu.querySelectorAll(CAN)], i = list.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]; if (n) n.focus(); }
     else if (e.key === 'Tab') moreClose();
   });
@@ -11865,6 +12130,7 @@ function drawHeadNow() {
   // pinned first in the list, or not (on a phone this is where it is done: the row's pin shows only once pinned). On its own:
   // not a link of the chain above, which shows one way back for a hidden one (review 2026-12-01). A hidden one: only the way off.
   if (!s.hidden || s.pinned) add(s.pinned ? '取消釘選' : '釘選', '', () => pinIt(s, !s.pinned)).title = s.pinned ? '不再排在左邊清單的最上面' : '排在左邊清單的最上面（手機與電腦一樣）';
+  if (sideGroups) { const mv = add('移到群組', '', () => { const r = (moreOpen ? moreOpen.btn : mv).getBoundingClientRect(); grpMenu(s, r.left, r.bottom, () => { const b = [...document.querySelectorAll('#head > .btn')].find((x) => x.textContent === '移到群組' && x.getClientRects().length) || document.querySelector('#head .head-acts .more-btn'); if (b) b.focus(); }); }); mv.dataset.keep = '1'; mv.title = '在左邊的清單把這個對話放進哪個群組'; }
   // (off unless switched on in the settings: then there is no button)
   (features.fork && !otherProv(s.provider) ? add : () => ({}))('開分身', '', async () => {   // (Claude's alone: not offered on another provider's conversation, whichever it is)
     const r = await api('/api/fork', { sessionId: s.sessionId });
@@ -11945,7 +12211,8 @@ function headActsMenu(head) {
       if (b.textContent !== was) {   // armed: the question shows here, and the item goes back with the button
         it.textContent = b.textContent; it.dataset.keep = '1';
         setTimeout(() => { it.textContent = b.textContent; delete it.dataset.keep; }, 5100);
-      } else delete it.dataset.keep;
+      } else if (b.dataset.keep) it.dataset.keep = '1';   // (移到群組: it opens a menu of its own in this one's place)
+      else delete it.dataset.keep;
     });
     return it;
   });
@@ -13062,6 +13329,7 @@ function fmicPlace() {
 function fmicShow(t) {
   if (!fmic.btn) fmicMake();
   clearTimeout(fmic.hide);
+  { const d = t.closest('dialog.grp-dlg'), home = d || document.body; if (fmic.btn.parentNode !== home && !(voice.state && voice.target !== t)) home.append(fmic.btn, fmic.st); }   // (a modal window stands over all else: the mic goes into it)
   // speaking into another box: the mic stays there until it is done
   if (voice.state && voice.target && voice.target.voiceFree && voice.target !== t && voice.target.isConnected) return;
   if (fmic.at !== t) {
@@ -16723,7 +16991,7 @@ document.addEventListener('keydown', (e) => {
   if (alt && (e.code === 'KeyY' || e.code === 'KeyN')) { if (view === 'chat' && permKey(e.code === 'KeyY')) e.preventDefault(); return; }
   if (alt && e.code === 'KeyJ') {
     e.preventDefault();
-    const to = nextWait(listOrdered().filter((s) => !s.hidden).map((s) => s.sessionId), new Set(sessions.filter((s) => !s.hidden && deskState(s) === 'wait').map((s) => s.sessionId)), view === 'chat' ? active : '');
+    const to = nextWait(listSections(listOrdered().filter((s) => !s.hidden), { groups: sideGroups, filtered: listFiltered() }).flatMap((x) => x.rows).map((s) => s.sessionId), new Set(sessions.filter((s) => !s.hidden && deskState(s) === 'wait').map((s) => s.sessionId)), view === 'chat' ? active : '');
     if (to) openChat(to); else say(view === 'chat' && cur() && deskState(cur()) === 'wait' ? '沒有別的對話在等你回應' : '沒有對話在等你回應');
     return;
   }
@@ -16738,6 +17006,7 @@ document.addEventListener('keydown', (e) => {
 });
 $('listQ').addEventListener('input', () => { listQ = $('listQ').value; drawList(); });
 $('listQ').addEventListener('keydown', (e) => { if (e.key === 'Escape' && listQ) { e.preventDefault(); $('listQ').value = ''; listQ = ''; drawList(); } });
+$('grpAdd').addEventListener('click', () => { if (sideGroups && !sideGroups.length && grpFolders().some((f) => f.n > 1)) grpStart(); else grpEdit(null); });
 $('listWait').addEventListener('click', () => { listWaitOnly = !listWaitOnly; drawList(); });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B') && prefs().sidebarShortcut !== false) { e.preventDefault(); setFold(!prefs().sidebarCollapsed); }
@@ -18807,6 +19076,7 @@ async function poll() {
     applyFold();
     draftsOver(r.data.sessions, from);
     sessions = r.data.sessions.filter((s) => !s.notStarted);
+    sideGroups = Array.isArray(r.data.groups) ? r.data.groups : null;
     for (const s of sessions) if (s.programHidden) { s.hidden = true; s.hiddenWhy = 'program'; }
     unstarted = r.data.sessions.filter((s) => s.notStarted);
     if (r.data.now) boardOff = r.data.now - Date.now();

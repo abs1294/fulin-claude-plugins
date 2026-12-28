@@ -188,6 +188,7 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // 重新檢查: asked again now, and what came of it is said
     st.forgot.length = 0;
     await press('button[aria-label="重新檢查登入了沒：' + PRO + '"]');
+    for (let i = 0; i < 100 && !st.forgot.length; i++) await p.waitForTimeout(50);   // (the words below are on the row already: they do not say the press has reached the board)
     await said(/Copilot 還沒登入/);
     assert.deepStrictEqual(st.forgot, ['copilot'], 'the board dropped what it kept: its CLI is asked afresh');
 

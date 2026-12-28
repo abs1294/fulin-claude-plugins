@@ -1848,6 +1848,13 @@ test('notices and hiding', async () => {
   assert.strictEqual((await post('/api/hide', { sessionId: T2, hidden: true })).json.hidden, 1);
   assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).hidden, true);
   assert.strictEqual((await post('/api/hide', { clear: true })).json.hidden, 0);
+  // the groups on the left: made, a conversation put in one, refused with the reason, and gone again (lib/groups.js; more in side-groups.test.js)
+  assert.strictEqual((await post('/api/groups', { op: 'add', groups: [{ name: ' ' }] })).status, 400);
+  { const made = await post('/api/groups', { op: 'add', groups: [{ name: '甲' }], sids: [T2] }); assert.strictEqual(made.status, 200); const gid = made.json.ids[0];
+    const l = (await get('/api/sessions')).json, s = l.sessions.find((x) => x.sessionId === T2); assert.deepStrictEqual([l.groups, s.grp, s.grpOwn], [[{ id: gid, name: '甲', folders: [] }], gid, true]);
+    assert.strictEqual((await post('/api/groups', { op: 'put', sids: [T2], to: 'none-such' })).status, 404);
+    assert.deepStrictEqual((await post('/api/groups', { op: 'del', id: gid })).json, { ok: true, groups: [], ids: [] });
+    assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).grp, undefined); }
   // pinned: on the list as such, and off again
   assert.strictEqual((await post('/api/pin', { sessionId: 'zz', pinned: true })).status, 400);
   assert.strictEqual((await post('/api/pin', { sessionId: T2 })).status, 400, 'neither said: not taken as off');
