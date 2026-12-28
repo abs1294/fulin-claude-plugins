@@ -1682,7 +1682,8 @@ function createServer(token, port, deps = {}) {
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); s.access = channels.accessFor ? channels.accessFor(c) : ''; s.accessSource = channels.accessSourceFor ? channels.accessSourceFor(c) : ''; s.accessDetail = channels.accessDetailFor ? channels.accessDetailFor(c) : null; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { if (c.proc && c.accountId && !isTurnProvider(c.provider)) s.accountId = c.accountId;   /* the Claude account its process runs under now; none running: the next message takes the one in use */
+          s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); s.access = channels.accessFor ? channels.accessFor(c) : ''; s.accessSource = channels.accessSourceFor ? channels.accessSourceFor(c) : ''; s.accessDetail = channels.accessDetailFor ? channels.accessDetailFor(c) : null; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)
@@ -1690,7 +1691,8 @@ function createServer(token, port, deps = {}) {
         // down, a clash made its own - review 2026-12-01)
         { let code = ''; try { code = Codes.kept(config.value, s.sessionId, config.setValue); } catch (e) {} if (code) s.code = code; }
         // When you last said something in it: what the left list is ordered by (lib/past.js saidAtOf; after the first look only what was added to the transcript is read).
-        try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) { const d = Past.saidOf(f); s.saidAt = d.at; if (d.text) s.lastUser = d.text; } } catch (e) {}
+        try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) { if (!s.modelSeen && !isTurnProvider(s.provider)) s.modelSeen = S.lastModel(f);   // (a terminal's, or one from before the board wrote it down)
+          const d = Past.saidOf(f); s.saidAt = d.at; if (d.text) s.lastUser = d.text; } } catch (e) {}
         // opened by the board itself; nothing said in it since but what it was opened with: those words are not yours
         { const o = opened[s.sessionId] || (s.secretary ? { by: 'line' } : null); if (o && o.by) { s.openedBy = { by: o.by, name: o.name || '', at: o.at || 0 }; if (s.saidAt && Math.abs(s.saidAt - o.at) < 60000) s.saidByBoard = true; } }
         // The line under the name: the latest thing you said - from the transcript (above), the same reading as when you

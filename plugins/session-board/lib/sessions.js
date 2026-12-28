@@ -178,6 +178,30 @@ function lastTurnAt(file, CAP = 4 * 1024 * 1024) {
   return at;
 }
 
+// The model of the newest reply in it ('' = none found): what a conversation runs on, where no process of the board's says
+// so (a terminal's). Asked for every conversation at each list, so only the end is read, and only when the file changed.
+const modelCache = new Map();
+function lastModel(file) {
+  let st; try { st = fs.statSync(file); } catch (e) { return ''; }
+  const c = modelCache.get(file); if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.model;
+  let model = '', fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    for (const cap of c ? [256 * 1024] : [256 * 1024, 4 * 1024 * 1024]) {   // (further back the first time only)
+      const n = Math.min(st.size, cap), b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, st.size - n);
+      for (let i = b.lastIndexOf('"type":"assistant"'); i >= 0 && !model; i = i ? b.lastIndexOf('"type":"assistant"', i - 1) : -1) {
+        const s = b.lastIndexOf(10, i) + 1; let e = b.indexOf(10, i); if (e < 0) e = n;
+        try { const j = JSON.parse(b.toString('utf8', s, e)); if (j.type === 'assistant' && j.message && typeof j.message.model === 'string' && j.message.model !== '<synthetic>') model = j.message.model.slice(0, 80); } catch (x) {}
+      }
+      if (model || n === st.size) break;
+    }
+  } catch (e) {} finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
+  if (!model && c && st.size >= c.size) model = c.model;
+  if (modelCache.size > 500) modelCache.delete(modelCache.keys().next().value);
+  modelCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, model });
+  return model;
+}
+
 const transcriptCache = new Map();
 const transcriptMiss = new Map();
 function findTranscript(sid, cwd, projectsDir) {
@@ -402,6 +426,6 @@ function buildSessions(opts = {}, now = Date.now()) {
 }
 
 module.exports = {
-  DEFAULTS, STALE_MS, sidKey, encodeCwd, pidAlive, readRegistry, lastTitles, cachedTitles, primeTitles, setCodes, lastTurnAt, clearedAt,
+  DEFAULTS, STALE_MS, sidKey, encodeCwd, pidAlive, readRegistry, lastTitles, cachedTitles, primeTitles, setCodes, lastTurnAt, lastModel, clearedAt,
   findTranscript, readSummary, lastMessages, gitBranch, groupOf, groupUnknown, WRITING_MS, compareSessions, buildSessions,
 };

@@ -296,7 +296,10 @@
   .item .m .by.prov.codex { --c: var(--green); }
   .item .m .by.prov.copilot { --c: var(--accent); }
   .item .m .by.auto { background: #7650BE; color: #fff; }
+  .item .m .by.model { max-width: 11em; overflow: hidden; text-overflow: ellipsis; }   /* a long name leaves the state its room; whole in the hover text and the heading */
+  .item .m .by.offq.offq, .head .who .offq { --c: var(--amber); }   /* run by another than the relay queue's current position (queueDiff) */
   .item .m:has(.by) { line-height: 20px; }
+  .head .who > .offq { width: fit-content; margin-top: 2px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-m); background: color-mix(in srgb, var(--c) 16%, var(--bg)); color: var(--c); max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
   .item .m .fold { font-weight: 600; color: var(--ink); opacity: .75; }
   .group.flat { margin-top: 6px; }
   /* the pin: under the dot (asked 2026-12-01) - shown when pinned; an empty place that shows it while the pointer is on the row */
@@ -4599,6 +4602,29 @@ const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', 
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
 const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : s.provider === 'gemini' ? ['Gemini', 'term'] : s.provider === 'antigravity' ? ['Antigravity', 'term'] : s.provider && s.provider !== 'claude' ? [String(s.provider), 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11). Each provider is named (Antigravity as Gemini's label is: the neutral grey, 2026-12-27); one this page does not know wears its own id, not the label of a Claude or terminal row
+// Which model runs it now, said by its name (asked 2026-12-28: 「直接標給我現在是甚麼ai模型」): the one picked for it when its
+// process has not run on it yet, else the one its process or its newest reply named; '' = not known yet
+function modelOf(s) {
+  if (!s) return '';
+  const seen = s.modelSeen || '';
+  if (otherProv(s.provider)) return seen === 'auto' ? '自動選模型' : seen;
+  return s.model && !seen.toLowerCase().includes(String(s.model).toLowerCase()) ? modelName(s.model) : seen ? modelName(seen) : '';
+}
+const runsOn = (s) => [otherProv(s.provider) ? provWord(s.provider) : '', modelOf(s)].filter(Boolean).join(' ') || 'Claude';   // 'Opus 5.5', 'Codex gpt-x', 'Claude' (nothing replied yet)
+// Run by another than the one the relay queue is at now (asked the same day): its model's label is amber then, and the words
+// say both. The queue holds providers and Claude accounts, not models, so that is what is compared: another provider; or both
+// Claude, and its process still runs under another account (s.accountId: there only while one runs - the next message moves it
+// over). null: the same, handed over already, or not known. A terminal's Claude account is not known: provider only.
+function queueDiff(s) {
+  if (!s || s.handedOff) return null;
+  const at = quotaQueue(sideQuotaData || {}).find((i) => i.current); if (!at) return null;
+  const p = s.provider || 'claude', to = at.display || provWord(at.provider);
+  if (p !== at.provider) return { why: '現在用 ' + runsOn(s) + '，新對話會用 ' + to };
+  if (p !== 'claude' || !s.accountId || s.accountId === at.accountId) return null;
+  const acc = ((sideQuotaData || {}).accounts || []).find((x) => x.id === s.accountId);
+  return { why: '現在用「' + (acc ? acc.name : '另一個帳號') + '」的 ' + runsOn(s) + '，下一則訊息換成「' + (at.label || to) + '」' };
+}
+const queueDiffKey = (s) => { const d = queueDiff(s); return (s ? runsOn(s) : '') + (d ? '|' + d.why : ''); };
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 // The list's own filter (asked 2026-12-25: 97 conversations, the ones waiting found by eye): what is typed is looked for
 // in each one's name, folder and last words - what the list has; the hidden ones too, a search that left them out was
@@ -4752,6 +4778,8 @@ function tickList() {
     const stuckWhy = stuck ? '顯示執行中，但已經 ' + Math.round((now - Math.max(s.activeAt, s.since || 0)) / 60000) + ' 分鐘沒有任何動靜。可能卡住了，也可能只是在跑很久的指令' : '';
     // folder first (in its own element, so that it stands out from the state after it)
     m.textContent = ''; { const [w, c] = rowTag(s); if (w) m.append(el('span', 'by ' + c, w)); }
+    const off = queueDiff(s), md = s && !s.handedOff ? modelOf(s) || (otherProv(s.provider) ? '' : 'Claude') : '';
+    if (md) m.append(el('span', 'by model' + (off ? ' offq' : ''), md)); else if (off && m.querySelector('.by')) m.querySelector('.by').classList.add('offq');
     if (m.dataset.folder) m.append(el('b', 'fold', m.dataset.folder), ' · ');
     // The time is when YOU last spoke in it - what the list is ordered by - so that the order can be read off the rows.
     // (How long it has been in its present state is in the hover text. Never spoke in it: that time is shown instead.)
@@ -4762,7 +4790,7 @@ function tickList() {
     // may be stuck. The line of what you said keeps its own: all of what you said.
     const t = b.querySelector('.t');
     b.title = [(t && t.textContent) || '', m.dataset.cwd || '', m.dataset.label + (openedWord(s) ? '' : rowTag(s)[0] ? '（' + rowTag(s)[0] + '）' : '') + (held === '剛剛' ? '：剛剛開始' : '：已經 ' + held) + (said ? '\n你最後一次說話：' + new Date(said).toLocaleString('zh-TW', { hour12: false }) : '')].filter(Boolean).join('\n')
-      + [openedWhy(s), stuckWhy, b.dataset.hidWhy || ''].filter(Boolean).map((x) => '\n\n' + x).join('');
+      + [off ? off.why : s ? '現在用 ' + runsOn(s) : '', openedWhy(s), stuckWhy, b.dataset.hidWhy || ''].filter(Boolean).map((x) => '\n\n' + x).join('');
     m.removeAttribute('title');
   }
 }
@@ -8291,7 +8319,7 @@ function fillOffice(yours) {
   const base = pastItems.filter((x) => officeTemp || officeQ || !isTempDir(x.cwd));   // run in a temporary folder (tests, throw-away runs): set aside unless asked for; a search looks at them too
   const inWhen = (WHEN.find((w) => w[0] === officeWhen) || WHEN[0])[2];
   const allOld = base.filter((x) => inWhen(x.at));
-  const shape = JSON.stringify([allOpen.map((x) => [x.s.sessionId, x.st, x.s.title, x.s.lastUser, x.s.cwd, onSchedule(x.s) && cronNext(x.s)]), officeFilter, officeQ, officeWhen, officeTemp, officePast ? officePast.stamp : 0, pending, keep.restorable.length, keep.closed.length]);
+  const shape = JSON.stringify([allOpen.map((x) => [x.s.sessionId, x.st, x.s.title, x.s.lastUser, x.s.cwd, onSchedule(x.s) && cronNext(x.s), queueDiffKey(x.s)]), officeFilter, officeQ, officeWhen, officeTemp, officePast ? officePast.stamp : 0, pending, keep.restorable.length, keep.closed.length]);
   const pshape = shape + '|' + JSON.stringify([prefs().officeFavorites, prefs().officeOrder, prefs().officeCollapseOthers]);
   // yours: true - your own doing, drawn now; 'search' - wanted even while something is searched for (a room's facts the first
   // time), but not under a press or a drag (a pressed button drawn away loses its click - review 2026-12-01)
@@ -8417,11 +8445,11 @@ function fillOffice(yours) {
       const face = el('span', 'face', initials(o.title)); face.append(el('i')); face.setAttribute('aria-hidden', 'true');
       const mid = el('span');
       const since = st === 'stuck' ? Math.max(o.activeAt, o.since || 0) : o.since;
-      const line = el('span', 'ds'); line.dataset.since = String(since || now); line.dataset.text = (q ? offMark(o) : '') + (q && saidIn[o.sessionId] ? hitText(saidIn[o.sessionId]) + ' · ' : '') + (o.owner === 'board' ? '看板 · ' : '終端機 · ') + (st === 'stuck' ? '沒有動靜已 ' : ''); line.textContent = line.dataset.text + ago(now - Number(line.dataset.since));
+      const line = el('span', 'ds'); line.dataset.since = String(since || now); line.dataset.text = (q ? offMark(o) : '') + (q && saidIn[o.sessionId] ? hitText(saidIn[o.sessionId]) + ' · ' : '') + (o.owner === 'board' ? '看板 · ' : '終端機 · ') + runsOn(o) + ' · ' + (st === 'stuck' ? '沒有動靜已 ' : ''); line.textContent = line.dataset.text + ago(now - Number(line.dataset.since));
       const t = el('span', 'dt', o.title || '(沒有標題)'); t.style.display = 'block'; line.style.display = 'block';
       mid.append(t, line); mid.style.minWidth = '0';
       d.append(face, mid, el('span', 'tag', sch ? statusText(o) : DESK[st]));
-      d.title = (o.title || '') + (o.lastUser ? '\n你：' + o.lastUser : '');
+      d.title = (o.title || '') + (o.lastUser ? '\n你：' + o.lastUser : '') + (queueDiff(o) ? '\n\n' + queueDiff(o).why : '');
       d.addEventListener('click', () => openChat(o.sessionId));
       desks.append(d);
     }
@@ -11758,7 +11786,7 @@ function headState() {
 }
 let headDrawn = '';   // what it was drawn with: a step refused or answered, a turn over, a schedule's next time - drawn again when it is something else (poll)
 function drawHeadNow() {
-  headDrawn = headState().join('|');
+  headDrawn = headState().join('|') + queueDiffKey(cur());
   const s = cur(), head = $('head');
   if (!head) return;
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
@@ -11774,7 +11802,8 @@ function drawHeadNow() {
   const st = liveOrListed();
   const sub = el('div', 's');
   const b = el('b', ...headState());
-  sub.append(b, ' · ' + (otherProv(s.provider) ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  const off = queueDiff(s), offTag = off ? el('div', 'offq', off.why) : null;
+  sub.append(b, ' · ' + runsOn(s) + ' · ' + (otherProv(s.provider) ? '在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
   if (s.owner === 'board' && otherProv(s.provider)) {   // (any provider but Claude: Claude's own modes are never said of another's conversation)
@@ -11797,6 +11826,7 @@ function drawHeadNow() {
     who.append(titled(s), line);
   } else
   who.append(titled(s), sub);
+  if (offTag) who.append(offTag);   // a line of its own: beside the state it left 53px of it (measured at 1300 wide)
   head.append(back, who);
   // On a phone the heading is one row - back, the name, "⋯" (as the Claude app has it): the buttons below go into the
   // menu "⋯" opens (headActsMenu, at the end). On a wider screen "⋯" is not shown and the buttons are in the row.
@@ -12198,7 +12228,8 @@ const sentOnce = new Set();    // conversations whose first message has gone out
 const roleLists = new Map();   // sessionId -> [{name, from}]
 let modelNow = {};   // the model and effort of the open conversation's newest reply (set by the stats line)
 // 'claude-opus-5-5' -> 'Opus 5.5'; an alias -> its name
-const modelName = (m) => ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' })[String(m).toLowerCase()] || String(m).replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (x) => x.toUpperCase());
+const modelBase = (m) => ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' })[String(m).toLowerCase()] || String(m).replace(/^claude-/, '').replace(/-(\d+)-(\d{1,2})(?!\d).*$/, ' $1.$2').replace(/-(\d+)(-\d{8})?$/, ' $1').replace(/^./, (x) => x.toUpperCase());
+const modelName = (m) => { const x = /^(.*?)\[(\w+)\]$/.exec(String(m)); return x ? modelBase(x[1]) + '（' + x[2].toUpperCase() + '）' : modelBase(m); };   // 'claude-opus-5[1m]': Opus 5（1M）, the size of context asked for said with it
 // The small window for a conversation's model and effort.
 // preset: a choice made already (換回 …) - picked when it opens, and set on closing like one picked by hand
 function modelPop(anchor, s, preset) {
@@ -13710,7 +13741,7 @@ function drawRail(all) {
   const rows = all.filter((s) => !s.hidden).sort((a, b) => (b.saidAt || 0) - (a.saidAt || 0) || (b.since || 0) - (a.since || 0)).map((s) => [s, deskState(s, now)]).filter(([s, k]) => s.group === 'yours' || k === 'wait' || k === 'stuck')   // the list's "waiting for you" (the tab's count), and maybe stuck
     .map(([s, k]) => [s, k === 'stuck' ? 'stuck' : k !== 'wait' && onSchedule(s) ? 'sched' : reviewOf(s) && k !== 'wait' ? 'done' : 'wait']);   // in the list's colours: amber waits for you, blue is done for you to look at, red may be stuck
   // the state is in the shape too: it moves with the clock (a quiet session turns "maybe stuck"), not only with the list
-  const shape = rows.map(([s, k]) => s.sessionId + k + (k === 'sched' ? cronNext(s) : '') + s.title).join('|') + '#' + active;
+  const shape = rows.map(([s, k]) => s.sessionId + k + (k === 'sched' ? cronNext(s) : '') + s.title + queueDiffKey(s)).join('|') + '#' + active;
   if (box.dataset.shape === shape) return;
   box.dataset.shape = shape; box.textContent = '';
   for (const [s, k] of rows) {
@@ -13718,7 +13749,7 @@ function drawRail(all) {
     const b = el('button', 'rail-t ' + k + (s.sessionId === active ? ' on' : ''));
     b.type = 'button'; b.dataset.sid = s.sessionId;
     const face = el('span', 'face', faceInitials(name)); face.append(el('i')); b.append(face);
-    const tip = name + '\n' + (s.folder || '(沒有資料夾)') + ' · ' + statusText(s) + (openedWord(s) ? ' · ' + openedWord(s) : '');
+    const tip = name + '\n' + (s.folder || '(沒有資料夾)') + ' · ' + statusText(s) + (openedWord(s) ? ' · ' + openedWord(s) : '') + ' · ' + runsOn(s);
     b.title = tip; b.setAttribute('aria-label', tip.replace('\n', '，'));
     b.addEventListener('click', () => openChat(s.sessionId));
     box.append(b);
@@ -18539,7 +18570,16 @@ function relayCheck(q) {
       say(due.from.resetsAt ? '好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切' : '好，額度回來之前不再提醒；額度卡的 ⇄ 隨時可以手動切');
     }]]);
 }
+// The marks that go by the queue's position (queueDiff), drawn again when it moves: at once, not at the next poll
+let queueAt = '';
+function queueMarks() {
+  const at = quotaQueue(sideQuotaData || {}).find((i) => i.current), key = at ? at.id + '|' + at.display : '';
+  if (key === queueAt) return;
+  queueAt = key; tickList();
+  if (view === 'chat' && cur()) drawHead(); else if (view === 'office') fillOffice();
+}
 function drawSideQuota() {
+  queueMarks();
   // the switcher open: leave the card as it is - the poll redraws it every few seconds, and a popover
   // taken away mid-choice (the phone's copy in 更多 included) cannot be answered (2026-12-11)
   if (document.querySelector('.acct-pop')) return;
@@ -18811,7 +18851,7 @@ async function poll() {
       if (s && s.owner === 'terminal') { drawHead(); loadHistory(false); }
       if (s && beats % 2 === 0) loadStats(s.sessionId);   // every 6 seconds: this is also where a terminal session's running subagents come from
       if (!s) { drawHead(); drawFoot(); }
-      else if (headState().join('|') !== headDrawn) drawHead();
+      else if (headState().join('|') + queueDiffKey(s) !== headDrawn) drawHead();
     } else if (view === 'home') {
       // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.
