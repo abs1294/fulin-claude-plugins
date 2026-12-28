@@ -2,8 +2,8 @@
 const { tmpDir, inTmpDir, freePort } = require('./_tmp');
 // node --test plugins/session-board/tests/queue-mark.test.js
 // A conversation run by another than the one the relay queue is at now is marked (asked 2026-12-28: 「目前執行中的模型若與接力佇列不同
-// 要有標示」, 「直接標給我現在是甚麼ai模型」): every conversation is labelled with its model, in amber when it is not the
-// queue's, and the heading says both; the mark is gone at once when the queue is switched. Read off the page in a real browser - headless, no window - over a made-up home; no program is started.
+// 要有標示」, 「直接標給我現在是甚麼ai模型」, 「不需要連哪一家一起寫而且只要不等於接力佇列的才要寫」): its model's name is
+// written, and only that; one that is the queue's own has nothing written, and it goes at once when the queue is switched. Read off the page in a real browser - headless, no window - over a made-up home; no program is started.
 const fs = require('fs'), path = require('path');
 const SB = path.join(__dirname, '..');
 const HOME = tmpDir('session-board-queuemark-');
@@ -64,46 +64,47 @@ for (const view of [{ name: 'desktop', w: 1300 }, { name: 'phone', w: 390, touch
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => { if (!/ResizeObserver loop/.test(String(e))) errs.push(String(e)); });
     const goTo = async (sid) => { await p.goto('about:blank'); await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + sid, { waitUntil: 'domcontentloaded' });
       await p.waitForFunction(() => document.querySelector('#foot textarea') && sideQuotaData && document.querySelector('#head .who .s'), null, { timeout: 20000 }); };
-    const tags = () => p.evaluate((ids) => ids.map((id) => [...document.querySelectorAll('#list .item[data-sid="' + id + '"] .by')].map((x) => x.textContent + (x.classList.contains('offq') ? '!' : '')).join('|')), [KID, XID, HID]);
-    const head = () => p.evaluate(() => { const x = document.querySelector('#head .offq'); if (!x) return null; const r = x.getBoundingClientRect(); return { text: x.textContent, cut: x.scrollWidth > x.clientWidth + 1, out: r.right > document.documentElement.clientWidth + 1 || r.width < 1, wide: document.documentElement.scrollWidth - document.documentElement.clientWidth }; });
+    const tags = () => p.evaluate((ids) => ids.map((id) => [...document.querySelectorAll('#list .item[data-sid="' + id + '"] .by')].map((x) => x.textContent).join('|')), [KID, XID, HID]);
+    const head = () => p.evaluate(() => ({ text: document.querySelector('#head .who .s').textContent, lines: document.querySelectorAll('#head .who > *').length, wide: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
     const switchTo = async (id) => { const r = await p.evaluate(async (i) => { const x = await api('/api/accounts', { switchItem: i }); sideQuotaData = Object.assign({}, sideQuotaData, x.data); drawSideQuota(); return x.ok || JSON.stringify(x.data).slice(0, 300); }, id); assert.strictEqual(r, true, 'switched to ' + id); };
 
     // the queue on Claude: the Codex one is marked, Claude's and the one handed over are not
     await goTo(XID);
-    assert.deepStrictEqual(await tags(), ['Opus 5.5', 'Codex|made-up-codex-1!', '已交接']);
+    assert.deepStrictEqual(await tags(), ['', 'made-up-codex-1', '已交接']);
     let h = await head();
-    assert.strictEqual(h.text, '現在用 Codex made-up-codex-1，新對話會用 Claude · 預設帳號');
-    assert.ok(!h.cut && !h.out && h.wide <= 1, 'said whole, inside the window: ' + JSON.stringify(h));
+    assert.match(h.text, /^閒置 · made-up-codex-1 · 在看板裡 · /); assert.ok(h.lines === 2 && h.wide <= 1, JSON.stringify(h));
     if (!view.touch) {
-      const row = await p.evaluate((id) => { const x = document.querySelector('#list .item[data-sid="' + id + '"]'), k = x.querySelector('.offq'), r = k.getBoundingClientRect(), i = x.getBoundingClientRect(), a = getComputedStyle(k), n = getComputedStyle(k.previousElementSibling); return { inside: r.width > 0 && r.right <= i.right, other: a.color !== n.color, title: x.title }; }, XID);
-      assert.ok(row.inside && row.other, 'seen on the row, in a colour of its own: ' + JSON.stringify(row)); assert.match(row.title, /現在用 Codex made-up-codex-1，新對話會用 Claude · 預設帳號/);
+      const row = await p.evaluate((id) => { const x = document.querySelector('#list .item[data-sid="' + id + '"]'), k = x.querySelector('.model'), r = k.getBoundingClientRect(), i = x.getBoundingClientRect(), a = getComputedStyle(k), n = getComputedStyle(x.querySelector('.m')); return { inside: r.width > 0 && r.right <= i.right, other: a.color !== n.color, title: x.title }; }, XID);
+      assert.ok(row.inside && row.other, 'seen on the row, in a colour of its own: ' + JSON.stringify(row)); assert.match(row.title, /現在用 made-up-codex-1，新對話會用 Claude · 預設帳號/);
     }
-    // no model known: the provider's own label is the amber one, in its colour and not only by its class; Copilot's 'auto' in words
-    const colour = (id, sel) => p.evaluate(([i, q]) => getComputedStyle(document.querySelector('#list .item[data-sid="' + i + '"] ' + q)).color, [id, sel]);
+    // no model known: whose it is; Copilot's 'auto' in words
     const words = (id) => p.evaluate((i) => [...document.querySelectorAll('#list .item[data-sid="' + i + '"] .by')].map((x) => x.textContent), id);
-    assert.deepStrictEqual(await words(UID), ['Codex']); assert.strictEqual(await colour(UID, '.by'), await colour(XID, '.model'), 'amber');
-    assert.deepStrictEqual(await words(PID), ['Copilot', '自動選模型']);
+    assert.deepStrictEqual(await words(UID), ['Codex']); assert.deepStrictEqual(await words(PID), ['自動選模型']);
     if (!view.touch) assert.ok(await p.evaluate((i) => { const m = document.querySelector('#list .item[data-sid="' + i + '"] .m'), k = m.querySelector('.model').getBoundingClientRect(), g = m.querySelector('.fold').getBoundingClientRect(), b = m.getBoundingClientRect(); return k.width < 160 && g.right < b.right; }, LID), 'a long name leaves room for what stands after it');
     assert.deepStrictEqual(await p.evaluate(() => ['claude-opus-5[1m]', 'claude-opus-5-5[1m]', 'claude-haiku-4-5-20251001', 'claude-opus-4-20250514', 'opus'].map(modelName)), ['Opus 5（1M）', 'Opus 5.5（1M）', 'Haiku 4.5', 'Opus 4', 'Opus']);
+    // the folded rail's hover text by the same rule
+    const tips = await p.evaluate((ids) => ids.map((id) => { const o = sessions.find((x) => x.sessionId === id), was = o.group; o.group = 'yours'; drawRail(sessions); const b = document.querySelector('#railList [data-sid="' + id + '"]'), tip = b ? b.title : null; o.group = was; return tip; }), [XID, KID]);
+    assert.match(tips[0], / · made-up-codex-1$/); assert.doesNotMatch(tips[1], /Opus/);
     // the queue switched to Codex: at once the other way round
     await switchTo('codex:plus');
-    assert.deepStrictEqual(await tags(), ['Opus 5.5!', 'Codex|made-up-codex-1', '已交接']); assert.strictEqual(await head(), null, 'the heading too, without a poll');
+    assert.deepStrictEqual(await tags(), ['Opus 5.5', '', '已交接']); assert.match((await head()).text, /^閒置 · 在看板裡 · /, 'the heading too, without a poll');
     await goTo(KID);
-    h = await head(); assert.strictEqual(h.text, '現在用 Opus 5.5，新對話會用 Codex · Plus'); assert.ok(!h.cut && !h.out && h.wide <= 1, JSON.stringify(h));
+    h = await head(); assert.match(h.text, / · Opus 5\.5 · 在看板裡 · /);
     // the office says it as well
     await p.evaluate(() => drawOffice());
     await p.waitForFunction((id) => document.querySelector('.desk[data-sid="' + id + '"] .ds'), KID, { timeout: 10000 });
     const desk = (id) => p.evaluate((i) => document.querySelector('.desk[data-sid="' + i + '"] .ds').textContent, id);
-    assert.match(await desk(KID), /看板 · Opus 5\.5 · /); assert.match(await desk(XID), /看板 · Codex made-up-codex-1 · /);
+    assert.match(await desk(KID), /看板 · Opus 5\.5 · /); assert.match(await desk(XID), /^看板 · (?!made-up)/);
     // both Claude: marked only while its process still runs under the other account
     await switchTo('claude:acc2');
     const c = channels.get(KID); c.proc = { pid: 0, kill() {}, stdin: { end() {}, write() {} } }; c.accountId = 'default';
     await goTo(KID);
-    await p.waitForFunction((id) => !!document.querySelector('#list .item[data-sid="' + id + '"] .offq'), KID, { timeout: 10000 });
-    h = await head(); assert.strictEqual(h.text, '現在用「預設帳號」的 Opus 5.5，下一則訊息換成「公司帳號」'); assert.ok(!h.cut && !h.out && h.wide <= 1, JSON.stringify(h));
+    await p.waitForFunction((id) => !!document.querySelector('#list .item[data-sid="' + id + '"] .model'), KID, { timeout: 10000 });
+    h = await head(); assert.match(h.text, / · Opus 5\.5 · 在看板裡 · /);
+    assert.match(await p.evaluate((i) => document.querySelector('#list .item[data-sid="' + i + '"]').title, KID), /現在用「預設帳號」的 Opus 5\.5，下一則訊息換成「公司帳號」/);
     c.accountId = 'acc2'; await goTo(KID);
-    await p.waitForFunction((id) => { const x = document.querySelector('#list .item[data-sid="' + id + '"] .m'); return x && x.textContent && !x.querySelector('.offq'); }, KID, { timeout: 10000 });   // (the board keeps its list for a second)
-    await p.waitForFunction(() => !document.querySelector('#head .offq'), null, { timeout: 10000 }); assert.strictEqual(await head(), null);
+    await p.waitForFunction((id) => { const x = document.querySelector('#list .item[data-sid="' + id + '"] .m'); return x && x.textContent && !x.querySelector('.model'); }, KID, { timeout: 10000 });   // (the board keeps its list for a second)
+    await p.waitForFunction(() => !/Opus/.test(document.querySelector('#head .who .s').textContent), null, { timeout: 10000 });
     c.proc = null;
     await switchTo('claude:default');
     assert.deepStrictEqual(errs, [], 'no page errors');

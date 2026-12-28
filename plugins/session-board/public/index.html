@@ -293,13 +293,10 @@
   /* where it is open, or what opened it: a coloured label, not words (asked 2026-11-23). Opened by the board itself: filled,
      in a colour no state uses (amber waits for you, red may be stuck, green runs) */
   .item .m .by { --c: var(--dim); display: inline-block; font-family: var(--sans); font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; margin-right: 6px; border-radius: var(--r-m); vertical-align: top; background: color-mix(in srgb, var(--c) 16%, var(--bg)); color: var(--c); }
-  .item .m .by.prov.codex { --c: var(--green); }
-  .item .m .by.prov.copilot { --c: var(--accent); }
   .item .m .by.auto { background: #7650BE; color: #fff; }
   .item .m .by.model { max-width: 11em; overflow: hidden; text-overflow: ellipsis; }   /* a long name leaves the state its room; whole in the hover text and the heading */
-  .item .m .by.offq.offq, .head .who .offq { --c: var(--amber); }   /* run by another than the relay queue's current position (queueDiff) */
+  .item .m .by.model { --c: var(--amber); }   /* only on one run by another than the relay queue's current position (offModel) */
   .item .m:has(.by) { line-height: 20px; }
-  .head .who > .offq { width: fit-content; margin-top: 2px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-m); background: color-mix(in srgb, var(--c) 16%, var(--bg)); color: var(--c); max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
   .item .m .fold { font-weight: 600; color: var(--ink); opacity: .75; }
   .group.flat { margin-top: 6px; }
   /* the pin: under the dot (asked 2026-12-01) - shown when pinned; an empty place that shows it while the pointer is on the row */
@@ -4601,7 +4598,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : s.provider === 'gemini' ? ['Gemini', 'term'] : s.provider === 'antigravity' ? ['Antigravity', 'term'] : s.provider && s.provider !== 'claude' ? [String(s.provider), 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11). Each provider is named (Antigravity as Gemini's label is: the neutral grey, 2026-12-27); one this page does not know wears its own id, not the label of a Claude or terminal row
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // 已交接: handed to another provider, kept on the board (2026-12-11). Which provider runs it is not said here (2026-12-28: 「不需要連哪一家一起寫」): its model is, when it is not the queue's (offModel)
 // Which model runs it now, said by its name (asked 2026-12-28: 「直接標給我現在是甚麼ai模型」): the one picked for it when its
 // process has not run on it yet, else the one its process or its newest reply named; '' = not known yet
 function modelOf(s) {
@@ -4610,9 +4607,8 @@ function modelOf(s) {
   if (otherProv(s.provider)) return seen === 'auto' ? '自動選模型' : seen;
   return s.model && !seen.toLowerCase().includes(String(s.model).toLowerCase()) ? modelName(s.model) : seen ? modelName(seen) : '';
 }
-const runsOn = (s) => [otherProv(s.provider) ? provWord(s.provider) : '', modelOf(s)].filter(Boolean).join(' ') || 'Claude';   // 'Opus 5.5', 'Codex gpt-x', 'Claude' (nothing replied yet)
-// Run by another than the one the relay queue is at now (asked the same day): its model's label is amber then, and the words
-// say both. The queue holds providers and Claude accounts, not models, so that is what is compared: another provider; or both
+const runsOn = (s) => modelOf(s) || provWord(s.provider);   // 'Opus 5.5', 'gpt-x'; the model not known yet: whose it is, there is nothing else to say
+// Run by another than the one the relay queue is at now (asked the same day): only then is its model written (offModel). The queue holds providers and Claude accounts, not models, so that is what is compared: another provider; or both
 // Claude, and its process still runs under another account (s.accountId: there only while one runs - the next message moves it
 // over). null: the same, handed over already, or not known. A terminal's Claude account is not known: provider only.
 function queueDiff(s) {
@@ -4624,7 +4620,8 @@ function queueDiff(s) {
   const acc = ((sideQuotaData || {}).accounts || []).find((x) => x.id === s.accountId);
   return { why: '現在用「' + (acc ? acc.name : '另一個帳號') + '」的 ' + runsOn(s) + '，下一則訊息換成「' + (at.label || to) + '」' };
 }
-const queueDiffKey = (s) => { const d = queueDiff(s); return (s ? runsOn(s) : '') + (d ? '|' + d.why : ''); };
+const offModel = (s) => (queueDiff(s) ? runsOn(s) : '');   // what the list, the heading and the office write; '' = the queue's own: nothing
+const queueDiffKey = (s) => { const d = queueDiff(s); return d ? '|' + runsOn(s) + '|' + d.why : ''; };
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 // The list's own filter (asked 2026-12-25: 97 conversations, the ones waiting found by eye): what is typed is looked for
 // in each one's name, folder and last words - what the list has; the hidden ones too, a search that left them out was
@@ -4778,8 +4775,7 @@ function tickList() {
     const stuckWhy = stuck ? '顯示執行中，但已經 ' + Math.round((now - Math.max(s.activeAt, s.since || 0)) / 60000) + ' 分鐘沒有任何動靜。可能卡住了，也可能只是在跑很久的指令' : '';
     // folder first (in its own element, so that it stands out from the state after it)
     m.textContent = ''; { const [w, c] = rowTag(s); if (w) m.append(el('span', 'by ' + c, w)); }
-    const off = queueDiff(s), md = s && !s.handedOff ? modelOf(s) || (otherProv(s.provider) ? '' : 'Claude') : '';
-    if (md) m.append(el('span', 'by model' + (off ? ' offq' : ''), md)); else if (off && m.querySelector('.by')) m.querySelector('.by').classList.add('offq');
+    const off = queueDiff(s); if (off) m.append(el('span', 'by model', offModel(s)));
     if (m.dataset.folder) m.append(el('b', 'fold', m.dataset.folder), ' · ');
     // The time is when YOU last spoke in it - what the list is ordered by - so that the order can be read off the rows.
     // (How long it has been in its present state is in the hover text. Never spoke in it: that time is shown instead.)
@@ -4790,7 +4786,7 @@ function tickList() {
     // may be stuck. The line of what you said keeps its own: all of what you said.
     const t = b.querySelector('.t');
     b.title = [(t && t.textContent) || '', m.dataset.cwd || '', m.dataset.label + (openedWord(s) ? '' : rowTag(s)[0] ? '（' + rowTag(s)[0] + '）' : '') + (held === '剛剛' ? '：剛剛開始' : '：已經 ' + held) + (said ? '\n你最後一次說話：' + new Date(said).toLocaleString('zh-TW', { hour12: false }) : '')].filter(Boolean).join('\n')
-      + [off ? off.why : s ? '現在用 ' + runsOn(s) : '', openedWhy(s), stuckWhy, b.dataset.hidWhy || ''].filter(Boolean).map((x) => '\n\n' + x).join('');
+      + [off ? off.why : '', openedWhy(s), stuckWhy, b.dataset.hidWhy || ''].filter(Boolean).map((x) => '\n\n' + x).join('');
     m.removeAttribute('title');
   }
 }
@@ -8445,7 +8441,7 @@ function fillOffice(yours) {
       const face = el('span', 'face', initials(o.title)); face.append(el('i')); face.setAttribute('aria-hidden', 'true');
       const mid = el('span');
       const since = st === 'stuck' ? Math.max(o.activeAt, o.since || 0) : o.since;
-      const line = el('span', 'ds'); line.dataset.since = String(since || now); line.dataset.text = (q ? offMark(o) : '') + (q && saidIn[o.sessionId] ? hitText(saidIn[o.sessionId]) + ' · ' : '') + (o.owner === 'board' ? '看板 · ' : '終端機 · ') + runsOn(o) + ' · ' + (st === 'stuck' ? '沒有動靜已 ' : ''); line.textContent = line.dataset.text + ago(now - Number(line.dataset.since));
+      const line = el('span', 'ds'); line.dataset.since = String(since || now); line.dataset.text = (q ? offMark(o) : '') + (q && saidIn[o.sessionId] ? hitText(saidIn[o.sessionId]) + ' · ' : '') + (o.owner === 'board' ? '看板 · ' : '終端機 · ') + (offModel(o) ? offModel(o) + ' · ' : '') + (st === 'stuck' ? '沒有動靜已 ' : ''); line.textContent = line.dataset.text + ago(now - Number(line.dataset.since));
       const t = el('span', 'dt', o.title || '(沒有標題)'); t.style.display = 'block'; line.style.display = 'block';
       mid.append(t, line); mid.style.minWidth = '0';
       d.append(face, mid, el('span', 'tag', sch ? statusText(o) : DESK[st]));
@@ -11802,8 +11798,8 @@ function drawHeadNow() {
   const st = liveOrListed();
   const sub = el('div', 's');
   const b = el('b', ...headState());
-  const off = queueDiff(s), offTag = off ? el('div', 'offq', off.why) : null;
-  sub.append(b, ' · ' + runsOn(s) + ' · ' + (otherProv(s.provider) ? '在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  const off = offModel(s);
+  sub.append(b, ' · ' + (off ? off + ' · ' : '') + (otherProv(s.provider) ? '在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
   if (s.owner === 'board' && otherProv(s.provider)) {   // (any provider but Claude: Claude's own modes are never said of another's conversation)
@@ -11826,7 +11822,6 @@ function drawHeadNow() {
     who.append(titled(s), line);
   } else
   who.append(titled(s), sub);
-  if (offTag) who.append(offTag);   // a line of its own: beside the state it left 53px of it (measured at 1300 wide)
   head.append(back, who);
   // On a phone the heading is one row - back, the name, "⋯" (as the Claude app has it): the buttons below go into the
   // menu "⋯" opens (headActsMenu, at the end). On a wider screen "⋯" is not shown and the buttons are in the row.
@@ -13749,7 +13744,7 @@ function drawRail(all) {
     const b = el('button', 'rail-t ' + k + (s.sessionId === active ? ' on' : ''));
     b.type = 'button'; b.dataset.sid = s.sessionId;
     const face = el('span', 'face', faceInitials(name)); face.append(el('i')); b.append(face);
-    const tip = name + '\n' + (s.folder || '(沒有資料夾)') + ' · ' + statusText(s) + (openedWord(s) ? ' · ' + openedWord(s) : '') + ' · ' + runsOn(s);
+    const tip = name + '\n' + (s.folder || '(沒有資料夾)') + ' · ' + statusText(s) + (openedWord(s) ? ' · ' + openedWord(s) : '') + (offModel(s) ? ' · ' + offModel(s) : '');
     b.title = tip; b.setAttribute('aria-label', tip.replace('\n', '，'));
     b.addEventListener('click', () => openChat(s.sessionId));
     box.append(b);

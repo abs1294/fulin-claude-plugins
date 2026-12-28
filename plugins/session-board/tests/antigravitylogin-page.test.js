@@ -701,11 +701,11 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     await p.waitForFunction((ids) => ids.every((id) => !!document.querySelector('#list .item[data-sid="' + id + '"] .m')), [KID, AID, NID], { timeout: 20000 });
     await p.waitForFunction((id) => !!document.querySelector('#list .item[data-sid="' + id + '"] .by'), AID, { timeout: 20000 });
     const tg = await tags();
-    assert.deepStrictEqual(tg[1], { word: 'Antigravity', cls: 'by term' }, 'the list says who runs it, in the colour Gemini\'s tag has');
-    assert.deepStrictEqual(tg[2], { word: 'newcomer', cls: 'by term offq' }, 'no model known: its own label is the amber one (not the queue\'s); one the page does not know: its own id, not another provider\'s name');
+    assert.deepStrictEqual(tg[1], { word: 'made-up-model-3', cls: 'by model' }, 'the list says its model: not the one the queue is at');
+    assert.deepStrictEqual(tg[2], { word: 'newcomer', cls: 'by model' }, 'no model known: whose it is; one the page does not know: its own id, not another provider\'s name');
     assert.ok(!tg[0] || !/Antigravity|newcomer|Gemini|Codex|Copilot/.test(tg[0].word), 'Claude\'s own is not tagged as another\'s: ' + JSON.stringify(tg[0]));
     let d = await drawn();
-    assert.match(d.sub, / · Antigravity made-up-model-3 · 在看板裡 · /, 'the heading says who runs it: ' + d.sub);
+    assert.match(d.sub, / · made-up-model-3 · 在看板裡 · /, 'the heading says who runs it: ' + d.sub);
     assert.strictEqual(d.mode, 'Antigravity 授權照它自己的設定，要核准時會在這裡跳授權卡');
     assert.match(d.modeTitle, /授權卡就出現在這個對話裡，只能選「是」（只放行這一步）或「否」/, d.modeTitle);
     assert.doesNotMatch(d.mode + d.modeTitle, /Claude|Codex|Copilot|Gemini/, 'nothing of another provider\'s modes: ' + d.modeTitle);
