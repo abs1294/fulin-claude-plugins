@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // Picking text in a conversation to quote-reply it (public/index.html readingRange): a pick of the last line, dragged
 // past the end of the words into the typing box below, used to show no 「引用回覆」 bar at all (2026-12-10).
 const test = require('node:test');

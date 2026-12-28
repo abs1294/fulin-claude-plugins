@@ -15,7 +15,9 @@
 //            stays down is not hammered.
 //   model    a board conversation whose last line is one model's own limit ("You've hit your Fable limit · resets …
 //            Switch to another model"): it is switched to another model (switchTo, 'opus') and asked to carry on at
-//            once, and you are told. ON unless you turn it off (setting modelSwitch); off, you are only told.
+//            once, and you are told. ON unless you turn it off (setting modelSwitch); off, you are only told. Not when
+//            the one used up is that other model, and at most MAX_MOVES times an hour (2026-12-28: with Opus used up it
+//            was switched to Opus and asked again every 30 seconds, 120 times an hour).
 //
 // What these lines look like was read off real transcripts (2026-11-15): an assistant entry with
 // isApiErrorMessage: true, error: "rate_limit" (or another word), model "<synthetic>", and the text shown to you.
@@ -27,7 +29,7 @@
 // receiver's transcript, ops.peerCheck). A session that is not open is left alone.
 //
 // Each stop is handled once: what was done about it is remembered by the time of its error line, in the board's
-// database (ops.recall / ops.remember), so a board that restarts does not ask a second time.
+// database (ops.recall / ops.remember -> false when not written), so a board that restarts does not ask a second time.
 //
 // ops: sessions(), transcript(session) -> file | '', channels {send}, peer, peerCheck, tell(title, text),
 //      settings() -> {stuck, stuckMinutes, limitResume, errorRetry}, recall() -> state | null, remember(state),
@@ -43,7 +45,10 @@ const LIMIT_STALE_MS = 12 * 3600 * 1000;   // a limit that came back longer ago 
 const ERROR_STALE_MS = 30 * 60 * 1000;
 const CONFIRM_MS = 3 * 60 * 1000;          // how long a message handed to a terminal session may go unseen
 const MAX_ERROR_RETRIES = 3, ERROR_WINDOW_MS = 3600 * 1000;
+const MAX_MOVES = 3;   // switched to another model, an hour
 const LOG_MAX = 40;
+// How often it was done to a session within the hour; the record is made (or begun anew) here, and counted up by the caller
+function tried(all, id, now) { if (!all[id] || now - all[id].since >= ERROR_WINDOW_MS) all[id] = { n: 0, since: now }; return all[id].n; }
 
 const LIMIT_PROMPT = '（看板自動送出）這個 session 剛才因為用量額度用完而停下，現在額度已經重置。請先確認剛才做到哪裡，再接著把沒做完的工作做完；如果其實已經做完了，回一句「已完成」就好。';
 const MODEL_PROMPT = (from, to) => '（看板自動送出）剛才 ' + from + ' 的用量額度用完而停下，這個對話已經改用 ' + to + '。請先確認剛才做到哪裡，再接著把沒做完的工作做完；如果剛才是在回覆我最後那一則，請直接重新回覆它。';
@@ -156,7 +161,10 @@ class Watchdog {
   constructor(ops) { this.ops = ops; this.busy = false; this.ends = new Map(); /* session -> {key, value}: a transcript is read again only when it has changed */ }
 
   settings() { const s = Object.assign({}, DEFAULTS, this.ops.settings ? this.ops.settings() : {}); s.stuckMinutes = Math.min(240, Math.max(2, Number(s.stuckMinutes) || DEFAULTS.stuckMinutes)); return s; }
-  state() { const st = (this.ops.recall && this.ops.recall()) || {}; return { stuck: st.stuck || {}, seen: st.seen || {}, acted: st.acted || {}, retries: st.retries || {}, offline: st.offline || {}, log: Array.isArray(st.log) ? st.log : [] }; }
+  // Written down; not taken (the database held or full): kept here, so that a stop already handled is not handled again at
+  // every round (2026-12-28: one stop, asked to carry on every 30 seconds)
+  save(st) { if (!this.ops.remember) return; let ok = false; try { ok = this.ops.remember(st) !== false; } catch (e) {} this.kept = ok ? null : JSON.parse(JSON.stringify(st)); }
+  state() { const st = this.kept ? JSON.parse(JSON.stringify(this.kept)) : (this.ops.recall && this.ops.recall()) || {}; return { stuck: st.stuck || {}, seen: st.seen || {}, acted: st.acted || {}, retries: st.retries || {}, moves: st.moves || {}, resumes: st.resumes || {}, offline: st.offline || {}, log: Array.isArray(st.log) ? st.log : [] }; }
   log() { return this.state().log; }
 
   endingOf(s) {
@@ -172,18 +180,19 @@ class Watchdog {
   async tick(now = Date.now()) {
     if (this.busy) return;
     this.busy = true;
+    let st = null, before = '', first = false;
     try {
-      const cfg = this.settings(), st = this.state();
+      const cfg = this.settings(); st = this.state();
       // The very first round ever: what already stands stopped is taken as it is and not acted on. Only a stop that
       // happens from now on is handled - switching this on must not send messages into sessions left hours ago.
-      const first = !!this.ops.recall && !this.ops.recall();
-      const before = JSON.stringify(st);
+      first = !!this.ops.recall && !this.kept && !this.ops.recall();
+      before = JSON.stringify(st);
       const note = (s, kind, what) => { st.log.unshift({ at: now, sessionId: s.sessionId, title: nameOf(s), kind, what }); st.log.length = Math.min(st.log.length, LOG_MAX); };
       let about = '';   // the session being looked at: passed along, so the notice can lead back to it
       const tell = (title, text) => { if (this.ops.tell) { try { this.ops.tell(title, text, about); } catch (e) {} } };
       const open = this.ops.sessions().filter((s) => !s.notStarted);
       const ids = new Set(open.map((s) => s.sessionId));
-      for (const k of ['stuck', 'seen', 'acted', 'retries', 'offline']) for (const id of Object.keys(st[k])) if (!ids.has(id)) delete st[k][id];   // closed: forgotten
+      for (const k of ['stuck', 'seen', 'acted', 'retries', 'moves', 'resumes', 'offline']) for (const id of Object.keys(st[k])) if (!ids.has(id)) delete st[k][id];   // closed: forgotten
 
       const openNotice = (n) => { if (this.ops.open) { try { this.ops.open(n); } catch (e) {} } };
       for (const s of open) {
@@ -232,6 +241,13 @@ class Watchdog {
           const to = String(cfg.switchTo || 'opus'), from = e.model || '這個模型', back = e.resetAt ? clock(e.resetAt) : '';
           if (!cfg.modelSwitch) { const t = from + ' 額度用完' + (back ? '（' + back + ' 回來）' : '') + '。自動換模型是關著的。'; note(s, 'limit', t); openNotice({ kind: 'limit', sessionId: id, title: from + ' 額度用完：' + nameOf(s), text: t }); tell(from + ' 額度用完：' + nameOf(s), t); continue; }
           if (s.owner === 'board' && this.ops.channels.setModel) {
+            // the one used up is the one it would be switched to, or it was switched again and again: nothing to switch to
+            const same = ['opus', 'sonnet', 'haiku', 'fable'].some((f) => to.toLowerCase().includes(f) && from.toLowerCase().includes(f)), n = tried(st.moves, id, now);
+            if (same || n >= MAX_MOVES) {
+              const t = from + ' 額度用完' + (back ? '（' + back + ' 回來）' : '') + '。' + (same ? '它就是自動換過去的那個模型，沒有別的可以換' : '一小時內已經自動換過 ' + n + ' 次') + '，看板不再自動送。要現在接著做，請自己換一個模型再請它繼續。';
+              st.acted[id] = { at: e.at, state: 'gaveup' }; note(s, 'limit', t); openNotice({ kind: 'limit', sessionId: id, title: from + ' 額度用完：' + nameOf(s), text: t, update: true }); tell(from + ' 額度用完：' + nameOf(s), t); continue;
+            }
+            st.moves[id].n++;
             const m = this.ops.channels.setModel(id, to);
             const r = m.ok ? this.ops.channels.send(id, MODEL_PROMPT(from, to)) : m;
             if (r && r.ok === false) { st.acted[id] = { at: e.at, state: 'failed' }; note(s, 'limit', '沒有換成 ' + to + '：' + (r.error || '')); tell('沒有換成 ' + to + '：' + nameOf(s), r.error || ''); }
@@ -293,6 +309,10 @@ class Watchdog {
           }
           r.n++; st.retries[id] = r;
         }
+        if (limit) {
+          if (tried(st.resumes, id, now) >= MAX_ERROR_RETRIES) { st.acted[id] = { at: e.at, state: 'gaveup' }; const t = '一小時內已經請它接著做 ' + st.resumes[id].n + ' 次，每次都馬上又用完額度，看板不再自動送。'; note(s, 'limit', t); openNotice({ kind: 'limit', sessionId: id, title: '不再自動接續：' + nameOf(s), text: t, update: true }); tell('不再自動接續：' + nameOf(s), t); continue; }
+          st.resumes[id].n++;
+        }
         // ── ask it to carry on ──
         const text = limit ? LIMIT_PROMPT : ERROR_PROMPT;
         const what = limit ? '額度回來了，已請它接著做' : '已請它再試一次';
@@ -304,13 +324,17 @@ class Watchdog {
         }
         const mark = '#w' + String(e.at).slice(-7);
         st.acted[id] = { at: e.at, state: 'sending', mark, sentAt: now };
-        if (this.ops.remember) this.ops.remember(st);   // written down before the slow part: a restart must not send it twice
+        this.save(st);   // written down before the slow part: a restart must not send it twice
         let p; try { p = await this.ops.peer(s, '【看板自動處理 ' + mark + '】\n' + text, mark); } catch (x) { p = { state: 'failed', note: String((x && x.message) || x).slice(0, 120) }; }
         if (p && p.state === 'sent') { st.acted[id].state = 'sent'; note(s, e.kind, what + '（已送出，等它收下）'); tell((limit ? '額度回來了：' : '再試一次：') + nameOf(s), what + '。'); }
         else { st.acted[id].state = 'failed'; note(s, e.kind, '送不過去：' + ((p && p.note) || '')); tell('沒有接續成：' + nameOf(s), '看板請它接著做的訊息送不過去：' + ((p && p.note) || '') + '。'); }
       }
-      if (this.ops.remember && (first || JSON.stringify(st) !== before)) this.ops.remember(st);
-    } catch (e) { /* one bad round must not stop the next */ } finally { this.busy = false; }
+    } catch (e) { if (first) before = ''; /* one bad round must not stop the next */ } finally {
+      // (also after a round that broke off: what it had sent by then is not sent again. Not the very first: it sends
+      // nothing, and has not yet put down everything that already stood stopped)
+      if (st && before && (first || this.kept || JSON.stringify(st) !== before)) this.save(st);
+      this.busy = false;
+    }
   }
 }
 

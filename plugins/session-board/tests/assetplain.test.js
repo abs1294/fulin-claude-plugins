@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/assetplain.test.js
 // The ledger in the reader's words (2026-12-24, lib/assetplain.js): what is
 // switched off, installed for another project or only steers the Claude

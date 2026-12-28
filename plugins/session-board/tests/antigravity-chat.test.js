@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/antigravity-chat.test.js
 // Antigravity conversations (2026-12-27, the fifth provider): lib/antigravity.js's half of the ACP protocol, and whole
 // turns through Channels with a fake `agy acp`. The fake answers in the shapes measured on agy 1.6.4 (the header of

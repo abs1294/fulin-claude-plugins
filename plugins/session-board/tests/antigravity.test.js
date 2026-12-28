@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/antigravity.test.js
 // Antigravity's CLI (lib/antigravity.js, 2026-12-27): where `agy` is found, and what `agy login --status` says.
 // What the fake output reads is what agy 1.6.4 printed on Windows.

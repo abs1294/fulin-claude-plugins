@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // Phase 2+3 (2026-12-22): Copilot and Gemini members get the board's
 // messaging tool too, so all four providers talk through the board; the
 // timeline names each side's provider from the board's own records.

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // What a Codex MCP step shows of its answer (PR #60 review).
 const test = require('node:test');
 const assert = require('node:assert');

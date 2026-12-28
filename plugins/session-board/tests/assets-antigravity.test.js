@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/assets-antigravity.test.js
 // Antigravity's column of the asset ledger (2026-12-28). Every cell is held to what the board does for Antigravity
 // when it syncs (lib/portability.js) - the same converter, the same trust rule, the same sentences - and no sentence

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/antigravity-portability.test.js
 // Claude's setup converted for Antigravity (0.108.0, 2026-12-27 - "不一樣的地方該改就改啊"): what lib/portability.js
 // writes for provider 'antigravity', and what the hook shim answers agy with. The shapes are the ones agy 1.6.4 was

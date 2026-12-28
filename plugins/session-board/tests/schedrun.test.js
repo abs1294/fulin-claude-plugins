@@ -219,3 +219,14 @@ test('a scheduled health check runs the before-send hook first (review 2026-12-1
   await R.tick(at(2026, 11, 14, 9, 0) + 20000);
   assert.deepStrictEqual(order, [['before', '/harness:review'], ['send', '/harness:review']], 'accounts sync before the review is sent');
 });
+
+test('held by the board\'s own limit: no copy is opened in its place; what you press yourself is not held (2026-12-28)', async () => {
+  const { Runner } = require('../lib/schedrun'), sends = [], kinds = [], notes = [];
+  const store = { addRun: () => 1, updateRun() {}, addNotice: (n) => notes.push(n.kind), setLastDue() {} };
+  const live = { sessionId: 't', owner: 'terminal' }, s = { id: 1, name: 'n', prompt: 'p', target: 'session', sessionId: 't', cwd: __dirname, fallback: 'fork' };
+  const r = new Runner(store, { sessions: () => [live], isDir: () => true, newId: () => 'copy', channels: { get: () => null, create: (c, sid) => ({ sessionId: sid }), send: (sid, t, a, b, c, o) => { sends.push(o); return { ok: true }; } },
+    peer: async (x, t, mark, kind) => { kinds.push(kind); return kind === 'hand' ? { state: 'sent' } : { state: 'failed', note: 'held', capped: true }; } });
+  assert.strictEqual((await r.fire(s, 1)).ok, false); assert.deepStrictEqual([sends, notes], [[], ['failed']]);
+  assert.strictEqual((await r.fire(s, 2, 2, '', true)).ok, true); assert.deepStrictEqual(kinds, ['schedule', 'hand']);
+  await r.fire(Object.assign({}, s, { target: 'folder' }), 3); await r.fire(Object.assign({}, s, { target: 'folder' }), 4, 4, '', true); assert.deepStrictEqual(sends, [{ auto: 'schedule' }, { hand: true }]);
+});

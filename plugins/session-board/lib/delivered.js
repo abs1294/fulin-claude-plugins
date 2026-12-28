@@ -112,13 +112,15 @@ function missed(hits, turnAt, cwd, skip) {
 // ── what the board keeps of each conversation: when it was told, what was asked for, what you pressed ──
 const KEEP = 2000, ASKED = 200, MARKS = 300;
 class Kept {
-  constructor(get, set) { this.get = get; this.set = set; }
+  constructor(get, set) { this.get = get; this.set = set; this.now = new Map(); }   // now: asked in this run of the board, written down or not
   all() { const v = this.get(); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
   of(sid) { const a = this.all(), x = Object.prototype.hasOwnProperty.call(a, sid) ? a[sid] : null, o = x && typeof x === 'object' ? x : {};
-    return { told: Number(o.told) || 0, asked: Array.isArray(o.asked) ? o.asked : [], marks: o.marks && typeof o.marks === 'object' && !Array.isArray(o.marks) ? o.marks : {} }; }
+    return { told: Number(o.told) || 0, asked: [...new Set((Array.isArray(o.asked) ? o.asked : []).concat(this.now.get(sid) || []))], marks: o.marks && typeof o.marks === 'object' && !Array.isArray(o.marks) ? o.marks : {} }; }
   _put(sid, x) { const a = Object.assign({}, this.all()); delete a[sid]; a[sid] = x; const ks = Object.keys(a); for (const k of ks.slice(0, Math.max(0, ks.length - KEEP))) delete a[k]; this.set(a); }
   told(sid, now = Date.now()) { const x = this.of(sid); if (!x.told) this._put(sid, Object.assign(x, { told: now })); }
-  asked(sid, files) { const x = this.of(sid); this._put(sid, Object.assign(x, { asked: x.asked.concat(files.map(keyOf)).slice(-ASKED) })); }
+  // -> what was asked before, for unasked: it did not go after all
+  asked(sid, files) { const x = this.of(sid), was = x.asked, now = was.concat(files.map(keyOf)).slice(-ASKED); this.now.set(sid, now); this._put(sid, Object.assign(x, { asked: now })); return was; }
+  unasked(sid, was) { this.now.set(sid, was); const a = this.all(), x = a[sid]; if (x) this._put(sid, Object.assign({}, x, { asked: was })); }
   // on: true 算交付檔, false 不是交付檔
   mark(sid, abs, on, now = Date.now()) { const x = this.of(sid), m = Object.assign({}, x.marks), k = keyOf(abs); delete m[k]; m[k] = { on: !!on, abs, at: now }; const ks = Object.keys(m); for (const o of ks.slice(0, Math.max(0, ks.length - MARKS))) delete m[o]; this._put(sid, Object.assign(x, { marks: m })); }
 }

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/stackfix-029-036.test.js
 // The asset-conversion stack (PR #29-#36, 0.77.0-0.84.0), review of 2026-12-20: each test here failed on the code
 // before that review's fixes and passes after. The home folder is always a made-up one.

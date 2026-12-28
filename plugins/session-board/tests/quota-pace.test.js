@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The side limits colored by pace (2026-12-04, a coworker's idea: two days of seven gone and 88% used should be red):
 // warm once the share used passes the share of the period gone, hot 20 points past it or more;
 // pace alone (2026-12-15: no 70% / 90% used thresholds; 100% alone is always hot - used up, not a

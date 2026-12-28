@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The tour (2026-12-17): layer 1 (7 steps) + 12 chapters as one continuous sequence on the user's own board - every
 // step names the real page it switches to and the real element it lights there, 上一步/下一步 cross chapters and are
 // disabled only at the two ends, and the catalog is a page in the main area. The data and the next-stop hint are

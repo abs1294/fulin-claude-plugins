@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/codex.test.js
 // Codex conversations (2026-12-11): the adapter's event normalization and
 // sandbox mapping, and a whole turn through Channels with a fake codex

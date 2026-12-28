@@ -1,3 +1,4 @@
+require('./_nocli');
 // scripts/peer-wake-hook.js: a board conversation that is asleep is woken before a message is sent to it, and the hook
 // waits for it to register (asked 2026-12-11: 我訊息都送出了，關掉的 session 還沒起來).
 const test = require('node:test');

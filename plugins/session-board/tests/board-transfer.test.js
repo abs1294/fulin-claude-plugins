@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/board-transfer.test.js
 // What goes between the page and the board every few seconds (measured 2026-12-25, 97 conversations on this computer:
 // the list 120 to 156 KB every 3 seconds, of which 1 to 4 conversations had changed since the poll before).

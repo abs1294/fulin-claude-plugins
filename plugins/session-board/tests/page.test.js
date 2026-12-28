@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The page's own rules that no request shows: when a reply counts as read (public/index.html sawIt, sawOpen, atScreen).
 const test = require('node:test');
 const assert = require('node:assert');

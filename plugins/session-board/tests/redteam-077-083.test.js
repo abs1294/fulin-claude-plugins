@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // Red/blue team over the asset stack PR #29-#35 (0.77-0.83), fixes
 // accumulated at the 0.84 top. One test per finding, grouped by phase.
 const test = require('node:test');

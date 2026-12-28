@@ -219,7 +219,8 @@ class InboxService {
 
   // One fetch of every source that is switched on (or the one named). A second call while one is running gets
   // the same answer. With the inbox off nothing is read at all, and nothing is remembered as a fetch.
-  poll(only) {
+  // auto: fetched by the clock, not by you
+  poll(only, auto) {
     if (this.running) return this.running;
     const st = this.settings();
     if (st.enabled !== true) return Promise.resolve({ at: Date.now(), total: 0, results: [], off: true });
@@ -238,9 +239,14 @@ class InboxService {
       }
       this.last = { at: Date.now(), total: results.reduce((a, r) => a + (r.ingested || 0), 0), results };
       // Judging follows fetching: whatever has come in and has not been judged yet is judged now.
-      if (this.settings().triage) {
+      // One that came to nothing (no answer, or none that can be used) is not asked again at every fetch: half an hour later,
+      // then an hour, at most a day (2026-12-28: a mail the model never answered for was asked about every 15 minutes for good). Something new
+      // has come in: asked at once.
+      const miss = this.triageMiss;
+      if (this.settings().triage && !(auto && miss && !this.last.total && Date.now() - miss.at < Math.min(86400000, 1800000 * 2 ** (miss.n - 1)))) {
         try { this.last.triage = await Triage.runAll(this.dbFile, { run: this.triageRun, me: this.identities(), model: this.triageModel ? this.triageModel() : undefined }); }
         catch (e) { this.last.triage = { ok: false, error: String(e.message || e).slice(0, 200) }; }
+        const t = this.last.triage; this.triageMiss = t.error || (t.left && !t.done) ? { n: ((miss && miss.n) || 0) + 1, at: Date.now() } : null;
       }
       return this.last;
     })().finally(() => { this.running = null; });
@@ -255,7 +261,7 @@ class InboxService {
     const st = this.settings(), every = st.pollMinutes;
     if (st.enabled !== true || !every || this.running) return false;
     if (this.last && now - this.last.at < every * 60000) return false;
-    this.poll().catch(() => {});
+    this.poll(undefined, true).catch(() => {});
     return true;
   }
 

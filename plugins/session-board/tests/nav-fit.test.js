@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The row of places at the top of the left column (asked 2026-12-05: "都拉這麼寬了，為什麼不把全部的圖示一次顯示出來"):
 // how many tiles a width holds with the longest name whole - all there are at most (not five), three at least. The
 // page's own function, taken out of public/index.html and run here.

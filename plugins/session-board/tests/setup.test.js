@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/setup.test.js - the first page: what this computer has (lib/setup.js)
 const test = require('node:test');
 const assert = require('node:assert');

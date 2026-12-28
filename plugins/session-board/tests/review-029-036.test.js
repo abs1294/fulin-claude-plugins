@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // Review fixes for asset stack PR #29-#36 + source-direction registry.
 // One test per review item, grouped by PR.
 const test = require('node:test');

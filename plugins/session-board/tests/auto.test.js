@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 const test = require('node:test');
 const assert = require('node:assert');
 const { Auto, hhmm } = require('../lib/auto');
@@ -134,4 +135,10 @@ test('對外連線 (版本與更新) off: the day\'s update not done nor marked 
   assert.deepStrictEqual([r.updates, calls, r.auto.checked().need, !!r.auto.checked().offline], [1, 2, true, false], 'on again the same day: updated, and asked again');
   await r.auto.tick(T('2026-12-02T10:30:00'));
   assert.deepStrictEqual([r.updates, calls], [1, 2], 'once');
+});
+
+test('what is once a day stays so when it cannot be written down (2026-12-28: a health check opens a conversation)', async () => {
+  const r = rig({ cbm: false, update: false, harness: true }, { due: [{ folder: 'C:/a', name: 'a' }] }); r.auto.ops.remember = () => false;
+  for (let i = 0; i < 20; i++) await r.auto.tick(T('2026-11-17T11:00:00') + i * 60000);
+  assert.strictEqual(r.reviews.length, 1);
 });

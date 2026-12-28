@@ -2,6 +2,7 @@
 // The temporary folders a test file makes, taken away when its process ends (asked 2026-12-06: tens of thousands of them
 // were left in the temporary folder - every run of the tests left its own). Taken away at the end, not after each test:
 // a folder may be used to the last line of the file, by a server or a child process it started.
+require('./_nocli');   // first: no test starts a real AI program
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

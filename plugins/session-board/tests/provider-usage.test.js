@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/provider-usage.test.js
 // The war room's per-provider month rows (2026-12-11, lib/provider-usage.js): four providers
 // in separate rows, the month filter, and unknown never dressed up as 0. The boundary these

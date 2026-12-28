@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/localweb.test.js
 // A site of this computer's localhost passed on to another device (lib/localweb.js). 127.0.0.2 stands for the Tailscale
 // address (Windows and Linux answer all of 127/8; a Mac does not: skipped there).

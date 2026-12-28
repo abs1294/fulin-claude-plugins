@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/whoami.test.js
 // Who is signed in where (lib/whoami.js, 2026-12-14): the email and plan shown for each Claude account
 // and for Codex, asked of the CLIs themselves; a fake Codex app-server stands in.

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // tests/_tmp.js: the temporary folders the tests make go when the test process ends (asked 2026-12-06), and inTmpDir
 // points the temporary folder at one of them for one piece of work at a time.
 const test = require('node:test');

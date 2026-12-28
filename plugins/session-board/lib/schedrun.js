@@ -78,7 +78,8 @@ class Runner {
 
   // Starts one run. due: the time it stands for (now, for a run asked for by hand). force: a fallback to use
   // instead of handing the message to the terminal session ('fork' | 'takeover'), from a notice's button.
-  async fire(s, due, now = Date.now(), force = '') {
+  // hand: you pressed for it, so it is not held by the board's own limit (lib/autocap.js).
+  async fire(s, due, now = Date.now(), force = '', hand = false) {
     const run = this.store.addRun({ scheduleId: s.id, name: s.name, dueAt: due, startedAt: now, status: 'running' });
     if (!run) return { ok: false, error: '這個時間點已經執行過了' };
     const done = (status, how, sessionId, note) => { this.store.updateRun(run, { status, how: how || '', sessionId: sessionId || '', note: note || '', endedAt: /^(running|waiting)$/.test(status) ? 0 : Date.now() }); return { ok: status !== 'failed', run, status, sessionId: sessionId || '' }; };
@@ -94,7 +95,7 @@ class Runner {
       if (how === 'new' && s.agent) c.agent = s.agent;   // the role the schedule names, for the conversation it starts
       if (forkOf) c.forkOf = forkOf;
       if ((how === 'new' || how === 'fork') && this.ops.opened) this.ops.opened(c.sessionId, 'schedule', s.name);   // one it opened itself, not one of yours it went on in
-      const r = ch.send(c.sessionId, unattended(s.prompt));
+      const r = ch.send(c.sessionId, unattended(s.prompt), undefined, '', undefined, hand ? { hand: true } : { auto: 'schedule' });
       if (r && r.ok === false) return fail('送不進對話：' + (r.error || ''));
       return done('running', how, c.sessionId);
     };
@@ -126,18 +127,19 @@ class Runner {
       if (force === 'fork') return copy();
       if (force === 'takeover') return await move();
       const mark = '#' + run;
-      const p = await this.ops.peer(live, '【看板排程「' + s.name + '」' + mark + '】\n' + unattended(s.prompt), mark);
+      const p = await this.ops.peer(live, '【看板排程「' + s.name + '」' + mark + '】\n' + unattended(s.prompt), mark, hand ? 'hand' : 'schedule');
+      if (p.capped) return fail(p.note);   // (not the fallback: a copy each time would go round the limit)
       // Sent: whether the session took it is seen in its transcript, a little later (settle).
       if (p.state === 'sent') { this.store.updateRun(run, { status: 'sent', how: 'peer', sessionId: s.sessionId, note: '已送出，等那個 session 收下' }); return { ok: true, run, status: 'sent', sessionId: s.sessionId }; }
-      return this.undelivered(s, run, 'failed', '送不過去：' + (p.note || ''));
+      return this.undelivered(s, run, 'failed', '送不過去：' + (p.note || ''), undefined, hand);
     } catch (e) { return fail(String((e && e.message) || e).slice(0, 200)); }
   }
 
   // A message that did not reach the terminal session: the schedule's fallback is used, or you are told.
-  async undelivered(s, run, status, why, now = Date.now()) {
+  async undelivered(s, run, status, why, now = Date.now(), hand = false) {
     this.store.updateRun(run, { status, how: 'peer', sessionId: s.sessionId || '', note: why, endedAt: now });
     if (s.fallback === 'fork' || s.fallback === 'takeover') {
-      const r = await this.fire(s, now, now, s.fallback);
+      const r = await this.fire(s, now, now, s.fallback, hand);
       if (r.ok) { this.store.updateRun(run, { note: why + (s.fallback === 'fork' ? '；改用分身執行' : '；已搬到看板執行') }); return r; }
     }
     this.notice('undelivered', s, run, '「' + s.name + '」沒有送進終端機裡的 session：' + why + '。');
@@ -182,7 +184,7 @@ class Runner {
     if (action === 'skip' || action === 'close') { this.store.closeNotice(noticeId, action); return { ok: true }; }
     if (!s) { this.store.closeNotice(noticeId, 'gone'); return { ok: false, error: '這筆排程已經刪掉了' }; }
     if (!['run', 'fork', 'takeover'].includes(action)) return { ok: false, error: '不認得的動作' };
-    const r = await this.fire(s, now, now, action === 'run' ? '' : action);
+    const r = await this.fire(s, now, now, action === 'run' ? '' : action, true);
     this.store.closeNotice(noticeId, action);
     return r.ok ? { ok: true, sessionId: r.sessionId, status: r.status } : { ok: false, error: r.error || '沒有執行成功' };
   }

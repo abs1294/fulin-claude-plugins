@@ -1377,6 +1377,8 @@ class Channels {
     // (review 2026-12-22).
     if (c.boardInternal && !o.internal) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
     if (!knownProvider(c.provider)) return { ok: false, error: unknownProviderHint(c.provider) };   // not run as Claude's, nor as any other's
+    // sent by the board itself - not by you (yours: from the box; hand: something you pressed): held to a number an hour (lib/autocap.js)
+    if (!o.yours && !o.hand && !o.internal && this.autoCap) { const why = this.autoCap(c, o.auto); if (why) return { ok: false, error: why, capped: true }; }
     // something else is said while it answers the board (by you, a schedule, another conversation): from here on it is a turn like any, and shown as at work
     if (c.askTurn && !Delivered.isAsk(text)) { c.askTurn = false; if (c.ask === 'said') c.ask = ''; this._emit(c, { type: 'state', status: this.status(c) }); }
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below

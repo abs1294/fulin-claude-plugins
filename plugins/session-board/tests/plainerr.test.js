@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 const test = require('node:test');
 const assert = require('node:assert');
 const { plain, failText } = require('../lib/plainerr');

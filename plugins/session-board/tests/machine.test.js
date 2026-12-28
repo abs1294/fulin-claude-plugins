@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // How hard this computer works (lib/machine.js): when it is told, when it is over, who uses most of it.
 const test = require('node:test');
 const assert = require('node:assert');

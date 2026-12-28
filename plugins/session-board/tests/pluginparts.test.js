@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/pluginparts.test.js
 // Plugin parts (2026-12-19): LSP/monitors/workflows/bin/themes/channels/
 // plugin settings/userConfig/data + keybindings/.worktreeinclude/statusLine

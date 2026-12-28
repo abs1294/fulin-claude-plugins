@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/tidy.test.js - the mic's 自動排版 (lib/tidy.js) against a stand-in Claude
 const test = require('node:test');
 const assert = require('node:assert');

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/memory.test.js
 // Memory conversion (2026-12-19): auto memory / rules / agent-memory ride
 // in the mirrors (private parts never committable), and what Codex/Gemini

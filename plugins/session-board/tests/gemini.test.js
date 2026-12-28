@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/gemini.test.js
 // Gemini conversations (2026-12-18, the fourth provider): the adapter's ACP
 // params, authorization card and session/update normalization (2026-12-21),

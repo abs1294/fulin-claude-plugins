@@ -155,3 +155,18 @@ test('the prompt says what time it is now, and a meeting you are sent is yours u
   assert.match(T.SYSTEM, /不可以自己猜今天是幾號/);
   assert.match(T.SYSTEM, /行銷宣傳.*不算邀請/);
 });
+
+test('a judging that comes to nothing is not asked for at every fetch (2026-12-28)', async () => {
+  const d = tmp(), config = require('../lib/config'), db = path.join(d, 'b.db'); let calls = 0, answer = '我無法分類';
+  const svc = new InboxService({ db, secretDir: d, oldEnv: '', fetch: async () => { throw new Error('no network in this test'); }, triageRun: async () => { calls++; return { ok: true, text: answer }; } });
+  svc.identities = () => []; config.setValue('inbox', { enabled: true, triage: true, gmailOn: false, slackOn: false, teamsOn: false, sourcesByConnection: true, pollMinutes: 15 }, db);   // (no source at all: without the last mark they are switched on, and this computer's real Teams is read)
+  assert.ok(!['gmailOn', 'slackOn', 'teamsOn'].some((k) => svc.settings()[k]));
+  seed(svc.inbox, 1); const real = Date.now; let now = real();
+  Date.now = () => now;
+  try {
+    for (let i = 0; i < 96; i++) { now += 15 * 60000; await svc.poll(undefined, true); }   // a day of fetches
+    assert.ok(calls >= 3 && calls <= 7, 'asked ' + calls + ' times in a day');
+    const n = calls; answer = '[{"i":1,"valid":false,"confidence":90,"category":"fyi","title":"x","summary":"y"}]';
+    await svc.poll(); assert.strictEqual(calls, n + 1, 'by hand: asked now'); assert.strictEqual(svc.triageMiss, null);
+  } finally { Date.now = real; }
+});

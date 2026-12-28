@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/ports.test.js
 // lib/ports.js: a server a browser will open is never left on a port the browser refuses (2026-12-22).
 const test = require('node:test');

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/recfill.test.js
 // A recommend-list entry from an address only (lib/recfill.js). GitHub and Claude are stand-ins.
 const test = require('node:test');

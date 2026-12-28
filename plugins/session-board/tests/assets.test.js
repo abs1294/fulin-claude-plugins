@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/assets.test.js
 // Asset ledger phase 0 (2026-12-18): every scanned asset is one row with a
 // per-provider status (nothing silently missing), and the smoke verification

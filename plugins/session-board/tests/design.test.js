@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The design system (DESIGN.md) kept by a test: sizes, corners and shadows come from its variables, and nothing makes
 // "every button inside X" a card (the card inside a card of 2026-11-25).
 const test = require('node:test');

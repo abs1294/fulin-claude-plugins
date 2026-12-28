@@ -91,25 +91,32 @@ test('what is done unasked is done by the leading board only: every timer', asyn
   { const was = Budget.clean; Budget.clean = (...a) => { hit('budget')(); return Object.assign(was(...a), { monthly: 0 }); }; swap.push(() => { Budget.clean = was; }); }
   const ms = Machine.prototype.look; Machine.prototype.look = () => {}; swap.push(() => { Machine.prototype.look = ms; });
   const list = [{ enabled: true, kind: 'custom', rule: { workday: true, cron: '' }, target: 'x' }];
+  // a collaboration from before the messaging tool, its member not told of it yet; a session kept from before a restart
+  const { Keeper } = require('../lib/keep'), was = { collabs: config.value('collabs', []), autoRestore: config.load().autoRestore };
+  swap.push(() => { config.setValue('collabs', was.collabs); config.save({ autoRestore: was.autoRestore }); config.setValue('collabBriefs', {}); });
+  config.save({ autoRestore: true });
   const run = async (leads) => {
     for (const k of Object.keys(count)) delete count[k];
+    config.setValue('collabs', [{ id: 77, state: 'active', goal: 'g', createdAt: Date.now(), relayBriefV: 0, members: [{ sessionId: A, owner: 'board', name: 'alpha-1', role: 'ALPHA', cwd: WORK }] }]);
+    const keeper = new Keeper(path.join(DATA, 'timers-keep.json')); keeper.restorable = () => { hit('autoRestore')(); return []; };
     const { Schedules } = require('../lib/schedule'), schedules = new Schedules(); schedules.list = () => list; schedules.endStale = hit('endStale');
     const timers = [], si = global.setInterval, st = global.setTimeout, fake = (fn) => { timers.push(fn); return { unref() {}, ref() {} }; };
     const relay = new (require('../lib/collabrelay').Relay)({}); relay.queued = () => { hit('relay')(); return []; };
-    const fk = fakeProviders(), file = path.join(DATA, 'timers.json'); fs.writeFileSync(file, '[]');
+    const fk = fakeProviders(), file = path.join(DATA, 'timers.json'); fs.writeFileSync(file, JSON.stringify([chan(A)]));
     const channels = new Channels(file, { spawn: fk.spawn, transcriptOf: () => null, codexBin: () => 'codex', codexSync: noSync, claudeSync: noSync });
+    channels.send = (sid, text) => { hit(String(text).includes('傳訊方式更新') ? 'rebrief' : 'another message')(); return { ok: true }; };
     let server; global.setInterval = fake; global.setTimeout = fake;
     try {
-      server = createServer(TOKEN, 1, { channels, schedules, out, collabRelay: relay, lead: { mine: () => leads, look: () => leads, beat() {}, release() {}, o: {}, holder: null },
+      server = createServer(TOKEN, 1, { channels, keeper, schedules, out, collabRelay: relay, lead: { mine: () => leads, look: () => leads, beat() {}, release() {}, o: {}, holder: null },
         inbox: { tick: hit('inbox'), enabled: () => false }, pusher: { tick: hit('push') }, saidIndex: { refresh: async () => {}, dbFile: '', close() {} }, who: { claude: () => null, codex: () => null, gemini: () => null, copilot: () => null, antigravity: () => null, settle: async () => {}, forget() {}, forgetClaude() {} },
         refreshProviderQuota: () => {}, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: { pending: async () => { hit('goal2')(); return []; }, isInstalled: () => true, root: () => HOME }, pluginsInstalled: () => ({ goal2: { root: HOME, installs: [] } }) });
-      for (const f of timers.slice()) { try { await Promise.race([f(), new Promise((r) => setImmediate(() => setImmediate(r)))]); } catch (e) {} }
+      for (const f of timers.slice()) { try { await Promise.race([f(), new Promise((r) => st(r, 150))]); } catch (e) {} }
     } finally { global.setInterval = si; global.setTimeout = st; if (server) server.emit('close'); }
     return Object.assign({}, count);
   };
   try {
     assert.deepStrictEqual(await run(false), {}, 'the board that does not lead');
-    const did = await run(true); for (const k of ['schedules', 'watchdog', 'auto', 'machine', 'workdays', 'budget', 'endStale', 'relay', 'inbox', 'push', 'goal2', 'snoozes']) assert.ok(did[k], k + ' is not run by the leading board either: ' + JSON.stringify(did));
+    const did = await run(true); for (const k of ['schedules', 'watchdog', 'auto', 'machine', 'workdays', 'budget', 'endStale', 'relay', 'inbox', 'push', 'goal2', 'snoozes', 'rebrief', 'autoRestore']) assert.ok(did[k], k + ' is not run by the leading board either: ' + JSON.stringify(did));
   } finally { for (const f of swap) f(); }
 });
 
@@ -156,6 +163,45 @@ test('the brief guard: same kind held, back and forth allowed up to a number, th
   assert.deepStrictEqual([n, stops], [MAX_SENT, 1]);
   open = false; assert.ok(g().allow('k', 'board'), 'the notice put away');
   assert.ok(!new BriefGuard({ read: () => ({}), write: () => false, stop() {}, stopped: () => false }).allow('k', 'board'), 'could not be counted: not sent');
+});
+
+test('the net under everything the board sends by itself: so many an hour to one conversation, then stopped and told once', async () => {
+  const { AutoCap, MAX, HOUR_MS } = require('../lib/autocap');
+  let kept = {}, now = 1e9, stops = 0, open = false, writes = true;
+  const g = () => new AutoCap({ read: () => JSON.parse(JSON.stringify(kept)), write: (v) => { if (writes) kept = JSON.parse(JSON.stringify(v)); return writes; }, now: () => now, stop: (s, n, again) => { if (!again) stops++; if (!writes) throw new Error('held'); open = true; }, stopped: () => open });
+  let n = 0; for (let i = 0; i < 500; i++) { now += 1000; if (!g().take('a')) n++; }   // (a new one each time: a board started again)
+  assert.deepStrictEqual([n, stops, g().take('b')], [MAX.other, 1, ''], 'another conversation is not held');
+  now += 2 * HOUR_MS; assert.ok(g().take('a'), 'stopped until the notice is put away, however long');
+  open = false; assert.strictEqual(g().take('a'), '');
+  now += HOUR_MS + 1; const r = g(); for (let i = 0; i < MAX.relay; i++) assert.strictEqual(r.take('c', 'relay'), ''); assert.strictEqual(r.take('c', 'schedule'), '', 'each kind its own number'); assert.ok(r.take('c', 'relay'));
+  open = false; stops = 0; writes = false; const m = g(); n = 0; for (let i = 0; i < 500; i++) if (!m.take('d')) n++; assert.deepStrictEqual([n, stops], [MAX.other, 1], 'the database takes nothing, the notice neither: counted and held all the same');
+  writes = true; assert.ok(m.take('d')); assert.ok(open, 'the notice opened once it can be'); open = false; assert.strictEqual(m.take('d'), '');
+
+  // through a real board: what it sends is held, what you send is not
+  config.setValue('autoSends', {});   // (what the tests above had sent)
+  const one = await board('cap', [chan(A), chan(B)]);
+  try {
+    let ok = 0, last; for (let i = 0; i < MAX.other + 10; i++) { last = one.channels.send(A, 'by itself ' + i); if (last.ok) ok++; }
+    assert.deepStrictEqual([ok, last.capped], [MAX.other, true]);
+    assert.strictEqual(openKeys().filter((k) => k === 'auto-cap:' + A).length, 1);
+    assert.ok(one.channels.send(A, 'by you', undefined, '', undefined, { yours: true }).ok); assert.ok(one.channels.send(A, 'pressed', undefined, '', undefined, { hand: true }).ok);
+    new Notices().closeSession(A, 'ended'); assert.ok(!one.channels.send(A, 'x').ok, 'the session ended: still stopped');
+    // a collaboration you start and end while it is stopped: you pressed for it, so its member is told
+    one.sent.length = 0; const told = [], was = one.channels.send; one.channels.send = (sid, ...x) => { const r = was(sid, ...x); if (sid === A) told.push(r.ok); return r; };
+    const made = await one.ask('/api/collab/create', { goal: 'g', bypass: false, members: [{ sessionId: A, role: 'ALPHA' }, { sessionId: B, role: 'BETA' }] });
+    assert.strictEqual(made.status, 200, JSON.stringify(made.json)); assert.ok(!/看板一小時內/.test(JSON.stringify(made.json)), 'its rename too: ' + JSON.stringify(made.json)); assert.deepStrictEqual([one.sent.filter((x) => x === A).length, told.every(Boolean)], [1, true]);
+    assert.ok(!one.channels.send(A, 'by itself').ok, 'and it is still stopped'); one.channels.send = was;
+    // briefs waiting for it, of two collaborations: told of both while it is stopped - these have a limit of their own; one marked
+    // as waiting again and again (a fault) is held by that, said, and goes once that notice is put away
+    const waiting = () => config.value('collabs', []).filter((c) => c.members.some((m) => m.pending)).length, briefKeys = () => openKeys().filter((k) => k.startsWith('collab-brief:90'));
+    const mark = (ids) => config.setValue('collabs', ids.map((id) => ({ id, state: 'active', goal: 'g', createdAt: Date.now(), relayBriefV: 99, members: [{ sessionId: A, owner: 'board', name: 'alpha-' + id, role: 'ALPHA', cwd: WORK, pending: true }] })));
+    const looks = async (n) => { for (let i = 0; i < n; i++) { const c = one.channels.get(A); if (one.channels.status(c) !== 'idle') one.channels._setState(c, 'idle'); await sleep(1050); await one.ask('/api/sessions'); } };
+    one.sent.length = 0; mark([901, 902]); await looks(3);
+    assert.deepStrictEqual([one.sent.length, waiting(), briefKeys()], [2, 0, []]);
+    mark([901]); await looks(5); assert.deepStrictEqual([one.sent.length, waiting(), briefKeys()], [2, 1, ['collab-brief:901:' + A]]);
+    new Notices().close('collab-brief:901:' + A, 'dismissed'); await looks(2); assert.deepStrictEqual([one.sent.length, waiting()], [3, 0]);
+    new Notices().close('auto-cap:' + A, 'dismissed'); assert.ok(one.channels.send(A, 'again').ok);
+  } finally { one.close(); }
 });
 
 test('scripts/preview.js: its own data, and not on the real home folder', async () => {

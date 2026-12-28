@@ -277,3 +277,10 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.deepStrictEqual(errs, []);
   } finally { await b.close(); }
 });
+
+test('a file is asked about once also when that cannot be written down; one that was not asked after all may be (2026-12-28)', () => {
+  const D = require('../lib/delivered'), f = path.join(HOME, 'x.docx'), k = new D.Kept(() => ({}), () => false);
+  const was = k.asked('s', [f]); assert.deepStrictEqual([was, k.of('s').asked], [[], [D.keyOf(f)]]);
+  k.unasked('s', was); assert.deepStrictEqual(k.of('s').asked, []);
+  let v = {}; const w = new D.Kept(() => v, (x) => { v = x; }); w.unasked('s', w.asked('s', [f])); assert.deepStrictEqual(new D.Kept(() => v, () => {}).of('s').asked, []);
+});

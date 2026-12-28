@@ -37,7 +37,7 @@ async function compactLive(deps, o = {}) {
       out.failed.push(Object.assign({}, r, { why: c.proc ? '這一輪還沒結束' : '程序已結束' }));
       continue;
     }
-    const sent = channels.send(r.sid, '/compact', undefined, '', '', {});
+    const sent = channels.send(r.sid, '/compact', undefined, '', '', { hand: true });   // (you confirmed the relay)
     if (!sent.ok) { out.failed.push(Object.assign({}, r, { why: sent.error || '送不出去' })); continue; }
     const until2 = Date.now() + waitMs;
     await sleep(pollMs);

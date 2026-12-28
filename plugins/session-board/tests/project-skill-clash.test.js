@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/project-skill-clash.test.js
 // A project-scope plugin's skill (or command) whose flattened name is already a personal skill folder gets its plugin's
 // prefix (2026-12-22): in Claude they never met - harness:review and codex:review are namespaced - but Codex was handed

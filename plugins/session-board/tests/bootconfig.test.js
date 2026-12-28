@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/bootconfig.test.js
 // The board started while another account was in use (from one of its conversations, or restarted by itself) inherits
 // that account's CLAUDE_CONFIG_DIR: it is not the default account's (2026-12-23: 預設帳號 showed the other one's email).

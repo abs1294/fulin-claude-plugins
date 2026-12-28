@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/account-follow.test.js
 // My account -> another one -> my account: every Claude the board starts is then mine again (asked 2026-12-23). A real
 // board server in a home folder of its own, the programs it starts replaced by one that notes the account it was given

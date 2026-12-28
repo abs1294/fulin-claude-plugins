@@ -88,7 +88,7 @@ async function handoffLive(deps, o = {}) {
         provider: toProvider, title,
         handedFrom: { sessionId: conv.sessionId, title, at: Date.now() },
       });
-      const sent = channels.send(cont.sessionId, firstMessage(conv, summary, o.fromWord || 'Claude', o.toWord || 'Codex'), undefined, '', '', {});
+      const sent = channels.send(cont.sessionId, firstMessage(conv, summary, o.fromWord || 'Claude', o.toWord || 'Codex'), undefined, '', '', { hand: true });
       if (!sent || !sent.ok) {
         // the continuation could not even take its first message: take it back off the board rather than
         // leave an empty shell that looks handed over, and say this one failed

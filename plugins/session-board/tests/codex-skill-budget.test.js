@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/codex-skill-budget.test.js
 // Codex skill-list budget (2026-12-22): sync raises [skills]
 // max_context_tokens to the 10000 ceiling in the personal config so skill

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The "next steps" under a finished turn: which plugin commands are offered (server.js nextSteps), and when the goal2
 // one is (public/index.html saysUnfinished: the turn's last reply says something is left undone).
 const test = require('node:test');

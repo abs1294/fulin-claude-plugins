@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/copilot.test.js
 // Copilot conversations (2026-12-11, stage 3; headless stdio JSON-RPC
 // 2026-12-21): argv, session/send params, Content-Length framing, the

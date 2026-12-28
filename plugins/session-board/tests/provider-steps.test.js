@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/provider-steps.test.js
 // Provider steps as Claude's are drawn (2026-12-22): a tool appears when it
 // starts, the same step carries its outcome, a skill is a Skill step.

@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/antigravity-guards.test.js
 // The fifth provider is never run or counted as another, and a provider nobody knows is never synced (2026-12-27). Before Antigravity the code said "not
 // Codex, not Gemini: then Copilot" (or Gemini) in several places; each of those names its providers now, and one it

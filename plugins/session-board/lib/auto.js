@@ -36,11 +36,11 @@ class Auto {
   //      tell(title, text)
   constructor(ops) { this.ops = ops; this.busy = false; }
   settings() { const v = this.ops.settings ? this.ops.settings() : {}; return Object.assign({}, DEFAULTS, v && typeof v === 'object' ? v : {}); }
-  state() { const s = (this.ops.recall && this.ops.recall()) || {}; return { cbmAt: s.cbmAt || {}, updateDay: s.updateDay || '', harnessDay: s.harnessDay || '', check: s.check && typeof s.check === 'object' ? s.check : null, log: Array.isArray(s.log) ? s.log : [] }; }
+  state() { const s = this.kept || (this.ops.recall && this.ops.recall()) || {}; return { cbmAt: s.cbmAt || {}, updateDay: s.updateDay || '', harnessDay: s.harnessDay || '', check: s.check && typeof s.check === 'object' ? s.check : null, log: Array.isArray(s.log) ? s.log : [] }; }
   // the last check: {day, at, ok, behind: [{name, from, to}], board: {running, newest}, need} or null
   checked() { return this.state().check; }
   // after an update: the check is made again on the next round (not trusted until then)
-  recheck() { const st = this.state(); st.check = null; if (this.ops.remember) this.ops.remember(st); }
+  recheck() { const st = this.state(); st.check = null; if (this.ops.remember) this.kept = this.ops.remember(st) === false ? st : null; }
   log() { return this.state().log; }
 
   async tick(now = Date.now()) {
@@ -101,7 +101,8 @@ class Auto {
         }
       }
     } finally {
-      if (this.ops.remember) this.ops.remember(st);
+      // (not written down: kept here, or the once-a-day things - a health check opens a conversation - would begin again at every look)
+      if (this.ops.remember) this.kept = this.ops.remember(st) === false ? st : null;
       this.busy = false;
     }
   }

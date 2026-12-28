@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/geminilogin.test.js
 // Signing Gemini in from the board (lib/geminilogin.js, 2026-12-26): `gemini --acp` is asked to run Google's sign-in
 // with NO_BROWSER set, so it prints an address and reads the code from its input instead of opening a browser on this

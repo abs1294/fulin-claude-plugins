@@ -272,3 +272,36 @@ test('the look at the API: not where Claude Code goes elsewhere; held back 6 h a
   const r3 = rig([], {}, { errorRetry: true }); r3.mem = r.mem; await r3.dog.tick(1000000 + 130 * MIN);
   assert.deepStrictEqual(JSON.parse(r3.mem).offline, {});
 });
+
+test('nothing is asked again and again: the model used up is the one switched to, switched back and forth, a limit that comes at once again (2026-12-28)', async () => {
+  const run = async (kindOf, settings, minutes, state) => {
+    let now = 1e12, at = now, turn = 0; const sent = [], told = [], s = { sessionId: 'b', title: 'B', status: 'idle', owner: 'board' }; let mem = '{}';
+    const dog = new W.Watchdog({ sessions: () => [s], transcript: () => '', channels: { setModel: () => ({ ok: true }), send: () => { sent.push(now); at = now + 5000; turn++; return { ok: true }; } }, peer: async () => ({}), tell: (a, b) => told.push(a + '｜' + b), settings: () => settings, recall: () => JSON.parse(mem), remember: (x) => { if (state === 'held') return false; mem = JSON.stringify(x); return true; } });
+    dog.endingOf = () => Object.assign({ at, text: 'x', resetAt: 0 }, kindOf(turn, now, at));
+    for (let i = 0; i < minutes * 2; i++) { now += 30000; await dog.tick(now); }
+    return { sent: sent.length, told };
+  };
+  const own = await run(() => ({ kind: 'model', model: 'Opus', resetAt: 2e12 }), {}, 60);
+  assert.strictEqual(own.sent, 0); assert.strictEqual(own.told.length, 1); assert.ok(/沒有別的可以換/.test(own.told[0]), own.told[0]);
+  assert.strictEqual((await run(() => ({ kind: 'model', model: 'Opus' }), { switchTo: 'claude-opus-5-6' }, 60)).sent, 0, 'by its full name');
+  const other = await run(() => ({ kind: 'model', model: 'Fable' }), {}, 55); assert.strictEqual(other.sent, 3); assert.ok(other.told.some((x) => /已經自動換過 3 次/.test(x)));
+  assert.strictEqual((await run((t, now, at) => ({ kind: 'limit', resetAt: at - 60000 }), { limitResume: true }, 55)).sent, 3, 'a reset time already past');
+});
+
+test('a stop is handled once also when it cannot be written down, and when the round breaks off after it (2026-12-28)', async () => {
+  for (const how of ['held', 'breaks']) {
+    let mem = '{}', sent = 0, now = 1e12; const at = now, b = { sessionId: 'b', title: 'B', status: 'idle', owner: 'board' }, bad = { sessionId: 'x', status: 'idle', owner: 'board' };
+    const dog = new W.Watchdog({ sessions: () => (how === 'breaks' ? [b, bad] : [b]), transcript: () => '', channels: { send: () => { sent++; return { ok: true }; } }, peer: async () => ({}), tell() {}, settings: () => ({ errorRetry: true }), recall: () => JSON.parse(mem), remember: (x) => { if (how === 'held') return false; mem = JSON.stringify(x); return true; } });
+    dog.endingOf = (s) => { if (s === bad) throw new Error('unreadable'); return { kind: 'error', at, text: 'API Error: 529 Overloaded.', resetAt: 0 }; };
+    for (let i = 0; i < 40; i++) { now += 30000; await dog.tick(now); }
+    assert.strictEqual(sent, 1, how);
+  }
+});
+
+test('the very first round broken off is a first round again: nothing is sent to what already stood stopped', async () => {
+  let mem = null, sent = 0, now = 1e12, breaks = true; const at = now - 60000, a = { sessionId: 'a', status: 'idle', owner: 'board' }, b = { sessionId: 'b', status: 'idle', owner: 'board' };
+  const dog = new W.Watchdog({ sessions: () => [a, b], transcript: () => '', channels: { send: () => { sent++; return { ok: true }; } }, peer: async () => ({}), tell() {}, settings: () => ({ errorRetry: true }), recall: () => mem && JSON.parse(mem), remember: (x) => { mem = JSON.stringify(x); return true; } });
+  dog.endingOf = (s) => { if (s === b && breaks) throw new Error('unreadable'); return { kind: 'error', at, text: 'API Error: 529 Overloaded.', resetAt: 0 }; };
+  await dog.tick(now); breaks = false; for (let i = 0; i < 10; i++) { now += 30000; await dog.tick(now); }
+  assert.strictEqual(sent, 0);
+});

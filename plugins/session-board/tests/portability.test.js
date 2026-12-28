@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/portability.test.js
 // Plugin portability conversion (2026-12-11): agents/commands/hooks/CLAUDE.md
 // converted for Codex and Copilot under the skills sync's rules - only marked

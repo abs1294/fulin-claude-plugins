@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/copilot-autoapprove.test.js
 // An ordinary Copilot conversation's board auto-approval (option C,
 // 2026-12-22, lib/copilot.js autoApproves / insideFolder): reads, shell

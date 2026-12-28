@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/transcript.test.js
 // Transcript translation, phase 3 (2026-12-19): the board log and the three
 // providers' transcript files become Claude-shaped JSONL a hook parsing

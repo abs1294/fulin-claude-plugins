@@ -296,7 +296,7 @@ function endedReader(dir = path.join(DATA_DIR, 'ended'), every = 3600000) {
 }
 
 const VERSION = require('./.claude-plugin/plugin.json').version;
-const { Lead } = require('./lib/lead'), { BriefGuard } = require('./lib/briefguard');
+const { Lead } = require('./lib/lead'), { BriefGuard } = require('./lib/briefguard'), { AutoCap } = require('./lib/autocap');
 // What a web page opened through /api/view may load from its folder: the kinds a page is made of, nothing else. No
 // data files (.json, .txt, .csv, .md, .pdf): the page may not fetch (connect-src 'none'), so it could not use them, and
 // served they would be readable by anyone holding the address - a page in a project's root has the project under it.
@@ -1800,7 +1800,8 @@ function createServer(token, port, deps = {}) {
     for (const h of check80(n.decl.filter((d) => d.turn === n.turnAt).map((d) => d.raw), c.cwd)) if (h) said.add(Delivered.keyOf(h.abs));
     const hits = check80(now.map((x) => x.raw), c.cwd).filter((h) => h && h.kind !== 'dir').map((h) => Object.assign(h, Delivered.stat(h.abs) || { mtime: 0, born: 0 }, { page: F.isPage(h.abs) }));
     const ask = Delivered.missed(hits, n.turnAt, c.cwd, new Set([...said, ...k.asked, ...Object.keys(k.marks)]));
-    if (ask.length && channels.askDelivered(sid, Delivered.ASK(ask))) handed.asked(sid, ask);
+    // (written down - or at least kept here - before it is asked: a database that takes nothing must not ask at every turn)
+    if (ask.length) { const was = handed.asked(sid, ask); if (!channels.askDelivered(sid, Delivered.ASK(ask))) handed.unasked(sid, was); }
   };
   let looking = false, closed = false;   // closed: the board has stopped listening - no more rounds, no step of its start
   const stopOnClose = [];   // the timers of this part: cleared when the board closes
@@ -1834,7 +1835,7 @@ function createServer(token, port, deps = {}) {
       if (!isDir(k.cwd)) { fail('它的資料夾已經不存在：' + k.cwd); continue; }
       if (!S.findTranscript(sid, k.cwd, S.DEFAULTS.projectsDir)) { fail('找不到它的對話紀錄（可能已被 Claude Code 清掉）'); continue; }
       const pick = !!cont && Past.interrupted(S.findTranscript(sid, k.cwd, S.DEFAULTS.projectsDir));
-      if (to === 'board') { const c = channels.create(k.cwd, sid); c.title = k.title; keeper.forget([sid]); if (pick) channels.send(sid, CONTINUE_PROMPT); }
+      if (to === 'board') { const c = channels.create(k.cwd, sid); c.title = k.title; keeper.forget([sid]); if (pick) channels.send(sid, CONTINUE_PROMPT, undefined, '', undefined, { hand: true }); }
       else { openTerminal(terminalArgs(sid, k.cwd, true, k.command, undefined, pick ? CONTINUE_PROMPT : '', naming(sid))); keeper.markRestoring(sid); await sleep(700); }   // one at a time: windows opened together land on top of each other
       done.push(sid);
       if (pick) continued.push(sid);
@@ -1971,12 +1972,25 @@ function createServer(token, port, deps = {}) {
     if (!cmd && s.pid) { try { cmd = (await commandLines([s.pid]))[s.pid] || ''; } catch (e) {} }
     return /--dangerously-skip-permissions/.test(cmd) ? 'bypassPermissions' : '';
   };
+  // What the board sends by itself, to any conversation and for any reason, is held to a number an hour (lib/autocap.js)
+  const cap = new AutoCap({ read: () => config.value('autoSends', {}), write: (v) => config.setValue('autoSends', v),
+    stopped: (sid) => notices.openList().some((n) => n.key === 'auto-cap:' + sid),
+    stop: (sid, n, again) => {
+      const c = channels.get(sid), s = cache.list.find((x) => x.sessionId === sid), name = (c && c.title) || (s && s.title) || sid.slice(0, 8);
+      const text = '看板在一小時內已經自動送了 ' + n + ' 則訊息給它，次數不正常，先停下來免得一直耗用額度。你自己送的訊息不受影響。看過對話確定沒問題後，把這則通知按掉，看板才會恢復自動送。';
+      if (!again) { try { (deps.tell || tell)('看板停止自動送訊息：' + name, text, sid); } catch (e) {} }
+      // (no sessionId: a notice of a session is put away by itself when that session ends)
+      notices.open({ key: 'auto-cap:' + sid, kind: 'board', title: '看板停止自動送訊息：' + name, text });
+    } });
+  const capOf = (sid, kind) => cap.take(sid, kind);
+  channels.autoCap = (c, kind) => capOf(c.sessionId, kind);
   // Hands a message to a session that is open in a terminal. The board is not a Claude session, so it starts
   // a small one with no window whose only job is to pass the message on with Claude Code's own
   // session-to-session messaging; it is started in the same permission mode as the receiver, because a
   // receiver holds a message from a session of another mode until its user approves (measured 2026-11-14).
   // Then the receiver's transcript is watched for the mark: only that shows its Claude was given the message.
-  const peer = deps.peer || (async (s, text, mark) => { const mode = await sessionMode(s); return new Promise((resolve) => {
+  const peer = async (s, text, mark, kind) => { const why = kind === 'hand' ? '' : capOf(s.sessionId, kind); return why ? { state: 'failed', note: why, capped: true } : peerNow(s, text, mark); };
+  const peerNow = deps.peer || (async (s, text, mark) => { const mode = await sessionMode(s); return new Promise((resolve) => {
     const name = String(s.name || '').trim();
     if (!name) return resolve({ state: 'failed', note: '那個 session 沒有可以指定的名稱' });
     if (sessions().filter((x) => x.owner === 'terminal' && String(x.name || '').trim() === name).length > 1) return resolve({ state: 'failed', note: '有兩個以上開著的 session 都叫「' + name + '」，分不出要送給哪一個' });
@@ -2108,7 +2122,7 @@ function createServer(token, port, deps = {}) {
   };
   channels.onMoved = carryOn;   // /clear in a conversation of the board
   // A member's process that runs under another name is told its own; one not running is started with it (chat.js _start).
-  const nameIt = (m) => { const c = channels.get(m.sessionId); if (!c || !c.proc) return 'start'; const s = cache.list.find((x) => x.sessionId === m.sessionId); if (((s && s.addr) || c.startedAs) === m.name) return 'start'; const r = channels.send(m.sessionId, '/rename ' + m.name); if (r.ok) c.startedAs = m.name; return r.ok ? 'sent' : 'failed: ' + r.error; };
+  const nameIt = (m) => { const c = channels.get(m.sessionId); if (!c || !c.proc) return 'start'; const s = cache.list.find((x) => x.sessionId === m.sessionId); if (((s && s.addr) || c.startedAs) === m.name) return 'start'; const r = channels.send(m.sessionId, '/rename ' + m.name, undefined, '', undefined, { hand: true }); if (r.ok) c.startedAs = m.name; return r.ok ? 'sent' : 'failed: ' + r.error; };
   // A member's permission mode: a board conversation by what it runs (or will run) with, a terminal session by its transcript.
   const memberMode = (m, s) => {
     const ch = channels.get(m.sessionId); if (ch) return channels.effectiveMode(ch);   // the one mode source (2026-12-11)
@@ -2123,12 +2137,14 @@ function createServer(token, port, deps = {}) {
   };
   // A message to a member: a board conversation is written to; a terminal session is reached through Claude Code's own
   // session-to-session messaging (peer), with a mark to find it by in its transcript.
-  const tellMember = async (m, text) => {
-    if (channels.get(m.sessionId)) { const r = channels.send(m.sessionId, text); return r.ok ? { state: 'sent' } : { state: 'failed', note: String(r.error || '') }; }
+  // kind: 'relay' a member's message, 'hand' something you pressed, or a brief of the board's own, which has its
+  // one limit in lib/briefguard.js - never both: two counts of the same message do not agree on what was sent (not counted: lib/autocap.js)
+  const tellMember = async (m, text, kind) => {
+    if (channels.get(m.sessionId)) { const r = channels.send(m.sessionId, text, undefined, '', undefined, kind === 'hand' ? { hand: true } : { auto: kind }); return r.ok ? { state: 'sent' } : { state: 'failed', note: String(r.error || '') }; }
     const s = sessions().find((x) => x.sessionId === m.sessionId);
     if (!s || !s.pid) return { state: 'failed', note: '那個終端機 session 現在沒有開著' };
     const mark = '〔合作 ' + Date.now().toString(36) + '〕';
-    try { return await peer(s, text + '\n' + mark, mark); } catch (e) { return { state: 'failed', note: String((e && e.message) || e).slice(0, 120) }; }
+    try { return await peer(s, text + '\n' + mark, mark, kind); } catch (e) { return { state: 'failed', note: String((e && e.message) || e).slice(0, 120) }; }
   };
   // ── the board's collaboration messaging tool (lib/collabrelay.js, 2026-12-22) ──
   // Board members of all four providers are handed an MCP server (the board's own
@@ -2179,18 +2195,21 @@ function createServer(token, port, deps = {}) {
       // a terminal member: peer delivery can take a minute (a helper session
       // is started) - it runs in the background, never blocking the sender's
       // tool call or the drain; the record settles when it lands
+      if (cap.held(m.sessionId)) return 'queued';
       relayHanded.add(rec.id);
-      tellMember(m, text).then((r) => {
+      tellMember(m, text, 'relay').then((r) => {
         if (r.state === 'sent') relay.setState(rec.id, 'delivered');
-        else relay.setState(rec.id, 'failed', r.note || '終端機 session 沒開著');
+        else if (!cap.held(m.sessionId)) relay.setState(rec.id, 'failed', r.note || '終端機 session 沒開著');   // (stopped: kept, as above)
       }).catch((e) => relay.setState(rec.id, 'failed', String((e && e.message) || e).slice(0, 120)))
         .finally(() => relayHanded.delete(rec.id));
       return 'queued';
     }
     const ch = channels.get(m.sessionId);
     if (channels.status(ch) !== 'idle') return 'queued';   // busy/waiting/background: after this turn
-    const r = channels.send(m.sessionId, text);
+    if (cap.held(m.sessionId)) return 'queued';   // stopped (lib/autocap.js): kept until you put that notice away
+    const r = channels.send(m.sessionId, text, undefined, '', undefined, { auto: 'relay' });
     if (r.ok) { relay.setState(rec.id, 'delivered'); return 'delivered'; }
+    if (r.capped) return 'queued';
     const bumped = relay.bump(rec.id, r.error);
     if (bumped && bumped.attempts >= 200) { relay.setState(rec.id, 'failed', r.error); return 'failed'; }
     return 'queued';   // transient (CLI missing, process ending): retried by the drain, then said failed
@@ -2269,7 +2288,7 @@ function createServer(token, port, deps = {}) {
         const targets = Collab.relayRebriefTargets(c, memberProvider);
         if (!targets) continue;
         c.relayBriefV = Collab.RELAY_BRIEF_V; changed = true;
-        for (const m of targets) { if (briefs.allow(briefKey(c, m) + ':relay', 'relay')) tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {}); }
+        for (const m of targets) { if (briefs.allow(briefKey(c, m) + ':relay', 'relay')) tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) })), 'hand').catch(() => {}); }
       }
       if (changed) saveCollabs(all);
     }, 4000);
@@ -2337,9 +2356,10 @@ function createServer(token, port, deps = {}) {
       for (const m of c.members) {
         if (!m.pending || rewinding.has(m.sessionId)) continue;
         const ch = channels.get(m.sessionId);
-        if (!ch) { if (m.owner === 'terminal' && list.some((x) => x.sessionId === m.sessionId && x.owner !== 'board')) { delete m.pending; changed = true; briefs.note(briefKey(c, m), m.owner); later.push([m, Collab.briefText(c, m)]); } continue; }   // moved to a terminal meanwhile: told there, once it is open
+        if (!ch) { if (m.owner === 'terminal' && list.some((x) => x.sessionId === m.sessionId && x.owner !== 'board') && briefs.allow(briefKey(c, m), 'pending')) { delete m.pending; changed = true; later.push([m, Collab.briefText(c, m)]); } continue; }   // moved to a terminal meanwhile: told there, once it is open
         if (channels.status(ch) !== 'idle' || (ch.tasks && ch.tasks.size)) continue;
-        delete m.pending; changed = true; briefs.note(briefKey(c, m), m.owner);
+        if (!briefs.allow(briefKey(c, m), 'pending')) continue;   // stopped: it stays waiting for its brief
+        delete m.pending; changed = true;
         later.push([m, Collab.briefText(c, m), true]);
       }
     }
@@ -2347,7 +2367,7 @@ function createServer(token, port, deps = {}) {
     if (!changed) return;
     if (!saveCollabs(all)) return;   // not written down: it would be found changed, and told, at every look
     // after it is written down: telling a member asks for the list, which comes back here
-    for (const [m, text, name] of later) { if (name) nameIt(m); tellMember(m, text).catch(() => {}); }
+    for (const [m, text, name] of later) { if (name) nameIt(m); tellMember(m, text, 'hand').catch(() => {}); }
     const st = Collab.settings();
     for (const c of moved) {
       // read right before the write and only the members section replaced: a member writing the ledger at the same
@@ -2405,7 +2425,7 @@ function createServer(token, port, deps = {}) {
         r.rename = nameIt(m);
       } else r.rename = 'by-you';   // a terminal session: only its user can type /rename (a slash command in a message is not run)
       briefs.note(briefKey(c, m), m.owner);
-      const t = await tellMember(m, Collab.briefText(c, m)); r.brief = t.state; if (t.note) r.note = t.note;
+      const t = await tellMember(m, Collab.briefText(c, m), 'hand'); r.brief = t.state; if (t.note) r.note = t.note;
       results.push(r);
     }
     // only the 'send later' marks are written back: names tracked while the brief was being sent (seenName, names) stay
@@ -2438,7 +2458,7 @@ function createServer(token, port, deps = {}) {
     if (!Collab.readLedger(t, c).pending.some((p) => !p.done && p.question === q)) return { status: 404, ok: false, error: '帳本「待你裁定」裡沒有這一題（或已經裁定過）' };
     fs.writeFileSync(c.ledger, Collab.answerDecision(t, q, a, Date.now()));
     const text = Collab.decisionText(c, q, a); const results = [];
-    for (const m of c.members) { const r = await tellMember(m, text); results.push({ role: m.role, state: r.state, note: r.note || '' }); }
+    for (const m of c.members) { const r = await tellMember(m, text, 'hand'); results.push({ role: m.role, state: r.state, note: r.note || '' }); }
     return { status: 200, ok: true, results };
   };
 
@@ -3424,7 +3444,7 @@ function createServer(token, port, deps = {}) {
         // 2026-12-02. Not { yours }: words typed while it ran stay the draft.)
         const note = { command, stdout: r.stdout, stderr: r.stderr, code: r.code };
         const before = channels.peekShell(sid);
-        const s = channels.send(sid, Shell.noteText(before.concat([note])));
+        const s = channels.send(sid, Shell.noteText(before.concat([note])), undefined, '', undefined, { hand: true });
         let id;
         if (s.ok) { id = channels.shellId(sid); channels.sentShell(sid, before.map((x) => x.id).concat([id])); channels.seen(sid); } else id = channels.noteShell(sid, note);
         fresh();
@@ -4286,7 +4306,7 @@ function createServer(token, port, deps = {}) {
           const again = inCollabs.filter((x) => (c.log || []).slice(j).some((e) => e && e.role === 'user' && typeof e.text === 'string' && e.text.startsWith('（看板自動送出）') && e.text.slice(0, 60).includes(tag(x))));   // the board's own notice only, as Rewind.told (boardSaid): words of yours quoting it are not it
           let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined, offFiles: off }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
-          for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
+          for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m), undefined, '', undefined, { hand: true }); }   // (queued after the edit's turn; as it is now)
           fresh();
           // waitsRevert: sent, not done - Codex has yet to go back (Antigravity: to answer with the branch, or for a first
           // message - fresh - with a new session); the turn's own events say how it went (the page says so, by provider)
@@ -4325,7 +4345,7 @@ function createServer(token, port, deps = {}) {
           // a collaboration's notice that was in the part gone back from: told again (one from before a compaction, or
           // never cut away, is not - it used to be sent at every edit, the notice being out of reach of the walk back)
           const again = Rewind.told(file, rp.after, to, inCollabs.map(tag));
-          for (const x of inCollabs) if (again.includes(tag(x))) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (as it is now: it may have changed while the turn was stopped)
+          for (const x of inCollabs) if (again.includes(tag(x))) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m), undefined, '', undefined, { hand: true }); }   // (as it is now: it may have changed while the turn was stopped)
           fresh();
           return send(res, 200, { ok: true, sessionId: sid, inPlace: true });
         }
@@ -4347,7 +4367,7 @@ function createServer(token, port, deps = {}) {
         delete n.nameOf; carryOn(sid, n.sessionId);
         c.unsent = []; channels.remove(sid);   // (they went along: their pictures stay)
         // started afresh: told of its collaborations again, as a message of the board's own after yours
-        for (const x of inCollabs) { const now = collabList().find((y) => y.id === x.id), m = now && now.members.find((y) => y.sessionId === n.sessionId); if (m && !m.pending) channels.send(n.sessionId, Collab.briefText(now, m)); }
+        for (const x of inCollabs) { const now = collabList().find((y) => y.id === x.id), m = now && now.members.find((y) => y.sessionId === n.sessionId); if (m && !m.pending) channels.send(n.sessionId, Collab.briefText(now, m), undefined, '', undefined, { hand: true }); }
         fresh();
         return send(res, 200, { ok: true, sessionId: n.sessionId, fromStart: true });
       }
@@ -4542,7 +4562,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/schedule/run') {
         const s = schedules.get(body.id);
         if (!s || !runner) return send(res, 404, { ok: false, error: '找不到這筆排程' });
-        const now = Date.now(); const r = await runner.fire(s, now, now);
+        const now = Date.now(); const r = await runner.fire(s, now, now, '', true);
         fresh();
         return send(res, 200, r.ok ? { ok: true, sessionId: r.sessionId, status: r.status } : { ok: false, error: r.error || '沒有執行成功' });
       }
@@ -4560,7 +4580,7 @@ function createServer(token, port, deps = {}) {
         const keys = Object.keys(t); for (const k of keys.slice(0, Math.max(0, keys.length - 2000))) delete t[k];
         config.setValue('customTitles', t); fresh();
         let synced = false;
-        if (channels.get(sid) && name && !codeOf(sid)) { const r = channels.send(sid, '/rename ' + name); synced = !(r && r.ok === false); }
+        if (channels.get(sid) && name && !codeOf(sid)) { const r = channels.send(sid, '/rename ' + name, undefined, '', undefined, { hand: true }); synced = !(r && r.ok === false); }
         return send(res, 200, { ok: true, name, synced });
       }
       if (p === '/api/hide') {

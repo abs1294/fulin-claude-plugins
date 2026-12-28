@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // Red-team round 2 over the asset stack #29-36 (2026-12-20): Windows
 // BOM/CRLF/device names, home-as-project, tracked-file pollution,
 // private leaks (@import, MCP secrets, env injection), cross-version

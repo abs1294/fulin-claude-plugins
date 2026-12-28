@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // The slash command the caret is in (public/index.html): at the start of a message, and within it.
 const test = require('node:test');
 const assert = require('node:assert');

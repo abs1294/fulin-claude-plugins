@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/board-flow.test.js
 // Getting to the conversation that waits for you (asked 2026-12-25: 97 conversations in the list, the waiting ones
 // found by eye; no key went to one). Held here, the parts that decide:

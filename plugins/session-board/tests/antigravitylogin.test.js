@@ -1,4 +1,5 @@
 'use strict';
+require('./_nocli');
 // node --test plugins/session-board/tests/antigravitylogin.test.js
 // Signing Antigravity in from the board (lib/antigravitylogin.js, 2026-12-27): `agy login --no-browser` prints an
 // address and reads the code from its input. A fake process stands in; what it prints is what agy 1.6.4 printed on
