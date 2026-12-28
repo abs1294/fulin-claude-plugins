@@ -2,6 +2,15 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.111.2] - 2026-12-28
+### Fixed
+- **plugin 在個人設定關掉、這個專案的設定又打開時，它的 skills、agents、指令和 hooks 現在也會帶到四家（Codex、Copilot、Gemini、Antigravity）。** 這種 plugin 在 Claude 只有這個專案裡是開著的。以前換家時只帶它的 MCP 和零件（LSP、bin、monitors、channels），skills、agents、指令和 hooks 哪一家都沒帶。現在整個當成這個專案的 plugin：全部轉到這個專案的目的地（跟直接裝在這個專案的 plugin 同一套做法），只有這個資料夾的對話有；不會寫到個人的目的地，別的資料夾也不會有。
+  - 資料夾還沒被 Claude 信任時，跟其他專案 plugin 一樣：它的 hooks 與 MCP 不交給 Antigravity；skills、agents、指令是文字檔，照樣帶。
+  - 同一個 plugin 也直接裝在這個專案時，照舊以專案那一份為準，不走這一條。只是在**別的**專案也裝過的不受影響，這個專案一樣整個帶（以前連 MCP 和零件都不帶）；清冊上那個別的專案的那一列寫「裝在別的專案」。
+  - 它的 bin 跟個人 plugin 的 bin 有同名指令時，現在用它的（專案優先，跟直接裝在這個專案的一樣）；以前會執行到個人那一個。
+  - 資產轉換清冊跟著改：這種 plugin 那一列不再寫「skills／agents／commands／hooks 沒有帶」，改寫「當成這個專案的 plugin 帶過去，只有這個資料夾的對話有」；對應的說明卡片從「帶過去但不一樣的」移到「帶過去了，只是做法不同」那一段，它的 skills、agents、指令、hooks 各有自己的一列。
+- 實測範圍：只在 Windows 跑過。用假的家目錄實際跑四家的同步，檢查寫出來的檔在專案資料夾裡、個人目的地沒有任何一個；沒有開真的對話驗。
+
 ## [0.111.1] - 2026-12-28
 ### Changed
 - **只有跟接力佇列目前輪到的不同的對話才寫模型，而且只寫模型名稱。** 例如佇列輪到 Claude 時，Codex 的對話標「gpt-5.6」，Claude 的對話不標；左側清單、對話標頭、辦公室都一樣。左側清單原本常駐的「Codex」「Copilot」「Gemini」「Antigravity」標籤，和 0.111.0 在標頭多出的那一行說明都拿掉。有標模型的那一列，滑過看得到佇列目前輪到誰。還不知道模型時，沒有名稱可寫，寫那一家的名字。

@@ -339,6 +339,15 @@ function shellResolve(text, vars, platform) {
 }
 
 // ---- sources ----
+// Which plugins this folder's settings switch on or off (settings.local.json over settings.json, a file that cannot be
+// read says nothing) - over `base`, what the personal settings say, when it is given.
+function folderPluginSwitches(cwd, base = {}) {
+  const out = { ...base };
+  for (const name of ['settings.json', 'settings.local.json']) {
+    try { Object.assign(out, parseJson(fs.readFileSync(path.join(cwd, '.claude', name), 'utf8')).enabledPlugins || {}); } catch (e) {}
+  }
+  return out;
+}
 function pluginRoots(homeDir) {
   const out = [];
   try {
@@ -364,15 +373,14 @@ function pluginRoots(homeDir) {
 // project destinations - never personal ones, or they would run everywhere.
 // A plugin disabled in personal or project settings does not run in Claude
 // here, so it does not cross either.
-function projectPluginRoots(homeDir, cwd) {
+function projectInstalledRoots(homeDir, cwd) {
   const out = [];
   if (!cwd) return out;
   try {
     const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
-    const off = {};
-    for (const f of [path.join(homeDir, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-      try { Object.assign(off, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
-    }
+    let mine = {};
+    try { mine = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    const off = folderPluginSwitches(cwd, mine);
     const norm = normPathKey;
     for (const [id, list] of Object.entries(installed)) {
       if (off[id] === false) continue;
@@ -382,6 +390,33 @@ function projectPluginRoots(homeDir, cwd) {
     }
   } catch (e) {}
   return out;
+}
+// A personal install the personal settings switch off and THIS folder's settings switch on again: Claude runs the
+// plugin here and in no other folder, so all it brings is this folder's - converted to project destinations, held to
+// the project layer's rules (an untrusted folder, lib/portability.js actingCwd). Until 2026-12-28 only its MCP and its
+// parts were taken that way (partsRoots had this list to itself) and its skills, agents, commands and hooks went to
+// no provider: pluginRoots drops it (off personally), and the project list below knew installs alone.
+// (one installed for THIS folder as well is projectInstalledRoots' and is not taken twice; an install for some other
+// folder says nothing about this one - review 2026-12-28)
+function reEnabledHere(homeDir, cwd) {
+  const out = [];
+  if (!cwd) return out;
+  try {
+    const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    const here = folderPluginSwitches(cwd);
+    const taken = new Set(pluginRoots(homeDir).concat(projectInstalledRoots(homeDir, cwd)).map((x) => x.id));
+    for (const [id, list] of Object.entries(installed)) {
+      if (here[id] !== true || taken.has(id)) continue;
+      const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
+      const pick = entries.find((x) => x.scope === 'user') || entries.find((x) => !x.scope);
+      if (pick) out.push({ plugin: String(id).split('@')[0], id, root: pick.installPath, projectEnabled: true });
+    }
+  } catch (e) {}
+  return out;
+}
+// What is this folder's: the plugins installed for it, and the personal ones its settings switch on again.
+function projectPluginRoots(homeDir, cwd) {
+  return projectInstalledRoots(homeDir, cwd).concat(reEnabledHere(homeDir, cwd));
 }
 // .md files of one kind: personal first (it wins a name), then each plugin's.
 // Nested folders (Claude namespaces those as folder:name) flatten with a
@@ -2919,13 +2954,13 @@ function mcpSources(homeDir, cwd, report) {
     if (Array.isArray(list)) for (const n of list) if (typeof n === 'string') out.disabledProject.add(n);
   }
   const roots = partsRoots(homeDir, cwd);
-  for (const p of roots.personalAll.filter((x) => !x.projectEnabled)) {
+  for (const p of roots.personalAll) {
     const got = pluginServers(p.root);
     if (got.bad) { out.pluginUserBad = true; report.skipped.push('MCP plugin「' + p.plugin + '」：宣告檔讀不懂，個人 MCP 這次不轉、已轉的條目不刪'); continue; }
     const servers = withoutChannels(p, got.servers);
     if (Object.keys(servers).length) out.pluginUser.push({ plugin: p.plugin, id: p.id || '', root: p.root, servers });
   }
-  if (cwd) for (const p of roots.project.concat(roots.personalAll.filter((x) => x.projectEnabled))) {
+  if (cwd) for (const p of roots.project) {
     const got = pluginServers(p.root);
     if (got.bad) { out.pluginProjectBad = true; report.skipped.push('MCP 專案 plugin「' + p.plugin + '」：宣告檔讀不懂，專案 MCP 這次不轉、已轉的條目不刪'); continue; }
     const servers = withoutChannels(p, got.servers);
@@ -5493,42 +5528,22 @@ function partsCollect(homeDir, cwd) {
   // folder B's assets (red team round 3). Collect all personal plugins;
   // per-folder things (monitor/channel/bin) check `hereOff`.
   const here = new Set(roots.personal.map((x) => x.root));
-  const projEnabled = roots.personalAll.filter((x) => x.projectEnabled);
-  const parts = PluginParts.collect(homeDir, cwd,
-    roots.personalAll.filter((x) => !x.projectEnabled),
-    roots.project.concat(projEnabled));
+  const parts = PluginParts.collect(homeDir, cwd, roots.personalAll, roots.project);
   for (const pl of parts.plugins) if (pl.scope === 'personal' && !here.has(pl.root)) pl.hereOff = true;
   return parts;
 }
 function partsRoots(homeDir, cwd) {
   const personalAll = pluginRoots(homeDir);
-  // Personally disabled but re-enabled in this project is a valid Claude
-  // enablement; pluginRoots dropped it, so bring it back for this folder.
-  if (cwd) {
-    try {
-      const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
-      const projOff = {};
-      for (const f of [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-        try { Object.assign(projOff, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
-      }
-      for (const [id, list] of Object.entries(installed)) {
-        if (projOff[id] !== true || personalAll.some((x) => x.id === id)) continue;
-        if ((Array.isArray(list) ? list : []).some((x) => x && x.installPath && (x.scope === 'project' || x.scope === 'local'))) continue;
-        const pick = (Array.isArray(list) ? list : []).find((x) => x && x.installPath && (x.scope === 'user' || !x.scope));
-        if (pick) personalAll.push({ plugin: String(id).split('@')[0], id, root: pick.installPath, projectEnabled: true });
-      }
-    } catch (e) {}
-  }
   let personal = personalAll;
-  const project = cwd ? projectPluginRoots(homeDir, cwd) : [];
+  // What is this folder's, by the one list everything of a plugin goes by: installed for it, or off personally and
+  // switched on again here (projectEnabled). Such a one was kept among the personal ones with the mark until
+  // 2026-12-28, for every reader to pick out - and its bin/ was not, so a personal plugin's command of the same name ran.
+  const project = projectPluginRoots(homeDir, cwd);
   if (cwd) {
-    const off = {};
-    for (const f of [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-      try { Object.assign(off, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
-    }
+    const off = folderPluginSwitches(cwd);
     // Exact id match: kit@other-mkt:false must not disable kit@mkt.
     personal = personal.filter((x) => off[x.id] !== false);
-    const projNames = new Set(project.map((x) => x.plugin));
+    const projNames = new Set(project.filter((x) => !x.projectEnabled).map((x) => x.plugin));   // (installs: another marketplace's plugin of that name, switched on here, runs beside the personal one)
     personal = personal.filter((x) => !projNames.has(x.plugin));
   }
   return { personal, personalAll, project };
@@ -6208,7 +6223,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   // providers that read the same file have no such cap and the reader would not know why agy missed the end of it.
   if (wantAgy && cwd && !homeCwd && !claudeTrustsFolder(homeDir, cwd)) {
     // (a plugin switched off personally and on by this folder's settings is this folder's as well - partsCollect)
-    let projPlugins = []; try { const pr = partsRoots(homeDir, cwd); projPlugins = [...new Set(pr.project.concat(pr.personalAll.filter((x) => x.projectEnabled)).map((x) => x.plugin))]; } catch (e) { projPlugins = []; }
+    let projPlugins = []; try { projPlugins = [...new Set(partsRoots(homeDir, cwd).project.map((x) => x.plugin))]; } catch (e) { projPlugins = []; }
     if (projPlugins.length) report.skipped.push('專案層 plugin（' + projPlugins.join('、') + '，含這個資料夾的設定打開的）帶來要執行的東西（bin/、monitors、channels，以及它們的 MCP 與 LSP 橋接）→ Antigravity：' + AGY_UNTRUSTED);
   }
   const agyRuleCap = (dest, content) => {

@@ -438,7 +438,7 @@ test('the sync\'s own report says of Antigravity no more than the ledger does: a
 
 // ---- review 2026-12-28 --------------------------------------------------------------------------------------------------
 const patch = (file, fn) => { let j = {}; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {} fn(j); F.mk(file, JSON.stringify(j)); };
-test('a personal plugin switched off personally and on again by this folder\'s settings: the ledger says what the sync does with it - its MCP and parts as this folder\'s, its skills not carried', () => {
+test('a personal plugin switched off personally and on again by this folder\'s settings: all it brings is this folder\'s - the sync carries it so, and the ledger says what the sync does', () => {
   for (const trusted of [true, false]) {
     const { home, proj } = fixture({ trusted });
     const root = path.join(home, '.claude', 'plugins', 'cache', 'm', 'onhere', '1.0.0');
@@ -452,30 +452,54 @@ test('a personal plugin switched off personally and on again by this folder\'s s
     patch(path.join(home, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'onhere@m': false }); });
     patch(path.join(proj, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'onhere@m': true }); });
     assert.strictEqual(P.claudeTrustsFolder(home, proj), trusted);
-    // what the sync does: this folder's, for its MCP
-    assert.deepStrictEqual(P.partsRoots(home, proj).personalAll.filter((x) => x.projectEnabled).map((x) => x.plugin), ['onhere']);
-    assert.strictEqual(Object.keys(P.antigravityMcp(home, proj)).includes('onheresrv'), trusted, 'handed to Antigravity only in a folder Claude trusts');
+    // what the sync does: one list of such plugins, and everything of theirs goes by it as this folder's
+    assert.deepStrictEqual(P.partsRoots(home, proj).project.filter((x) => x.plugin === 'onhere').map((x) => x.projectEnabled), [true], 'once, among this folder\'s');
+    assert.deepStrictEqual(P.projectPluginRoots(home, proj).filter((x) => x.plugin === 'onhere').map((x) => [x.root, x.projectEnabled]), [[root, true]]);
+    assert.ok(!P.partsRoots(home, proj).personalAll.some((x) => x.plugin === 'onhere'), 'and not among the personal ones');
+    assert.ok(!P.partsRoots(home, '').personalAll.some((x) => x.plugin === 'onhere'), 'and not a personal one (asked with no folder): it runs in no other folder');
+    assert.strictEqual(Object.keys(P.antigravityMcp(home, proj)).includes('onheresrv'), trusted, 'its MCP: handed to Antigravity only in a folder Claude trusts');
     const inv = A.inventory(home, proj);
     const row = rowOf(inv, 'plugin', 'onhere');
     for (const p of A.PROVIDERS) {
       assert.strictEqual(row.providers[p].status, 'degraded', p + ': not called switched off');
-      assert.ok(row.providers[p].reasons.some((x) => /^這個 plugin 在個人設定是關的、這個專案的設定又把它打開：看板只把它的 MCP 和零件/.test(x)), p);
-      assert.ok(!row.providers[p].reasons.some((x) => /在 Claude 是關閉的/.test(x)), p);
+      assert.ok(row.providers[p].reasons.some((x) => /^這個 plugin 在個人設定是關的、這個專案的設定又把它打開：看板把它當成這個專案的 plugin，裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地/.test(x)), p);
+      assert.ok(!row.providers[p].reasons.some((x) => /在 Claude 是關閉的|沒有帶$/.test(x)), p);
       assert.ok(inv.plain.groups[p].some((g) => g.id === 'plugin-on-here'), p + ': the reader is told in its own heading');
+      assert.ok(!inv.plain.groups[p].some((g) => g.id === 'plugin-off' && JSON.stringify(g).includes('onhere')), p + ': and not under the heading of a plugin that is off');
     }
-    assert.strictEqual(row.providers.antigravity.reasons.some((x) => x.includes(P.AGY_UNTRUSTED)), !trusted, 'and of Antigravity, that what it brings that runs was held back - there only');
-    // (one row, one story: it is not also told that its skills are carried and its hooks will be once the folder is trusted)
-    assert.ok(!row.providers.antigravity.reasons.some((x) => /照樣帶|hooks、bin/.test(x)), row.providers.antigravity.reasons.join(' | '));
+    // an untrusted folder: what it brings that runs is held back from Antigravity - the same sentence a plugin installed for this folder gets
+    assert.strictEqual(row.providers.antigravity.reasons.some((x) => /^這個 plugin 帶來要執行的東西（hooks、bin\/、monitors、channels，以及它的 MCP 與 LSP 橋接）沒有交給 Antigravity：/.test(x) && x.includes(P.AGY_UNTRUSTED)), !trusted);
+    assert.strictEqual(inv.rows.filter((r) => r.kind === 'mcp' && r.name === 'onheresrv').length, 1, 'its MCP server has one row');
     const mcp = rowOf(inv, 'mcp', 'onheresrv', '專案 plugin');
-    assert.ok(mcp, 'its MCP server has a row, as this folder\'s');
+    assert.ok(mcp, 'as this folder\'s');
     assert.notStrictEqual(mcp.providers.codex.status, 'blocked');
     assert.strictEqual(mcp.providers.antigravity.status === 'blocked', !trusted);
     if (!trusted) assert.ok(says(mcp.providers.antigravity, new RegExp('^這個 MCP 沒有交給 Antigravity：')));
-    // its skill: no row, and a sync writes none
-    assert.ok(!inv.rows.some((r) => r.kind === 'skill' && /onhereskill/.test(r.name)), 'its skill is not listed as carried');
-    assert.ok(!inv.rows.some((r) => ['agent', 'command', 'hook'].includes(r.kind) && /onhere/.test(r.name + ' ' + r.source + ' ' + JSON.stringify(r.providers.codex))), 'nor its agent, command or hook');
-    P.syncAll(home, proj, { provider: 'codex', skills: () => ({}) });
-    for (const d of [path.join(home, '.agents', 'skills'), path.join(proj, '.agents', 'skills')]) assert.ok(!(fs.existsSync(d) ? fs.readdirSync(d) : []).some((n) => /onhereskill/.test(n)), 'a sync does not carry its skill: ' + d);
+    // its skill, agent, command and hook: a row each, this folder's - by the sync's own lists
+    assert.ok(P.hookSources(home, proj, 'project').some((h) => h.label === 'onhere' && h.event === 'Stop' && h.scope === 'project'), 'the sync has its hook as this folder\'s');
+    assert.ok(!P.hookSources(home, proj, 'personal').some((h) => h.label === 'onhere'), 'and not as a personal one');
+    for (const [kind, name] of [['skill', 'onhere:onhereskill'], ['agent', 'onhere:onhereagent'], ['command', 'onhere:onherecmd'], ['hook', 'onhere Stop']]) {
+      const all = inv.rows.filter((r) => r.kind === kind && r.name === name);
+      assert.deepStrictEqual(all.map((r) => r.scope), ['專案'], kind + ' ' + name + ': one row, this folder\'s');
+      assert.strictEqual(all[0].providers.codex.status, 'converted', kind);
+      assert.strictEqual(all[0].providers.antigravity.status, kind === 'hook' && !trusted ? 'blocked' : 'converted', kind + ': held back from Antigravity only where it runs and the folder is not trusted');
+    }
+    // and a sync writes them where this folder's things go - nothing of it among the personal destinations
+    const walk = (d, out = []) => { let n = []; try { n = fs.readdirSync(d); } catch (e) { return out; } for (const x of n) { const f = path.join(d, x); let st; try { st = fs.lstatSync(f); } catch (e) { continue; } if (st.isDirectory()) walk(f, out); else out.push(f); } return out; };
+    for (const prov of A.PROVIDERS) P.syncAll(home, proj, { provider: prov, skills: () => ({}) });
+    const wrote = (rel) => fs.existsSync(path.join(proj, rel));
+    for (const rel of ['.agents/skills/onhereskill/SKILL.md', '.agents/skills/onherecmd/SKILL.md', '.codex/agents/onhereagent.toml', '.github/skills/onhereskill/SKILL.md', '.github/agents/onhereagent.agent.md', '.github/prompts/onherecmd.prompt.md',
+      '.gemini/skills/onhereskill/SKILL.md', '.gemini/agents/onhereagent.md', '.gemini/commands/onherecmd.toml', '.agents/plugins/session-board-portability/agents/onhereagent.md']) assert.ok(wrote(rel), 'written for this folder: ' + rel);
+    for (const d of ['.agents', '.codex', '.copilot', '.gemini', '.github']) assert.deepStrictEqual(walk(path.join(home, d)).filter((x) => /onhere/.test(x)), [], 'nothing of it among the personal destinations: ' + d);
+    // its hook is merged into files whose names say nothing of it, and its command travels base64: read what is inside
+    const inside = (f) => { let t = ''; try { t = fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } return t + ' ' + (t.match(/[A-Za-z0-9+/=]{12,}/g) || []).map((x) => Buffer.from(x, 'base64').toString('utf8')).join(' '); };
+    for (const [rel, has] of [['.codex/hooks.json', true], ['.github/hooks/session-board-portability.json', true], ['.gemini/settings.json', true], ['.agents/plugins/session-board-portability/hooks.json', trusted]]) {
+      assert.ok(wrote(rel), 'there is a hooks file for this folder: ' + rel);
+      assert.strictEqual(inside(path.join(proj, rel)).includes('echo onherehook'), has, 'its hook in ' + rel + (trusted ? '' : ' (untrusted: not for Antigravity)'));
+    }
+    const mineFiles = ['.agents', '.codex', '.copilot', '.gemini', '.github'].flatMap((d) => walk(path.join(home, d)));
+    assert.ok(mineFiles.some((f) => path.basename(f) === 'hooks.json'), 'the personal hooks files are there to be read');
+    assert.deepStrictEqual(mineFiles.filter((f) => /onhere(?:hook|srv|skill|agent|cmd)/.test(inside(f))), [], 'nor inside any personal file');
     // and what the heading tells the reader to do works: switched on personally, the skill is carried
     patch(path.join(home, '.claude', 'settings.json'), (j) => { j.enabledPlugins['onhere@m'] = true; });
     const inv2 = A.inventory(home, proj);
@@ -496,6 +520,49 @@ test('a personal plugin switched off personally and on again by this folder\'s s
     const off = A.inventory(home, proj).rows.find((r) => r.kind === 'plugin' && r.name === 'onhere' && r.scope === '專案');
     assert.ok(off.providers.codex.status === 'blocked' && off.providers.codex.reasons.some((x) => /在 Claude 是關閉的/.test(x)), JSON.stringify(off.providers.codex));
   }
+});
+
+test('a plugin switched on by this folder\'s settings is this folder\'s also when it is installed for some other project', () => {
+  for (const scope of ['project', 'local']) for (const sameCopy of [true, false]) {
+    const { home, proj } = fixture({ trusted: true }), other = tmpDir('session-board-agyledger-other-');
+    const at = (v) => path.join(home, '.claude', 'plugins', 'cache', 'm', 'onhere', v), root = at('1.0.0');
+    for (const r of [root, at('0.9.0')]) {
+      F.mk(path.join(r, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'onhere', version: '1.0.0' }));
+      F.mk(path.join(r, '.mcp.json'), JSON.stringify({ mcpServers: { onheresrv: { command: 'node', args: ['x.js'] } } }));
+      F.mk(path.join(r, 'skills', 'onhereskill', 'SKILL.md'), '---\nname: onhereskill\n---\nx\n');
+    }
+    patch(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), (j) => { j.version = j.version || 2; j.plugins = j.plugins || {};
+      j.plugins['onhere@m'] = [{ scope, projectPath: other, installPath: sameCopy ? root : at('0.9.0'), version: '1.0.0' }, { scope: 'user', installPath: root, version: '1.0.0' }]; });
+    patch(path.join(home, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'onhere@m': false }); });
+    patch(path.join(proj, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'onhere@m': true }); });
+    const said = scope + (sameCopy ? ', the same copy' : ', another copy');
+    assert.deepStrictEqual(P.projectPluginRoots(home, proj).filter((x) => x.plugin === 'onhere').map((x) => [x.root, x.projectEnabled]), [[root, true]], said);
+    assert.ok(Object.keys(P.antigravityMcp(home, proj)).includes('onheresrv'), said + ': its MCP');
+    P.syncAll(home, proj, { provider: 'codex', skills: () => ({}) });
+    assert.ok(fs.existsSync(path.join(proj, '.agents', 'skills', 'onhereskill', 'SKILL.md')), said + ': its skill is written for this folder');
+    const rows = A.inventory(home, proj).rows.filter((r) => r.kind === 'plugin' && r.name === 'onhere');
+    const why = (s) => rows.filter((r) => r.scope === s).map((r) => r.providers.codex.reasons.join('\n'));
+    assert.strictEqual(why('個人').length, 1); assert.match(why('個人')[0], /^這個 plugin 在個人設定是關的、這個專案的設定又把它打開/, said);
+    assert.strictEqual(why('專案').length, 1); assert.match(why('專案')[0], /^裝在別的專案（/, said + ': the other folder\'s install is called that, not switched on here nor off');
+    // the other folder has its settings to go by, and they do not switch it on
+    assert.ok(!P.projectPluginRoots(home, other).some((x) => x.plugin === 'onhere'), said + ': off in the other folder');
+  }
+});
+
+test('bin/ on PATH: a plugin this folder\'s settings switch on comes before the personal ones, as one installed here does - and is on no PATH of another folder', () => {
+  const { home, proj } = fixture({ trusted: true });
+  const root = (n) => path.join(home, '.claude', 'plugins', 'cache', 'm', n, '1.0.0');
+  for (const n of ['mine', 'onhere']) {
+    F.mk(path.join(root(n), '.claude-plugin', 'plugin.json'), JSON.stringify({ name: n, version: '1.0.0' }));
+    F.mk(path.join(root(n), 'bin', 'sametool.cmd'), '#!/bin/sh\necho ' + n + '\n'); fs.chmodSync(path.join(root(n), 'bin', 'sametool.cmd'), 0o755);
+  }
+  patch(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), (j) => { j.version = j.version || 2; j.plugins = j.plugins || {};
+    for (const n of ['mine', 'onhere']) j.plugins[n + '@m'] = [{ scope: 'user', installPath: root(n), version: '1.0.0' }]; });
+  patch(path.join(home, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'mine@m': true, 'onhere@m': false }); });
+  patch(path.join(proj, '.claude', 'settings.json'), (j) => { j.enabledPlugins = Object.assign({}, j.enabledPlugins, { 'onhere@m': true }); });
+  const says = (cwd) => P.binPathFor(home, cwd).map((d) => path.join(d, 'sametool.cmd')).filter((f) => fs.existsSync(f)).map((f) => /echo (\w+)/.exec(fs.readFileSync(f, 'utf8'))[1]);
+  assert.deepStrictEqual(says(proj), ['onhere', 'mine'], 'the first of a name is the one that runs');
+  assert.deepStrictEqual(says(''), ['mine'], 'asked with no folder (an untrusted one, for Antigravity): the personal ones alone');
 });
 
 test('the env row of a settings file lists what the sync puts on a process - the same names, by the sync\'s own rule', () => {

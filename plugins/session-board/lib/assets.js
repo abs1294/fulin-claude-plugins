@@ -126,15 +126,15 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const AGY = ['antigravity'];
   // (the plugins that are this folder's for that rule: the project's own, and a personal one this folder's settings
   // switch on - lib/portability.js partsCollect)
-  // A personal plugin switched off in the personal settings and on again in this folder's: the sync takes its MCP and
-  // its parts (LSP, bin, monitors, channels) as this folder's - lib/portability.js partsRoots - and not its skills,
-  // agents, commands and hooks (pluginRoots / projectPluginRoots know neither). The ledger goes by the sync's own list
-  // (review 2026-12-28: it called such a plugin switched off and listed none of its MCP).
-  let projOn = []; try { projOn = cwd ? P.partsRoots(homeDir, cwd).personalAll.filter((x) => x.projectEnabled) : []; } catch (e) { projOn = []; }
+  // A personal plugin switched off in the personal settings and on again in this folder's: the sync takes all it
+  // brings as this folder's (lib/portability.js reEnabledHere - its MCP and parts by partsRoots, its skills, agents,
+  // commands and hooks by projectPluginRoots). The ledger goes by the sync's own lists (review 2026-12-28: it called
+  // such a plugin switched off and listed none of its MCP; and until the sync took the rest, said the rest was not carried).
+  let projOn = []; try { projOn = cwd ? P.partsRoots(homeDir, cwd).project.filter((x) => x.projectEnabled) : []; } catch (e) { projOn = []; }
   const projOnIds = new Set(projOn.map((x) => x.id + '|' + x.root));
   // (by the install - id and folder - not by the name: a plugin installed personally too is not this folder's there)
   let agyHeldPlugins = new Set();
-  if (agyHeld) { try { const pr = P.partsRoots(homeDir, cwd); agyHeldPlugins = new Set(pr.project.concat(projOn).map((x) => x.id + '|' + x.root)); } catch (e) {} }
+  if (agyHeld) { try { agyHeldPlugins = new Set(P.partsRoots(homeDir, cwd).project.map((x) => x.id + '|' + x.root)); } catch (e) {} }
   const modelRow = (row, model, kindLabel, only) => {
     if (!model) return;
     for (const prov of only || PROVIDERS) {
@@ -154,30 +154,35 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   for (const p of plugins) {
     const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
     const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
-    const onHere = projOnIds.has(p.id + '|' + p.root);
+    // (an install for some other folder is that folder's row, even when it is the same copy on disk as the personal one)
+    const elsewhere = (p.scope === 'project' || p.scope === 'local') && !thisProject;
+    const onHere = !elsewhere && projOnIds.has(p.id + '|' + p.root);
     // (this folder's own plugin: the sync's list says whether it is carried - this folder's settings can switch one the
     // personal settings have off on again, or one of its own off; lib/portability.js projectPluginRoots. review 2026-12-28)
-    const asProject = !!thisProject && projectKeys.has(p.id + '|' + p.root);
+    const asProject = (!!thisProject || onHere) && projectKeys.has(p.id + '|' + p.root);
     const offHere = !!thisProject && !asProject;
-    if (asProject) {
+    if (asProject && onHere) {
+      const lead = '這個 plugin 在個人設定是關的、這個專案的設定又把它打開：看板把它當成這個專案的 plugin，裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地，只有這個資料夾的對話有';
+      degrade(row, lead + '（這家有自己的 plugin 機制，看板目前沒有用）', OLD3);
+      degrade(row, lead + '（Antigravity 有自己的 plugin 資料夾，看板只放一個自己的來裝轉過去的 agents 與 hooks，沒有把這個 plugin 整包裝成它的 plugin）', AGY);
+    }
+    else if (asProject) {
       degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（這家有自己的 plugin 機制，看板目前沒有用）', OLD3);
       // (Antigravity: the board does use its plugin folder - one of the board's own, for the agents and hooks it
       // converts, lib/portability.js agyPluginDir - but the Claude plugin itself is not installed there as a plugin)
       degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（Antigravity 有自己的 plugin 資料夾，看板只放一個自己的來裝轉過去的 agents 與 hooks，沒有把這個 plugin 整包裝成它的 plugin）', AGY);
     }
     else if (offHere && projectPlugins.some((x) => x.id === p.id)) block(row, '不是目前用的版本，不轉');
-    else if (p.disabled && onHere) degrade(row, '這個 plugin 在個人設定是關的、這個專案的設定又把它打開：看板只把它的 MCP 和零件（LSP、bin、monitors、channels，各有自己的一列）當成這個專案的帶過去，它的 skills／agents／commands／hooks 沒有帶');
+    else if (elsewhere) block(row, '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
     else if (p.disabled || offHere) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
-    else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
+    else if (!activeIds.has(p.id + '|' + p.root)) block(row, '不是目前用的版本，不轉');
     else {
       degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（這家有自己的 plugin 機制，看板目前沒有用）', OLD3);
       degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（Antigravity 有自己的 plugin 資料夾，看板只放一個自己的來裝轉過去的 agents 與 hooks，沒有把這個 plugin 整包裝成它的 plugin）', AGY);
     }
     // an untrusted folder: what this folder's plugin brings that runs is not handed to Antigravity (the sync's own line)
-    const carried = asProject || (!p.disabled && !thisProject && activeIds.has(p.id + '|' + p.root));
-    // (switched on by this folder's settings: only its MCP and parts are this folder's, so only those are what was held)
-    if (agyHeldPlugins.has(p.id + '|' + p.root) && onHere && !carried) degrade(row, '這個 plugin 的 MCP 和零件（bin/、monitors、channels、LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED, AGY);
-    else if (agyHeldPlugins.has(p.id + '|' + p.root) && carried) {
+    const carried = asProject || (!p.disabled && !thisProject && !elsewhere && activeIds.has(p.id + '|' + p.root));
+    if (agyHeldPlugins.has(p.id + '|' + p.root) && carried) {
       degrade(row, '這個 plugin 帶來要執行的東西（hooks、bin/、monitors、channels，以及它的 MCP 與 LSP 橋接）沒有交給 Antigravity：' + P.AGY_UNTRUSTED + '（skills／agents／commands 是文字檔，照樣帶）', AGY);
     }
     if (carried) {
@@ -678,8 +683,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     if (pj.obj) each(mcpMap(pj.obj.mcpServers, path.join(p.root, '.claude-plugin', 'plugin.json'), scope), path.join(p.root, '.claude-plugin', 'plugin.json'));
   };
   for (const p of active) pluginMcp(p, 'plugin');
-  for (const p of projectPlugins) pluginMcp(p, '專案 plugin');
-  for (const p of projOn) pluginMcp(p, '專案 plugin');   // (switched on by this folder's settings: this folder's, as the sync has it)
+  for (const p of projectPlugins) pluginMcp(p, '專案 plugin');   // (a personal one this folder's settings switch on is among them: this folder's, as the sync has it)
   // Antigravity gets one set of servers for a conversation: a name both the personal layer and this folder have is
   // the project's there (lib/portability.js syncMcp - the order Claude itself gives such a name). Said on both rows.
   {
