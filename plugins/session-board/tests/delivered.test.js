@@ -259,6 +259,13 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     const row = '#peekBody .chg-given:has(.p[title$="claude-notes.md"])';
     const btn = await p.evaluate((q) => { const e = document.querySelector(q + ' .chg-mark'), r = e.getBoundingClientRect(), bx = document.querySelector('#peekBody').getBoundingClientRect(), name = document.querySelector(q + ' .p').getBoundingClientRect(); return { text: e.textContent, inside: r.left >= bx.left && r.right <= bx.right + 1, bg: getComputedStyle(e).backgroundColor, name: name.width, wide: document.querySelector('#peekBody').scrollWidth <= document.querySelector('#peekBody').clientWidth + 1 }; }, row);
     assert.strictEqual(btn.text, '不是交付檔'); assert.ok(btn.inside && btn.wide, JSON.stringify(btn)); assert.ok(btn.name > 120, 'the name has room: ' + btn.name); assert.notStrictEqual(btn.bg, 'rgba(0, 0, 0, 0)');
+    // one row while there is room, a long name too; the buttons under the name only in a narrow panel (asked 2026-12-28)
+    const lines = (long) => p.evaluate(([q, long]) => { const top = document.querySelector(q + ' .chg-given-top'), n = top.querySelector('.p').firstChild, was = n.data; if (long) n.data = 'C:\\Users\\User\\' + 'long-folder-name\\'.repeat(12) + was; const r = top.querySelector('.chg-row').getBoundingClientRect(), bs = [...top.querySelectorAll('.chg-more')].map((x) => x.getBoundingClientRect()), bx = document.querySelector('#peekBody'); const o = { panel: bx.clientWidth, name: r.width, beside: bs.length === 2 && bs.every((x) => x.left >= r.right - 5 && x.top < r.bottom && x.bottom > r.top), under: bs.length === 2 && bs.every((x) => x.top >= r.bottom - 1), fits: bx.scrollWidth <= bx.clientWidth + 1 }; n.data = was; return o; }, [row, long]);
+    for (const [w, panel] of [[1500, 1000], [1500, 820], [1500, 460], [390, 0]]) {   // (0: the width the board gives it)
+      await p.setViewportSize({ width: w, height: 844 }); await p.evaluate((x) => { document.querySelector('#peek').style.width = x ? x + 'px' : ''; }, panel); await wait(200);
+      for (const long of [false, true]) { const o = await lines(long); t.diagnostic(JSON.stringify([w, panel, long, o])); assert.ok(o.fits && (panel >= 820 ? o.beside : o.under), JSON.stringify([w, panel, long, o])); }
+    }
+    await p.setViewportSize({ width: view.w, height: 844 });
     await p.click(row + ' .chg-mark'); await p.waitForFunction(() => /這一輪沒有交付檔/.test(document.querySelector('#peekBody').innerText));
     g = await groups(); assert.ok(!g['這次交付']); assert.ok(g['回覆提到的其他檔與資料夾'].includes('claude-notes.md'));
     await p.click('#peekBody details[data-k="named"] > summary'); await p.click(row + ' .chg-mark:has-text("算交付檔")');
