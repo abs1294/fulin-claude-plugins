@@ -879,6 +879,7 @@
   .chg-more { flex: none; font-size: var(--fs-sm); padding: 2px 10px; margin-right: 12px; }
   .chg-linkrow .chg-more { margin-right: 0; }
   .chg-mark { margin-left: -4px; }
+  .btn.chg-off { min-width: 34px; padding-inline: 0; background: var(--fill); color: var(--ink); } .btn.chg-off:hover { background: var(--btn-h); } @media (pointer: coarse) { .btn.chg-off { min-width: 44px; } }   /* (an ✕ alone, asked 2026-12-29: DESIGN's quiet grey button) */
   @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
   .cmds { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); max-height: 320px; overflow-y: auto; z-index: 3; padding: 4px; }
   .cmds[hidden] { display: none; }
@@ -16304,7 +16305,7 @@ async function openChanges(s) {
     const givenKeys = new Set(allGiven.map((x) => key(x.abs)));
     const edits = new Map(d.files.map((x) => [key(x.path), x]));
     const stamp = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '');
-    list.append(el('div', 'chg-note', '交付檔由 ' + provWord(s.provider) + ' 在回覆結尾寫「交付檔：」告訴你，這裡會一直累積。看板更新前的對話和終端機的對話沒有寫，由看板依檔案種類猜。列錯了，按旁邊的「不是交付檔」或「算交付檔」，之後以你按的為準。'));
+    list.append(el('div', 'chg-note', '交付檔由 ' + provWord(s.provider) + ' 在回覆結尾寫「交付檔：」告訴你，這裡會一直累積。看板更新前的對話和終端機的對話沒有寫，由看板依檔案種類猜。列錯了，按旁邊的 ✕ 拿掉（檔案不會刪），或按「算交付檔」加進來，之後以你按的為準。'));
     // the page is read anew on each load, the server only when the board starts: a board still running the older server
     // does not send what the replies handed you
     if (!d.given || allGiven.some((g) => g.deliv === undefined)) list.append(el('div', 'chg-note', '看板還在跑舊的程式，分不出哪些是交付檔。重啟看板後就會出現。'));
@@ -16326,7 +16327,8 @@ async function openChanges(s) {
     };
     // kept by the board, and drawn again from what it now says; the list stays where it was
     const markBtn = (abs, on) => {
-      const b = el('button', 'btn chg-more chg-mark', on ? '算交付檔' : '不是交付檔'); b.type = 'button'; b.title = on ? '放進交付檔，之後都算' : '從交付檔拿掉，之後都不算';
+      const b = el('button', 'btn chg-more chg-mark', on ? '算交付檔' : '✕'); b.type = 'button'; b.title = on ? '放進交付檔，之後都算' : '不是交付檔：從這份清單拿掉，之後都不算（檔案不會刪）';
+      if (!on) { b.classList.add('chg-off'); b.setAttribute('aria-label', '不是交付檔：' + relOf(abs)); }
       b.addEventListener('click', async () => {
         b.disabled = true; const r = await api('/api/delivered', { sessionId: sid, path: abs, on }).catch(() => ({ ok: false, data: {} }));
         if (!r.ok) { b.disabled = false; return say((r.data && r.data.error) || '沒有記下來，再按一次', true); }
