@@ -235,6 +235,10 @@ test('a phone on its side: the phone layout, folded; most of the screen for the 
   assert.strictEqual(a.side, 0); assert.ok(a.more > 0, 'its actions behind ⋯'); assert.deepStrictEqual(a.end, ['btn back']); assert.ok(a.wide);
   assert.ok(a.top <= a.H * 0.2, 'the heading is one short row: ' + a.top);
   assert.ok(a.scroll >= a.H * 0.35, 'room for the conversation with the bar up too: ' + a.scroll);
+  // with a long reason said: there to read (scrolled inside), still room
+  await p.evaluate(() => { const c = [...document.querySelectorAll('#col .card.denied')].pop(); authNotes[c._dn.it.useId] = { no: 'gone', why: '這會刪掉共用資料庫裡的整張資料表，裡面的資料救不回來。'.repeat(6) }; drawDeniedBar(); }); await p.waitForTimeout(300);
+  const c = await look(), sc = await p.evaluate(() => { const x = document.querySelector('#deniedBar .db-scope'), r = x.getBoundingClientRect(); return { h: r.height, inside: r.bottom <= innerHeight && r.top >= 0, whole: x.scrollHeight <= x.clientHeight + 1 || getComputedStyle(x).overflowY === 'auto', t: x.textContent.slice(0, 8), over: document.documentElement.scrollWidth > innerWidth }; }); t.diagnostic(JSON.stringify([c, sc]));
+  assert.ok(sc.h >= 30 && sc.inside && sc.whole && sc.t === '不能永久授權：這' && !sc.over, JSON.stringify(sc)); assert.ok(c.scroll >= c.H * 0.35, 'room with a long reason: ' + c.scroll);
   await open(PLAIN); const b = await look(); t.diagnostic(JSON.stringify(b));
   assert.ok(b.scroll >= b.H * 0.55, 'the conversation has most of the screen: ' + b.scroll + ' of ' + b.H);
   // the ▾ opens the figures, and closes them; the page is the conversation's again

@@ -262,7 +262,7 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
   + '不要還沒做就先開口要授權：直接執行，真的被擋下了才請使用者授權。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
   + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方和輸入框上方顯示「本次授權」「永久授權」按鈕，'
-  + '幫他授權（本次授權只放行這一次，永久授權連之後同樣的動作也放行）。使用者具體授權之後，照原本的做法再執行一次。'
+  + '幫他授權（本次授權只放行這一次，永久授權連之後同一類動作也放行）。使用者具體授權之後，照原本的做法再執行一次。'
   + '用 CronCreate 排的排程：看板會讓這個對話在排程時間前一直開著（程序被關掉也會自動叫醒），排程照常由你自己在時間到時執行。'
   + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
@@ -275,6 +275,7 @@ const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.
 const Delivered = require('./delivered');   // which files a conversation hands over, said by itself (2026-12-27)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
+const AuthRules = require('./authrules');
 const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to members of all four providers (2026-12-22)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
@@ -482,6 +483,7 @@ class Channels {
       shellNotes: c.shellNotes && c.shellNotes.length ? c.shellNotes : undefined, shellSeq: c.shellSeq || undefined,
       // the agent role this conversation runs as (see roles()); none = an ordinary conversation
       agent: c.agent || undefined,
+      authTold: c.authTold && c.authTold.length ? c.authTold : undefined,   // the kept authorizations it was ever told (_keptBlock): those taken away since are taken back in words
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
@@ -1108,6 +1110,7 @@ class Channels {
     // 2.1.331: with --name it stays, also across a resume and with another title written into the transcript meanwhile.
     let code = ''; try { code = String(this.codeOf(c.sessionId) || ''); } catch (e) {}
     if (code && !code.startsWith('-')) args.push('--name', code);
+    c.authSaid = '';   // (_keptBlock)
     c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = c.askTurn = false; c.ask = ''; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
     if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
@@ -1127,7 +1130,7 @@ class Channels {
     }
     if (collabEntry) args.push(...CollabRelay.claudeArgs(collabEntry));
     let rules = []; try { rules = this.authFor(c.cwd) || []; } catch (e) {}
-    const AR = require('./authrules'), st = AR.settingsArg(rules);
+    const AR = AuthRules, st = AR.settingsArg(rules);
     if (!this.bypasses(c)) {
       const settings = st ? JSON.parse(st) : {};
       if (collabEntry) { const pm = settings.permissions = settings.permissions || {}; pm.allow = [...new Set((Array.isArray(pm.allow) ? pm.allow : []).concat(CollabRelay.claudeAllowRules()))]; }   // added to, never replacing, whatever else the settings carry
@@ -1201,7 +1204,8 @@ class Channels {
     // /clear: the same process goes on under a new session id (measured 2026-11-25 on 2.1.331: conversation_reset, then
     // every event with the new id; the old transcript stays as it was). Not followed, the board would read and, started
     // again, carry on the conversation from before it was cleared.
-    if (e.type === 'conversation_reset' && e.trigger === 'clear') c.cleared = true;
+    if (e.type === 'system' && e.subtype === 'compact_boundary') c.authSaid = '';   // (_keptBlock)
+    if (e.type === 'conversation_reset' && e.trigger === 'clear') { c.cleared = true; c.authSaid = ''; }
     else if (c.cleared && typeof e.session_id === 'string' && e.session_id !== c.sessionId && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(e.session_id)) { c.cleared = false; this._moveTo(c, e.session_id); }
     // Events that belong to a subagent carry the id of the tool call that
     // started it. Its chatter is not this conversation's reply: only the main
@@ -1499,6 +1503,18 @@ class Channels {
     } catch (e) { return null; }
   }
 
+  // What you kept with 「永久授權」, said beside this message (lib/authrules.js words): once for each process, again after a
+  // compaction (the conversation above is a summary then) and when it changed. Not with a command ("/x", its words are
+  // taken as they are), nor what another conversation or Claude Code put in, nor in the middle of a turn.
+  _keptBlock(c, text) {
+    if (c.boardInternal || this.bypasses(c) || c.state === 'busy' || /^\s*(\/|<(?!bash-))/.test(String(text))) return [];
+    let rules = []; try { rules = this.authFor(c.cwd) || []; } catch (e) { return []; }
+    const t = AuthRules.words(rules, c.authTold);
+    if (c.authSaid === t) return [];
+    c.authSaid = t; c.authTold = [...new Set((c.authTold || []).concat(AuthRules.spoken(rules)))].slice(-100);
+    return t ? [{ type: 'text', text: t }] : [];
+  }
+
   _deliver(c, text, images, yours, imgFiles) {
     if (isTurnProvider(c.provider)) return this._turnDeliver(c, text, yours, imgFiles);
     // Native assets whose origin is another provider convert INTO Claude
@@ -1525,7 +1541,7 @@ class Channels {
     // 「（圖片）」 for good - review 2026-12-02)
     if (!c.title) { const t = text.replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t || (images && images.length)) c.title = t || '（圖片）'; }
     c.lastActivity = Date.now();   // (not seen by that: most of what is sent here is the board's own - seen() is said where you send it, server.js)
-    c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: contentOf(text, images) } }) + '\n');
+    c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: contentOf(text, images).concat(this._keptBlock(c, text)) } }) + '\n');
     if (yours) this._draftSent(c, text);   // sent: what was in the box is a message now (the board's own messages leave your box alone)
     this._setState(c, 'busy');
     this._save();
@@ -1641,7 +1657,7 @@ class Channels {
       // an image-only queued message is a message too: kept, with its pictures,
       // not filtered away for having no words (red-team 2026-12-19)
       .filter((x) => x.text || x.files).map((x) => Object.assign(x, { n: x.files ? x.files.length : 0, from: 0 }));
-    if (lost.length) { c.yoursAt = 0; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    if (lost.length) { c.yoursAt = 0; c.authSaid = ''; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
   // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's - and Antigravity's, which has no event for a
@@ -3838,7 +3854,7 @@ class Channels {
     }
     const lost = ended ? left.filter((x) => ended.has(x.id)) : [];
     c.said = ended ? left.filter((x) => !ended.has(x.id)) : left;
-    if (lost.length) { c.yoursAt = 0; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    if (lost.length) { c.yoursAt = 0; c.authSaid = ''; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     this._save();
   }
   // what a piece of a transcript has of what was said to Claude: [{text (no spaces), pics, at: where in the file}]
@@ -3854,7 +3870,7 @@ class Channels {
       if (e.type !== 'user' || offMain(e) || !e.message) continue;   // (the main conversation's own only: lib/history.js offMain)
       const m = e.message.content, blocks = typeof m === 'string' ? [{ type: 'text', text: m }] : Array.isArray(m) ? m : [];
       if (blocks.some((b) => b && b.type === 'tool_result')) continue;
-      out.push({ text: tight(blocks.filter((b) => b && b.type === 'text').map((b) => b.text).join('')), pics: blocks.filter((b) => b && b.type === 'image').length, at });
+      out.push({ text: tight(blocks.filter((b) => b && b.type === 'text' && !AuthRules.isWords(b.text)).map((b) => b.text).join('')), pics: blocks.filter((b) => b && b.type === 'image').length, at });
     }
     return out;
   }

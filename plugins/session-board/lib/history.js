@@ -62,7 +62,8 @@ const QUEUED_MARK = Buffer.from('"type":"queued_command"');   // something said 
 const LOCAL_MARK = Buffer.from('"subtype":"local_command"');   // what a command you ran printed (cmdOut)
 
 // Text the harness puts into user turns that the person did not type.
-const NOT_TYPED = /^\s*<(system-reminder|task-notification|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
+const { isWords } = require('./authrules');   // (the kept authorizations beside a message: not what you typed)
+const NOT_TYPED = /^\s*<(kept-authorizations|system-reminder|task-notification|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
 
 const oneLine = (s, n) => {
   const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -362,7 +363,7 @@ function queuedSaid(e) {
   // message sent to another session - drawn as yours, asked 2026-12-24: 這不是我說的話. The same one taken in while idle is a
   // user entry with isMeta on the line, already left out by offMain)
   if (!a || a.isMeta === true || (a.commandMode && a.commandMode !== 'prompt') || peerOrigin(e)) return null;   // (one from another conversation, however its text begins: its origin says so)
-  const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : [];
+  const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt.filter((b) => !(b && isWords(b.text))) : [];
   const text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).reduce((a, t) => a + (a && !/［圖\d{1,2}］$/.test(a) ? '\n' : '') + t, '').trim();
   if (NOT_SAID_MID.test(text)) return null;
   return text || blocks.some((b) => b && b.type === 'image') ? { text, blocks } : null;

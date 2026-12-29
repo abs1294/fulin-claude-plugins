@@ -3392,14 +3392,13 @@ test('the account queue: listed, added, its reminder threshold, no switch to an 
 
 test('記住的授權: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js); no 保持連線 switch, nothing kept for messages', async () => {
   assert.deepStrictEqual((await get('/api/authrules')).json.rules, []);
-  assert.strictEqual((await post('/api/authrules', {})).status, 400, 'neither add nor remove');
-  assert.strictEqual((await post('/api/authrules', { add: { text: 'ab' } })).status, 400, 'too short');
-  assert.strictEqual((await post('/api/authrules', { add: { text: '把 main 強制推到 origin', cwd: path.join(WORK, 'nope') } })).status, 400, 'not a folder');
-  const a = await post('/api/authrules', { add: { text: '把 main 強制推到 origin', cwd: WORK } });
-  assert.ok(a.status === 200 && a.json.rule && a.json.rule.cwd === WORK, JSON.stringify(a.json));
+  assert.strictEqual((await post('/api/authrules', {})).status, 400, 'neither keep nor remove');
+  assert.strictEqual((await post('/api/authrules', { add: { text: '把 main 推到 origin' } })).status, 400, 'no adding by words: only a stopped step, judged');
+  assert.strictEqual((await post('/api/authrules', { keep: { sessionId: 'nope', useId: 'toolu_1' } })).status, 404);
+  const AR = require('../lib/authrules'), CF = require('../lib/config'), add = () => AR.add(CF.value, CF.setValue, { text: '把 main 強制推到 origin', cwd: WORK }), a = { json: add() };
   assert.deepStrictEqual(channels.authFor(WORK), ['把 main 強制推到 origin（只限資料夾 ' + WORK + '）'], 'that folder\'s conversations are given it');
   assert.deepStrictEqual(channels.authFor(path.join(HOME, 'elsewhere')), [], 'another folder\'s are not');
-  assert.ok((await post('/api/authrules', { add: { text: '把 main 強制推到 origin', cwd: WORK } })).json.again, 'the same one: not twice');
+  assert.ok(add().again, 'the same one: not twice');
   assert.strictEqual((await post('/api/authrules', { remove: 'nope' })).status, 400);
   assert.strictEqual((await post('/api/authrules', { remove: a.json.rule.id })).status, 200);
   assert.deepStrictEqual([(await get('/api/authrules')).json.rules, channels.authFor(WORK), (await get('/api/authrules')).json.over], [[], [], []]);

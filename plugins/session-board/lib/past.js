@@ -40,7 +40,7 @@ const QUOTED = /\s*⟦引用 [^｜⟧\n]*｜([^⟧\n]*)⟧[^\n]*\n[\s\S]*?(?:⟦
 function said(content, max = LINE_MAX, entry) {
   let t = '';
   if (typeof content === 'string') t = content;
-  else if (Array.isArray(content)) t = content.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join(' ');
+  else if (Array.isArray(content)) t = content.map((b) => (b && b.type === 'text' && typeof b.text === 'string' && !isWords(b.text) ? b.text : '')).join(' ');
   if (CMD_LEAD.test(t)) {
     const n = /<command-name>(\/[^<\s]+)<\/command-name>/.exec(t);
     if (!n || CMD_NOT_SAID.test(n[1]) || !entry || typeof entry.turnOrigin !== 'string' || !entry.turnOrigin) return '';
@@ -55,6 +55,7 @@ function said(content, max = LINE_MAX, entry) {
 const USER = Buffer.from('"type":"user"');
 const QUEUED = Buffer.from('"type":"queued_command"');
 const { queuedSaid, offMain } = require('./history');
+const { isWords } = require('./authrules');   // (the kept authorizations beside a message: not what you typed)
 function scanPiece(buf, skipFirst, out) {
   let start = 0;
   if (skipFirst) { const i = buf.indexOf(10); if (i < 0) return; start = i + 1; }

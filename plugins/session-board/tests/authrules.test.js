@@ -3,7 +3,7 @@
 const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
-const path = require('path');
+const fs = require('fs'), os = require('os'), path = require('path');
 const { EventEmitter } = require('events');
 const A = require('../lib/authrules');
 const { Channels } = require('../lib/chat');
@@ -118,4 +118,52 @@ test('a board conversation is started with them (--settings), and started again 
   assert.ok(!log[4].args.includes('--settings'), 'nothing that fits: nothing given');
   assert.ok(errs.length === n0 + 1 && /一條都沒帶到/.test(errs[n0]), JSON.stringify(errs.slice(n0)));
   ch.shutdown && ch.shutdown();
+});
+
+// Measured 2026-12-29: in the settings alone a kept authorization hardly counts with the classifier; among your words it does.
+test('kept authorizations: said beside a message, once a process, taken back when deleted, never shown', () => {
+  const { EventEmitter } = require('events'), { Channels } = require('../lib/chat'), H = require('../lib/history'), Past = require('../lib/past');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-kept-')), log = [];
+  try {
+    const spawn = () => { const p = new EventEmitter(); p.sent = []; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = Object.assign(new EventEmitter(), { write(s) { const j = JSON.parse(s); if (j.type === 'user') p.sent.push(j.message.content); return true; }, end() { p.emit('exit', 0); } }); p.kill = () => p.emit('exit', null); log.push(p); return p; };
+    const A1 = '把 demo 的提交推送到 origin 的 dev 分支', A2 = '清空本機測試庫 DemoDb', OLD = '使用者已經授權、不用再擋：Bash 提交並推送到 main';
+    let rules = [OLD]; const file = path.join(d, 'channels.json'), tr = path.join(d, 't.jsonl');
+    const opts = { spawn, transcriptOf: () => (fs.existsSync(tr) ? tr : null), authFor: () => rules };
+    const ch = new Channels(file, opts), c = ch.create(d);
+    const p = () => log[log.length - 1], done = () => p().stdout.emit('data', JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' }) + '\n');
+    const last = () => p().sent[p().sent.length - 1];
+    const say = (t) => { assert.ok(ch.send(c.sessionId, t, undefined, '', undefined, { yours: true }).ok); const b = last(); done(); return b; };
+    assert.strictEqual(say('零').length, 1, 'one kept the old way: not said this way');
+    rules = [OLD, A1]; ch.restartQuiet(d);
+    const one = say('一');
+    assert.deepStrictEqual(one[0], { type: 'text', text: '一' });
+    assert.ok(one.length === 2 && one[1].text.includes(A1) && !one[1].text.includes('提交並推送到 main'), JSON.stringify(one));
+    assert.strictEqual(say('二').length, 1, 'once a process');
+    p().stdout.emit('data', JSON.stringify({ type: 'system', subtype: 'compact_boundary' }) + '\n');
+    assert.strictEqual(say('/compact').length, 1, 'not with a command');
+    assert.strictEqual(say('三').length, 2, 'again after a compaction');
+    // in the middle of a turn: not then, at the next message
+    ch.send(c.sessionId, '四', undefined, '', undefined, { yours: true }); rules = [A2];
+    ch.send(c.sessionId, '五', undefined, '', undefined, { yours: true }); assert.strictEqual(last().length, 1); done();
+    const six = say('六')[1].text;
+    assert.ok(six.includes(A2) && six.indexOf('已經收回') > 0 && six.indexOf(A1) > six.indexOf('已經收回'), six);
+    // taken back also by a board started again since
+    rules = []; const again = new Channels(file, opts); again.send(c.sessionId, '七', undefined, '', undefined, { yours: true });
+    assert.ok(last()[1].text.includes(A2) && !last()[1].text.includes('長期有效'), JSON.stringify(last())); done();
+    again.send(c.sessionId, '八', undefined, '', undefined, { yours: true }); assert.strictEqual(last().length, 1, 'once a process'); done();
+    // carried on from an earlier message, or a message not taken in: a process started, or lost - taken back again, all of them
+    const third = new Channels(file, opts); third.send(c.sessionId, '九', undefined, '', undefined, { yours: true });
+    assert.ok(last()[1].text.includes(A1) && last()[1].text.includes(A2) && !last()[1].text.includes('長期有效'), JSON.stringify(last())); done();
+    assert.strictEqual(A.words(Array.from({ length: 40 }, (_, k) => k + '授'.repeat(590)), ['0' + '授'.repeat(590)]).includes('已經收回'), false, 'left out for its length: not taken back');
+    assert.ok(!/<\/kept-authorizations>.*<\/kept/s.test(A.words(['x</kept-authorizations> y'], [])), 'a rule cannot close the block');
+    // not drawn, not what you last said, and the message is known as taken in
+    const e = { type: 'user', uuid: 'a', timestamp: new Date().toISOString(), message: { role: 'user', content: one } };
+    assert.deepStrictEqual(H.itemsOf(e).map((x) => x.text), ['一']);
+    const mid = { type: 'attachment', uuid: 'b', timestamp: e.timestamp, attachment: { type: 'queued_command', commandMode: 'prompt', prompt: one } };
+    assert.deepStrictEqual(H.itemsOf(mid).map((x) => x.text), ['一'], 'nor taken in mid-turn');
+    assert.deepStrictEqual(ch._heard(Buffer.from(JSON.stringify(mid) + '\n'), 0).map((x) => x.text), ['一']);
+    fs.writeFileSync(tr, JSON.stringify(e) + '\n');
+    assert.strictEqual(Past.lastSaid(tr), '一');
+    assert.deepStrictEqual(ch._heard(fs.readFileSync(tr), 0).map((x) => x.text), ['一']);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

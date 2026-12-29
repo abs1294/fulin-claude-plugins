@@ -6,8 +6,13 @@
 // managed one where Claude Code reads it: a project's .claude/settings*.json is ignored for this (read in claude.exe,
 // 2026-12-02). Measured 2026-12-08 on 2.1.337: a force push read from a TODO file was stopped without the rule, and let
 // through with it (one run each).
+// Measured again 2026-12-29 on 2.1.355 (a force push over someone else's commit, read from a TODO file): the rule in the
+// settings hardly counts - 2 of 5 let through with it, 1 of 5 without. The same sentence among the user's own words: 24
+// of 24; the words for another action: 1 of 10. So it is said in the conversation too (words, below), as a block of its
+// own after a message of yours; the settings keep it for what runs before one.
 // A terminal's conversation reads only the user's settings file: not written from here.
-// Kept in the board's settings (lib/config.js value/setValue), key authRules: [{id, text, cwd, at}]; cwd '' = every folder.
+// Kept in the board's settings (lib/config.js value/setValue), key authRules: [{id, text, cwd, at, use}]; cwd '' = every folder;
+// use: the stopped step it was made from (its tool call's id; lib/authjudge.js words it), by which the page finds it.
 const crypto = require('crypto');
 
 // MAX_ALL: what the rules of one folder may come to together, the --settings value being one argument of the command
@@ -30,7 +35,7 @@ const okRule = (r) => r && typeof r === 'object' && typeof r.id === 'string' && 
 
 function list(value) {
   let v = []; try { v = value(KEY, []); } catch (e) {}
-  return Array.isArray(v) ? v.filter(okRule).map((r) => ({ id: r.id, text: r.text, cwd: r.cwd || '', at: Number(r.at) || 0 })) : [];
+  return Array.isArray(v) ? v.filter(okRule).map((r) => ({ id: r.id, text: r.text, cwd: r.cwd || '', at: Number(r.at) || 0, ...(typeof r.use === 'string' && r.use ? { use: r.use } : {}) })) : [];
 }
 // what the classifier of a conversation in this folder is given: the text, and the folder when it is one folder's
 function forCwd(value, cwd) {
@@ -63,6 +68,23 @@ function settingsArg(rules) {
   const { kept } = fitRules(rules);
   return kept.length ? JSON.stringify({ autoMode: { allow: ['$defaults'].concat(kept) } }) : '';
 }
+// The sentences you kept, as your words in the conversation: a block of its own beside a message (lib/chat.js _keptBlock),
+// not drawn (lib/history.js NOT_TYPED). One kept before 2026-12-29 (OLD) is the description of one step - 「提交並推送到
+// main」, of no project - and is not said this way: it would let through more than was meant when it was pressed.
+// told: all this conversation was ever given; those no longer kept are taken back in so many words, each time the block is
+// said, not once - the one that gave them still stands above, and a conversation carried on from an earlier message, a
+// copy of it, or a message never taken in would have lost a taking back said once (review 2026-12-29). -> the text, or ''
+const OLD = '使用者已經授權、不用再擋：', TAG = 'kept-authorizations';
+const plain = (t) => String(t).replace(/</g, '＜');
+const spoken = (rules) => fitRules(rules).kept.filter((t) => !t.startsWith(OLD)).map(plain);
+function words(rules, told) {
+  // (against all that is kept: one only left out for its length was not taken back)
+  const now = spoken(rules), all = (rules || []).map(plain), gone = (Array.isArray(told) ? told : []).filter((t) => !all.includes(t)), out = [];
+  if (now.length) out.push('我按過「永久授權」的動作（長期有效，每次都適用，不用再問我；只限寫明的動作和對象）：', ...now.map((t) => '- ' + t));
+  if (gone.length) out.push('以下授權我已經收回，不再適用：', ...gone.map((t) => '- ' + t));
+  return out.length ? '<' + TAG + '>\n' + out.join('\n') + '\n</' + TAG + '>' : '';
+}
+const isWords = (t) => typeof t === 'string' && t.startsWith('<' + TAG + '>');
 function add(value, setValue, o = {}) {
   const text = String(o.text || '').replace(/\s+/g, ' ').trim(), cwd = String(o.cwd || '').trim();
   if (text.length < 4) return { ok: false, error: '授權的內容太短：寫出是什麼動作、對象是誰' };
@@ -72,7 +94,7 @@ function add(value, setValue, o = {}) {
   const same = all.find((r) => r.text === text && norm(r.cwd) === norm(cwd));
   if (same) return { ok: true, rule: same, rules: all, again: true };
   if (all.length >= MAX) return { ok: false, error: '記住的授權已經有 ' + MAX + ' 條，先到設定刪掉用不到的' };
-  const rule = { id: crypto.randomBytes(6).toString('hex'), text, cwd, at: Date.now() };
+  const rule = { id: crypto.randomBytes(6).toString('hex'), text, cwd, at: Date.now(), ...(o.use ? { use: String(o.use) } : {}) };
   // (what a conversation would be given at most with it: every folder's, and those of this folder - or, for one of every
   // folder, of the folder that has the most)
   const by = new Map(); let reach = sizeOf(rule);
@@ -90,4 +112,4 @@ function remove(value, setValue, id) {
   return { ok: true, rules: next };
 }
 
-module.exports = { KEY, MAX, MAX_ALL, list, forCwd, fitRules, overLimit, settingsArg, wide, add, remove, norm };
+module.exports = { KEY, MAX, MAX_ALL, list, forCwd, fitRules, overLimit, settingsArg, spoken, words, isWords, wide, add, remove, norm };

@@ -120,6 +120,7 @@ const Rooms = require('./lib/rooms');
 const Collab = require('./lib/collab');
 const CollabRelay = require('./lib/collabrelay');   // the board's own collaboration messaging tool (2026-12-22)
 const AuthRules = require('./lib/authrules');
+const AuthJudge = require('./lib/authjudge');
 const Digest = require('./lib/digest');
 const { LocalWeb } = require('./lib/localweb');
 const { SaidIndex } = require('./lib/saidindex');
@@ -2089,6 +2090,33 @@ function createServer(token, port, deps = {}) {
   channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid, onceOnly = false) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => { if (onceOnly && x.recurring) return false; const dt = x.next - Date.now(); return dt > -120000 && dt < (x.recurring ? 45000 : 90000); }); };   // recurring too (review 2026-12-24: a minutely schedule fired into the stop->wake gap); 45s of the 60s reap interval; overdue past 2 minutes no longer blocks for ever (red-blue 2026-12-24)
   channels.mustBypass = mustBypass;
   channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
+  // 「永久授權」 pressed on a stopped step (/api/authrules keep): worded and let pass or not by lib/authjudge.js, kept, and
+  // the step let through this once - all here, so also with the page on another conversation or closed. Not to be kept
+  // (it costs money, it cannot be undone), or not worded: nothing is let through either - pressing 本次授權 is there for it.
+  // What came of it otherwise than a rule is held by the step, for the page that looks later: {no, why} | {error} | {again}.
+  const authNotes = new Map(), keeping = new Map();
+  const authState = () => ({ rules: AuthRules.list(config.value), notes: Object.fromEntries(authNotes) });
+  const tellKept = () => { for (const c of channels.map.values()) channels._emit(c, Object.assign({ type: 'authkept' }, authState())); };   // every conversation open on some page
+  const keepStep = (c, o) => {
+    if (keeping.has(o.useId)) return keeping.get(o.useId);   // (pressed again meanwhile: the same answer)
+    const job = (async () => {
+      const cwd = o.all ? '' : c.cwd, kept = AuthRules.spoken(o.all ? AuthRules.forCwd(config.value, '') : channels.authFor(c.cwd));   // (for every project: one of this project alone does not cover it)
+      let step = null; try { step = AuthJudge.stepIn(S.findTranscript(c.sessionId, c.cwd, S.DEFAULTS.projectsDir), o.useId); } catch (e) {}
+      if (!step) return { ok: false, error: '對話紀錄裡找不到這一步被擋下的紀錄' };   // (not judged by the first line the page has: the rest may be what matters)
+      const j = await (deps.authJudge || AuthJudge.judge)(step, { reason: o.reason, folder: c.cwd, kept });
+      if (!j.ok) return j;
+      let r = { ok: true, again: true, text: kept[j.same] };
+      if (j.same === undefined) { r = AuthRules.add(config.value, config.setValue, { text: j.rule, cwd, use: o.useId }); if (!r.ok) return r; r = r.again ? { ok: true, again: true, text: r.rule.text } : { ok: true, rule: r.rule }; }
+      if (o.once) { const s = channels.send(c.sessionId, o.once, undefined, '', undefined, { yours: true, keepBox: true }); r.sent = !!s.ok; if (!s.ok) r.notSent = s.error || '送不出去'; else channels.seen(c.sessionId); }
+      return r;
+    })().catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 200) })).then((r) => {
+      keeping.delete(o.useId); authNotes.delete(o.useId);
+      if (!r.rule) { authNotes.set(o.useId, r.no ? { no: r.no, why: r.why } : r.ok ? { again: r.text } : { error: r.error }); if (authNotes.size > 100) authNotes.delete(authNotes.keys().next().value); }
+      tellKept();
+      return Object.assign(r, authState());
+    });
+    keeping.set(o.useId, job); return job;
+  };
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
   const moveMember = (from, to) => {
@@ -2947,7 +2975,7 @@ function createServer(token, port, deps = {}) {
           }
           return send(res, 200, Object.assign({ ok: true, text, size, truncated }, info));
         }
-        if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
+        if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value), notes: Object.fromEntries(authNotes) });
         // (a first look waits a moment for who is signed in, so the emails are there on the first draw)
         if (p === '/api/accounts') { if (url.searchParams.get('who')) { acctLook(); if (url.searchParams.get('only') !== 'codex') gmLook(); } accountsView(); return who.settle(4000).then(() => send(res, 200, Object.assign({ ok: true }, accountsView()))); }   // (?who=1: the account settings are open - geminiWho above)
         // The asset ledger (2026-12-18): every Claude asset, per-provider status
@@ -3421,7 +3449,8 @@ function createServer(token, port, deps = {}) {
         if (body.by !== 'line') setSecretary(sid, false);   // you wrote in it: yours
         { const c = channels.get(sid); if (c) c.fromHereNext = isLocal(req) && body.by !== 'line'; }   // (where its Artifacts are opened)
         if (text.trim() === '/harness:review') accounts.syncForHealthCheck();   // a health check by hand syncs every account first, as the automatic one does (2026-12-15)
-        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });   // (keepBox: not from the box - its draft stays; lib/chat.js send)
+        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });
+        // (keepBox: not from the box - its draft stays; lib/chat.js send)
         if (r.ok) channels.seen(sid);   // you wrote in it, so you have read it - unlike what the board sends by itself (額度回來了, a schedule: 2026-11-25)
         fresh();
         return send(res, r.ok ? 200 : 409, r);
@@ -3878,19 +3907,24 @@ function createServer(token, port, deps = {}) {
         const taught = r.ok && vo.file ? Vocab.notKept(r.text, Vocab.fixes(128, vo.file, pref('voiceEngine'))) : [];
         return res.end(JSON.stringify(r.ok ? Object.assign({ done: true, text: r.text, ms: r.ms }, taught.length ? { taught } : {}) : { error: r.error }) + '\n');
       }
-      // Authorizations remembered (lib/authrules.js): add {text, cwd ('' every folder)}, or remove id
+      // Authorizations remembered (lib/authrules.js): keep {sessionId, useId, all, reason, once} - 「永久授權」 pressed on
+      // a stopped step (keepStep) - or remove id. Nothing is kept unseen by lib/authjudge.js: there is no adding by words.
       if (p === '/api/authrules') {
         let r;
-        if (body.add && typeof body.add === 'object') {
-          const cwd = typeof body.add.cwd === 'string' ? body.add.cwd : '';
-          if (cwd && !isDir(cwd)) return send(res, 400, { ok: false, error: '找不到這個資料夾：' + cwd });
-          r = AuthRules.add(config.value, config.setValue, { text: body.add.text, cwd });
-          if (r.ok && !r.again) r.restarted = channels.restartQuiet(cwd);
+        if (body.keep && typeof body.keep === 'object') {
+          const k = body.keep, c = channels.get(k.sessionId), str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+          if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話' });
+          if (!/^[\w-]{4,120}$/.test(str(k.useId, 200))) return send(res, 400, { ok: false, error: '缺少是哪一步' });
+          r = await keepStep(c, { useId: k.useId, all: k.all !== false || !c.cwd, reason: str(k.reason, 200), once: str(k.once, 2000) });
+          fresh(); return send(res, r.ok ? 200 : 409, r);
         } else if (typeof body.remove === 'string') {
           const gone = AuthRules.list(config.value).find((x) => x.id === body.remove);
           r = AuthRules.remove(config.value, config.setValue, body.remove);
-          if (r.ok) r.restarted = channels.restartQuiet(gone ? gone.cwd : '');
-        } else return send(res, 400, { ok: false, error: '要給 add {text, cwd} 或 remove（id）' });
+          if (r.ok) {
+            for (const [k, n] of authNotes) if (n.again) authNotes.delete(k);   // (the one that covered it may be the one gone)
+            r.restarted = channels.restartQuiet(gone ? gone.cwd : ''); r.notes = authState().notes; tellKept();
+          }
+        } else return send(res, 400, { ok: false, error: '要給 keep {sessionId, useId} 或 remove（id）' });
         if (r.ok) { fresh(); r.over = AuthRules.overLimit(config.value); }
         return send(res, r.ok ? 200 : 400, r);
       }
@@ -4383,6 +4417,7 @@ function createServer(token, port, deps = {}) {
         if (!s) return send(res, 404, { ok: false, error: '找不到這個 session' });
         if (!S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '它還沒有對話內容，沒有東西可以複製' });
         const c = channels.create(s.cwd, crypto.randomUUID());
+        { const from = channels.get(s.sessionId); if (from && from.authTold) c.authTold = from.authTold.slice(); }   // (what it was told stands in the copy too: lib/chat.js _keptBlock)
         c.forkOf = s.sessionId; c.title = ('分身：' + (s.title || '')).slice(0, 60);
         keepGroup(s.sessionId, c.sessionId);   // beside the one it was copied from
         if (channels._save) channels._save();
