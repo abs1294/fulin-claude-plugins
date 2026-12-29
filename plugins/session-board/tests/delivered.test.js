@@ -269,7 +269,16 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     await p.setViewportSize({ width: view.w, height: 844 });
     await p.click(row + ' .chg-mark'); await p.waitForFunction(() => /這一輪沒有交付檔/.test(document.querySelector('#peekBody').innerText)); assert.ok(fs.existsSync(P('claude-notes.md')), 'only off the list: the file stays');
     g = await groups(); assert.ok(!g['這次交付']); assert.ok(g['回覆提到的其他檔與資料夾'].includes('claude-notes.md'));
-    await p.click('#peekBody details[data-k="named"] > summary'); await p.click(row + ' .chg-mark:has-text("算交付檔")');
+    await p.click('#peekBody details[data-k="named"] > summary'); // (the way back: a pin alone, the same size as the ✕ - asked 2026-12-30)
+    const pin = await p.evaluate((q) => { const e = document.querySelector(q + ' .chg-mark'), r = e.getBoundingClientRect(), i = e.querySelector('svg.ico').getBoundingClientRect(); return { text: e.textContent, says: e.getAttribute('aria-label'), tip: e.title, w: r.width, h: r.height, off: Math.abs((i.left + i.right) / 2 - (r.left + r.right) / 2), beside: document.querySelector(q + ' .chg-more:not(.chg-mark)').getBoundingClientRect().height, bg: getComputedStyle(e).backgroundColor }; }, row);
+    t.diagnostic(JSON.stringify(pin)); assert.strictEqual(pin.text, ''); assert.match(pin.says, /^算交付檔：.*claude-notes\.md$/); assert.match(pin.tip, /^算交付檔/); assert.ok(Math.abs(pin.w - btn.w) <= 1 && Math.abs(pin.h - btn.h) <= 1 && Math.abs(pin.h - pin.beside) <= 1 && pin.off <= 1, JSON.stringify([pin, btn])); assert.notStrictEqual(pin.bg, 'rgba(0, 0, 0, 0)');
+    // (the same pin under a file it wrote on the way, beside 看檔案)
+    {
+      await p.click('#peekBody details[data-k="way"] > summary'); await p.click('#peekBody details[data-k="way"] .chg-row'); await p.waitForSelector('#peekBody details[data-k="way"] .chg-mark');
+      const w = await p.evaluate(() => { const e = document.querySelector('#peekBody details[data-k="way"] .chg-mark'), r = e.getBoundingClientRect(), o = [...e.parentNode.querySelectorAll('button')].find((x) => x !== e).getBoundingClientRect(), i = e.querySelector('svg.ico').getBoundingClientRect(); return { w: r.width, h: r.height, other: o.height, gap: r.left - o.right, dy: Math.abs((r.top + r.bottom) / 2 - (o.top + o.bottom) / 2), off: Math.abs((i.left + i.right) / 2 - (r.left + r.right) / 2), says: e.getAttribute('aria-label') }; });
+      t.diagnostic('way ' + JSON.stringify(w)); assert.ok(w.w >= (view.touch ? 44 : 34) && Math.abs(w.w - w.h) <= 1 && Math.abs(w.h - w.other) <= 1 && w.dy <= 1 && w.off <= 1 && w.gap >= 4, JSON.stringify(w)); assert.match(w.says, /^算交付檔：/);
+    }
+    await p.click(row + ' .chg-mark[aria-label^="算交付檔"]');
     await p.waitForFunction(() => /這次交付（1）/.test(document.querySelector('#peekBody').innerText));
     assert.strictEqual(await p.evaluate(() => document.querySelector('#peekBody details[data-k="named"]').open), true, 'what was open stays open');
     // the board asks while the page is open: neither the question nor the answer is seen for a moment, nor a turn at work
