@@ -1469,6 +1469,10 @@
   .rolerow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; font-size: var(--fs-md); color: var(--dim); }
   .rolerow select { max-width: 100%; font: inherit; }
   .who .s.mode { color: var(--faint); } .who .s.mode.loose { color: var(--amber); }
+  /* the permission mode as a button, in the model button's look: never cut - the folder path gives way */
+  .head .who .sline > .s.mode.modebtn { flex: none; max-width: 100%; align-self: center; position: relative; border: 1px solid transparent; background: var(--btn); border-radius: var(--r-m); padding: 0 8px; min-height: 24px; cursor: pointer; font-family: inherit; color: var(--ink); }
+  .head .who .sline > .s.mode.modebtn.loose { font-weight: 600; color: var(--amber); } .head .who .sline > .s.mode.modebtn:hover { border-color: var(--accent); }
+  @media (pointer: coarse) { .head .who .sline > .s.mode.modebtn { min-height: 28px; overflow: visible; } .head .who .sline > .s.mode.modebtn::after { content: ''; position: absolute; inset: -8px 0; } }
   .mexplain { color: var(--faint); font-size: var(--fs-sm); margin: 8px 8px 12px; }
   .trow .t .dot { display: inline-block; margin: 0 8px 1px 0; vertical-align: middle; }
   /* the column names of a war-room table sort it */
@@ -1952,7 +1956,7 @@
     .info::after { content: "\25BE"; grid-column: 2; grid-row: 1; align-self: center; color: var(--faint); transition: transform .2s ease-out; }
     .info.open::after { transform: rotate(180deg); }
     .top:not(.info-open) .head.chat .who .sline > .s.mode { display: none; }
-    .head.chat .who .sline { flex-direction: column; align-items: stretch; gap: 0; }
+    .head.chat .who .sline { flex-direction: column; align-items: stretch; gap: 0; } .head.chat .who .sline > .s.mode.modebtn { align-self: flex-start; margin: 8px 0; }
     .info .more-rows { grid-template-columns: auto minmax(0, 1fr); }
     .info .more-rows > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .info .more-rows .task-rows { white-space: normal; }
@@ -10414,7 +10418,7 @@ function collabSide(pane, list, current) {
   }, true);
 }
 
-const MODE_WORD = { bypassPermissions: 'bypass（全部不問）', auto: 'auto', acceptEdits: 'acceptEdits', default: 'default', plan: 'plan' };
+const MODE_WORD = { bypassPermissions: 'bypass（全部不問）', auto: 'auto', acceptEdits: 'acceptEdits（改檔不問）', default: 'default（會先問你）', dontAsk: 'dontAsk（沒允許的直接拒絕）', plan: 'plan（只規劃）' };
 // One collaboration: members, what is open in the ledger, decisions to make, the messages between them, the ledger.
 async function drawCollabOne(id, results) {
   view = 'collab'; active = null; closeStream(); setPlace('collab-' + id);
@@ -10978,7 +10982,7 @@ function schedForm(s) {
     if (st.target === 'goal') {
       const l = el('div', 'line'); l.append(folder, folderButton(folder)); whereLine.append(l);
       const c = el('div'); c.style.marginTop = '8px'; c.append(el('div', 'tip', '跑到這個條件達成為止（goal2 的檢查器每一輪會判一次）：'), cond); whereLine.append(c);
-      whereLine.append(el('div', 'tip', '交給 goal2 在背景跑，不會在看板開對話；結果在這一頁最下面的「goal 執行」。核可模式、預算和時限照 goal2 自己的設定。'));
+      whereLine.append(el('div', 'tip', '交給 goal2 在背景跑，不會在看板開對話；結果在這一頁最下面的「goal 執行」。權限模式、預算和時限照 goal2 自己的設定。'));
       skipBox.hidden = true; return;
     }
     skipBox.hidden = false;
@@ -12063,9 +12067,42 @@ function headState() {
   return [st === 'waiting' || s.blocked ? 'yours' : st === 'busy' || st === 'background' ? 'running' : sch ? 'sched' : s.group === 'yours' && st === 'idle' ? 'review' : '',
     st === 'waiting' ? '等你回應' : s.blocked ? blockedWord(st) : st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : sch ? statusText(s) : s.group === 'yours' && st === 'idle' ? '做完了' : '閒置'];
 }
+// The permission mode of a Claude conversation of the board: a button that says it by its name (asked 2026-12-29: the
+// sentence that stood here was not found, "auto" and "bypass" are the words looked for), and opens the choice. A board
+// from before /api/mode sends no modeBase: the words only.
+function modeChip(s) {
+  const mode = s.mode || 'default', M = MODE_TEXT[mode] || ['', 'Claude Code 的權限模式是 ' + mode], can = !!s.modeBase, word = (m) => (m === 'bypassPermissions' ? 'bypass' : MODE_WORD[m] || m);   // short: it stands beside the state, in a narrow window too
+  const md = el(can ? 'button' : 'div', 's mode' + (can ? ' modebtn' : '') + (mode === 'bypassPermissions' || s.modeNow === 'bypassPermissions' ? ' loose' : ''), '權限：' + (s.modeNow ? word(s.modeNow) + ' → ' : '') + word(mode) + (s.modeNow ? '（做完就換）' : '') + (can ? ' ▾' : ''));
+  md.id = 'modeLine'; md.title = (s.modeNow ? '它還在做事（或有背景工作在跑），做完才換。換了之後：' : '') + (M[0] ? M[0] + '。' : '') + M[1] + (s.modeInherited ? '。依這台電腦的 Claude Code 設定（permissions.defaultMode）' : '');
+  if (can) {
+    md.type = 'button'; md.setAttribute('aria-haspopup', 'menu');
+    md.addEventListener('click', () => { const r = md.getBoundingClientRect(); modeMenu(s.sessionId, r.left, r.bottom + 4); });
+  }
+  return md;
+}
+const modeKey = (s) => (s ? [s.mode, s.modeNow, s.modeInherited, s.modeBase, s.modeFolder].join('|') : '');
+function modeMenu(sid, x, y) {
+  const s = sessions.find((q) => q.sessionId === sid); if (!s) return;
+  const on = s.mode === 'bypassPermissions', back = () => { const b = $('modeLine'); if (b) b.focus(); };
+  const base = MODE_WORD[s.modeBase] || s.modeBase;   // (its folder's setting, where that has one: lib/chat.js baseMode)
+  const set = async (bypass, tell) => {
+    let r; try { r = await api('/api/mode', { sessionId: sid, bypass }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+    if (!r.ok) { tell((r.data && r.data.error) || '換不了'); return false; }
+    await poll(); if (view === 'chat' && active === sid) drawHead();
+    const to = MODE_WORD[r.data.mode] || r.data.mode, lost = r.data.unsaved && !bypass;   // (as the board worked it out, not as this menu was drawn)
+    say((r.data.now ? '這個對話的權限已換成 ' + to : '它還在做事：做完後換成 ' + to) + (lost ? '。但看板存檔失敗，會一直重試；存成功之前看板重開的話，它會回到全部不問' : ''), lost); return true;
+  };
+  const item = (words, pressed, go) => { const b = grpItem(words, () => { if (!pressed) go(); }); b.setAttribute('aria-pressed', String(pressed)); return b; };
+  const items = [item((s.modeFolder ? '跟著這個資料夾的設定：' : '跟著這台電腦的設定：') + base, !on || s.modeBase === 'bypassPermissions', () => set(false, (m) => say(m, true)))];
+  if (s.modeBase !== 'bypassPermissions') items.push(item('bypass（全部不問）', on, () => setTimeout(() => {
+    const w = grpDialog('這個對話改成全部不問？', '', [el('p', 'grp-note', '之後它改檔、刪檔、跑指令、寄信、推送都直接做，不會先問你，也不會有檢查幫你擋。只影響這個對話，隨時可以換回來。')], '改成全部不問', (tell) => set(true, tell));
+    w.d.addEventListener('close', back); w.no.focus();
+  }, 0)));
+  menuAt(items, '這個對話的權限', x, y, back);
+}
 let headDrawn = '';   // what it was drawn with: a step refused or answered, a turn over, a schedule's next time - drawn again when it is something else (poll)
 function drawHeadNow() {
-  headDrawn = headState().join('|') + queueDiffKey(cur());
+  headDrawn = headState().join('|') + queueDiffKey(cur()) + modeKey(cur());
   const s = cur(), head = $('head');
   if (!head) return;
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
@@ -12097,8 +12134,7 @@ function drawHeadNow() {
     const line = el('div', 'sline'); line.append(sub, md);
     who.append(titled(s), line);
   } else if (s.owner === 'board') {
-    const mode = s.mode || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];   /* s.mode alone, as above: one source for the mode shown (2026-12-11) */
-    const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.modeInherited ? '（依這台電腦的 Claude Code 設定）' : '')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
+    const md = modeChip(s);
     // state on the left, permission mode on the right, on one line (they wrap to two when the window is narrow)
     // model and effort: what it was set to here, else what its process reported, else Claude Code's default
     const line = el('div', 'sline'); line.append(sub, md);
@@ -19164,7 +19200,7 @@ async function poll() {
       if (s && s.owner === 'terminal') { drawHead(); loadHistory(false); }
       if (s && beats % 2 === 0) loadStats(s.sessionId);   // every 6 seconds: this is also where a terminal session's running subagents come from
       if (!s) { drawHead(); drawFoot(); }
-      else if (headState().join('|') + queueDiffKey(s) !== headDrawn) drawHead();
+      else if (headState().join('|') + queueDiffKey(s) + modeKey(s) !== headDrawn) drawHead();
     } else if (view === 'home') {
       // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.

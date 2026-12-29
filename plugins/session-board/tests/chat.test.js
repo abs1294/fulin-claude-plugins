@@ -664,8 +664,10 @@ test('effectiveMode: bypass, else its own mode, else the computer default, else 
   assert.strictEqual(ch.effectiveMode(c), 'plan', 'no mode of its own: the default the page shows is the mode that runs');
   assert.strictEqual(ch.inheritsMode(c), true, 'the page says it is the computer setting');
   c.mode = 'auto';
+  assert.strictEqual(ch.effectiveMode(c), 'plan', 'said by a process that is gone: the next one starts in what the settings say');
+  c.proc = { stdin: { write() {}, end() {} }, kill() {} };
   assert.strictEqual(ch.effectiveMode(c), 'auto', 'its process said so: that wins over the default');
-  assert.strictEqual(ch.inheritsMode(c), false);
+  assert.strictEqual(ch.inheritsMode(c), false); c.proc = null;
   c.skipPermissions = true;
   assert.strictEqual(ch.effectiveMode(c), 'bypassPermissions');
   c.mode = ''; assert.strictEqual(ch.inheritsMode(c), false, 'bypass is the board\'s own, not the computer setting');

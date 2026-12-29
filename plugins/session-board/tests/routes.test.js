@@ -1557,6 +1557,9 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   assert.strictEqual((await post('/api/model', { sessionId: B, model: 'gpt' })).status, 400);
   assert.strictEqual((await post('/api/model', { sessionId: B, effort: 'extreme' })).status, 400);
   assert.strictEqual((await post('/api/model', { sessionId: uuid(99), model: 'opus' })).status, 404);
+  // the permission mode of one conversation (asked 2026-12-29; what it does: tests/mode-switch.test.js)
+  assert.strictEqual((await post('/api/mode', { sessionId: uuid(99), bypass: true })).status, 404);
+  assert.strictEqual((await post('/api/mode', { sessionId: B, bypass: 'yes' })).status, 400);
   assert.strictEqual((await post('/api/seen', { sessionId: B })).json.ok, true);
   assert.strictEqual((await post('/api/notices/seen-session', { sessionId: B })).json.ok, true);
 

@@ -257,7 +257,7 @@ function claudeEnv(env = process.env) {
 
 // What a board conversation is told about where it runs (passed with --append-system-prompt; see _start).
 const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是終端機。使用者沒有終端機，不能按 Shift+Tab，也不能用 /permissions 或 /config 切換權限模式；'
-  + '權限模式是這台電腦的全域設定，不要請使用者切換模式或改設定。'
+  + '權限模式由使用者決定，不要請使用者切換模式或改設定。'
   // (asked 2026-12-11: a conversation asked for authorization in words before trying, so nothing was stopped and no card was drawn)
   + '不要還沒做就先開口要授權：直接執行，真的被擋下了才請使用者授權。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
@@ -282,6 +282,18 @@ const CollabRelay = require('./collabrelay');   // the board's collaboration mes
 // through a ternary into another provider's handling (2026-12-18).
 const TURN_PROVIDERS = ['codex', 'copilot', 'gemini', 'antigravity'];
 const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
+
+// The permission mode a Claude settings file says, '' = none. One that is there but cannot be read just now (held, or half
+// written) is not one that says nothing: what it last said holds, or a conversation told to go back to it would be given a
+// wider mode. The one reader of that setting, for the computer's file and a folder's.
+const MODE_SAID = new Map();
+function settingsMode(file) {
+  let m = '';
+  try { const j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); const v = j && j.permissions && j.permissions.defaultMode; if (typeof v === 'string') m = v; }
+  catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return MODE_SAID.get(file) || ''; }
+  if (m) MODE_SAID.set(file, m); else MODE_SAID.delete(file);
+  return m;
+}
 const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini', antigravity: 'Antigravity' };
 // A conversation's provider is none (Claude), 'claude', or one of the turn providers above. Any other value - a
 // channels.json written by a newer board, or by hand - is a provider this version does not know: its message is not run
@@ -371,6 +383,8 @@ class Channels {
     this.rolesSeen = {};
     try { const j = JSON.parse(fs.readFileSync(this.rolesFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) this.rolesSeen = j; } catch (e) {}
     this.homeDir = opts.homeDir || os.homedir();
+    this._folderModes = new Map();   // folderMode
+    this.saveOwed = false; this.saveAgainMs = 5000;   // _save
     this.turnDoneMs = opts.turnDoneMs === undefined ? 1500 : opts.turnDoneMs;   // see _turnDone
     this.settleMs = opts.settleMs === undefined ? 400 : opts.settleMs;   // see _settleSoon
     this.answerMs = opts.answerMs === undefined ? 3000 : opts.answerMs;   // how long an approval answer waits for its write to flush before it is said not delivered (answer below)
@@ -469,8 +483,9 @@ class Channels {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       // (an integration conversation left behind by a crash mid-integration is throwaway: dropped, never
       // brought back as an ordinary writable conversation - review 2026-12-12)
-      return Array.isArray(j) ? j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string' && !c.boardInternal) : [];
-    } catch (e) { return []; }
+      if (!Array.isArray(j)) throw new Error('not a list');   // (read, but not as one: kept as well)
+      return j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string' && !c.boardInternal);
+    } catch (e) { this._unread = e.code !== 'ENOENT'; return []; }   // (there, but not read: _save keeps it)
   }
 
   _save() {
@@ -485,7 +500,6 @@ class Channels {
       agent: c.agent || undefined,
       authTold: c.authTold && c.authTold.length ? c.authTold : undefined,   // the kept authorizations it was ever told (_keptBlock): those taken away since are taken back in words
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
-      mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
       // CLAUDE.local.md's part: the session it went to and the message of the log that carried it (promptFor, finish);
       // roleAt: the message that carried the role, where one did (not a system prompt). localInjected: from before 2026-12-28
@@ -533,8 +547,17 @@ class Channels {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = this.file + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+      // the list as it was could not be read at the start: what was in it is not in this one, so it is kept beside it
+      // before it is written over (it cannot be: not written over, tried again)
+      if (this._unread && fs.existsSync(this.file)) fs.copyFileSync(this.file, this.file + '.unread-' + Date.now());
+      this._unread = false;
       fs.renameSync(tmp, this.file);
-    } catch (e) {}
+      this.saveOwed = false;
+    } catch (e) {
+      // not written down (a full disk, a file held): tried again until it is, whatever changed last (saveOwed: /api/mode says so)
+      this.saveOwed = true;
+      if (!this._saveAgain) { this._saveAgain = setTimeout(() => { this._saveAgain = null; this._save(); }, this.saveAgainMs); if (this._saveAgain.unref) this._saveAgain.unref(); }
+    }
   }
 
   // Authorizations remembered changed: a quiet conversation's process (in that folder, or any) is ended, so its next
@@ -737,7 +760,7 @@ class Channels {
     // in which Claude reports it. For that moment the conversation is neither
     // "has tasks" nor "busy" yet; wakeUntil bridges it so it is not shown (or
     // stopped) as idle in between.
-    return c.tasks.size || Date.now() < (c.wakeUntil || 0) ? 'background' : 'idle';
+    return this._bgWork(c) ? 'background' : 'idle';
   }
 
   // Conversations that would lose work if their process were ended now.
@@ -812,8 +835,9 @@ class Channels {
     }
     if (JSON.stringify(this._taskList(c)) !== before) {
       if (!c.tasks.size && this.wakeGraceMs > 0) {
-        c.wakeUntil = Date.now() + this.wakeGraceMs;
-        const t = setTimeout(() => { if (this.map.get(c.sessionId) === c) this._emit(c, { type: 'state', status: this.status(c) }); }, this.wakeGraceMs + 50);
+        c.wakeUntil = Date.now() + this.wakeGraceMs; c.wakeMid = c.state === 'busy';   // (over in the middle of a turn: that turn is not the one that reports it - _setState)
+        // (a change that waited for this work, and no turn followed to bring it: now)
+        const t = setTimeout(() => { if (this.map.get(c.sessionId) !== c) return; if (c.restartWhenIdle && c.state === 'idle' && !this._bgWork(c)) this._setState(c, 'idle'); else this._emit(c, { type: 'state', status: this.status(c) }); }, this.wakeGraceMs + 50);
         if (t.unref) t.unref();
       }
       c.changedAt = Date.now();
@@ -999,8 +1023,11 @@ class Channels {
   _setState(c, state) {
     // a change of permission mode asked for while it was busy (setBypass): the process is ended once the turn is over
     // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
-    // at the turn after that work is over - review 2026-12-10)
-    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !(c.tasks && c.tasks.size)) {
+    // at the turn after that work is over - review 2026-12-10 - or, when no turn follows, a few seconds after: _onTask)
+    // (work that ended in the middle of this turn: Claude may be about to report it in one of its own, waited for as
+    // _bgWork does; the turn that did report it is over: now)
+    if (state === 'busy' && c.state !== 'busy') c.wakeMid = false;
+    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !(c.tasks && c.tasks.size) && !(c.wakeMid && this._bgWork(c))) {
       c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} this.killTree(p); state = 'off';
     }
     // The flag names the process it was set on (2026-12-11): once that process is gone - ended by
@@ -1112,7 +1139,10 @@ class Channels {
     if (code && !code.startsWith('-')) args.push('--name', code);
     c.authSaid = '';   // (_keptBlock)
     c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = c.askTurn = false; c.ask = ''; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
-    if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
+    c.startedBypass = this.bypasses(c); if (c.startedBypass) args.push('--dangerously-skip-permissions');
+    // before it says so: with the flag it runs in bypass (a change back asked for in its first second waits for its answer),
+    // without it what its settings say - not what the process before it said
+    c.mode = c.startedBypass ? 'bypassPermissions' : undefined; c.modeForced = c.startedBypass || undefined;
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
     if (c.agent && ROLE_NAME.test(c.agent)) args.push('--agent', c.agent);
     // The model it runs on, when one was chosen for it (setModel); otherwise Claude Code's own default.
@@ -1141,7 +1171,7 @@ class Channels {
       if (cut && c.authCut !== cut) this._emit(c, { type: 'error', text: '記住的授權加起來太長，這次' + (rules.length - dropped ? '只帶了最新的 ' + (rules.length - dropped) + ' 條，較舊的 ' + dropped + ' 條沒帶' : '一條都沒帶到') + '：到 設定 →「記住的授權」刪掉用不到的' });
       c.authCut = cut || undefined;
     }
-    const acct = this.accountEnv(), env = claudeEnv();
+    const acct = this.accountEnv(), env = claudeEnv(); c.configDir = (acct && acct.configDir) || '';
     if (acct && acct.configDir) env.CLAUDE_CONFIG_DIR = acct.configDir;
     else delete env.CLAUDE_CONFIG_DIR;   // the default account: a profile handed to the board itself is not inherited
     c.accountId = acct ? acct.id : 'default';
@@ -1259,7 +1289,11 @@ class Channels {
     // while the channel thinks it is idle means exactly that.
     // The permission mode this process runs in (default, acceptEdits, auto, bypassPermissions, plan …): shown on the page,
     // so that whether it will ask before changing a file is not a surprise.
-    if (e.type === 'system' && e.subtype === 'init' && typeof e.permissionMode === 'string' && e.permissionMode !== c.mode) { c.mode = e.permissionMode.slice(0, 40); this._save(); }
+    // (status: the mode changed while it runs - _askMode)
+    if (e.type === 'system' && (e.subtype === 'init' || e.subtype === 'status') && typeof e.permissionMode === 'string') {
+      const mode = e.permissionMode.slice(0, 40), forced = (mode === 'bypassPermissions' && !!c.startedBypass) || undefined;
+      if (mode !== c.mode || forced !== c.modeForced) { c.mode = mode; c.modeForced = forced; this._save(); }
+    }
     if (e.type === 'system' && e.subtype === 'init' && typeof e.model === 'string' && e.model !== c.modelSeen) { c.modelSeen = e.model.slice(0, 60); this._save(); }   // the model its process says it runs on
     if (e.type === 'system' && e.subtype === 'init' && Array.isArray(e.agents)) {
       const list = e.agents.filter((n) => typeof n === 'string').slice(0, 300), key = String(c.cwd).toLowerCase();
@@ -1530,7 +1564,7 @@ class Channels {
     // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (this._otherAccount(c)) {
-      if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) c.restartWhenIdle = true;
+      if (c.state === 'busy' || c.pending.size || this._bgWork(c)) c.restartWhenIdle = true;
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     }
     if (!c.proc) {
@@ -3709,28 +3743,42 @@ class Channels {
     if (!c) return { ok: false, error: 'no such channel' };
     let now = true;
     if (c.proc) {
-      if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) { c.restartWhenIdle = true; now = false; }
+      if (c.state === 'busy' || c.pending.size || this._bgWork(c)) { c.restartWhenIdle = true; now = false; }
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     }
     return { ok: true, now };
   }
 
   // Run this conversation without asking for approvals (bypassPermissions), or back to the default, from its next
-  // process on. Asked for by whoever starts a collaboration or a schedule; the board's own messaging between members
+  // process on. Asked for under the conversation's title (/api/mode), or by whoever starts a collaboration or a schedule;
+  // the board's own messaging between members
   // does not need it (measured 2026-12-29: auto and bypass, both ways, delivered and answered). Claude Code's own
   // SendMessage, which a terminal member uses, does hold a message between two modes. An idle
-  // process is ended now; a busy one as soon as its turn is over. -> {ok, now: true | false (after this turn)}
+  // process is ended now; a busy one as soon as its turn is over - told at once to stop going without asking, as that may
+  // not wait (_askMode). -> {ok, now: true | false (after this turn)}
   setBypass(sid, on) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
-    c.skipPermissions = !!on;
+    // what its last process said came from being started so: no word on the mode it goes back to (_saidMode)
+    if (!on && c.mode === 'bypassPermissions') c.modeForced = true;
+    c.skipPermissions = !!on; this.freshModes(c);
     let now = true;
     if (c.proc) {
-      if (c.state === 'busy' || c.pending.size) { c.restartWhenIdle = true; now = false; }
+      if (c.state === 'busy' || c.pending.size || this._bgWork(c)) { c.restartWhenIdle = true; now = false; if (!isTurnProvider(c.provider)) this._askMode(c); }
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     } else { c.restartWhenIdle = false; this._endedByHand(c); }   // (as in setModel; no process, no restart owed - 2026-12-11)
     this._save();
     return { ok: true, now };
+  }
+  // The running process asked to go on in the mode it is to have from now on. Measured on 2.1.355 (2026-12-29): from bypass
+  // to another it does at once and says so (system/status, read in _onLine); to bypass it refuses unless it was started
+  // with the flag - it is never asked to, the restart brings it once its work is over. A subagent at work in the background goes over with it
+  // (its next command was already in auto, as a PreToolUse hook was told). (It is still started again when it can be: the
+  // remembered authorizations are given at the start only.)
+  _askMode(c) {
+    const mode = this.effectiveMode(c);
+    if (mode === 'bypassPermissions') return;
+    try { c.proc.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'mode-' + crypto.randomUUID(), request: { subtype: 'set_permission_mode', mode } }) + '\n'); } catch (e) {}
   }
 
   stop(sid) {
@@ -4116,18 +4164,46 @@ class Channels {
   }
   // The Claude permission mode this conversation runs in, the one answer
   // (2026-12-11): bypass, else the mode its process last said, else the
-  // computer's defaultMode, else Claude's own 'default'. Claude turns, the
+  // one it starts in by itself (baseMode: its folder's, else the computer's defaultMode, else 'default'). Claude turns, the
   // sessions list and a collaboration's mode check read this; provider
   // turns no longer do (accessFor above).
   effectiveMode(c) {
     if (c.boardInternal && !c.verifyMode) return 'plan';   // the integration conversation, as accessFor
     if (this.bypasses(c)) return 'bypassPermissions';
-    let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
-    return c.mode || d || 'default';
+    return this._saidMode(c) || this.baseMode(c);
   }
+  // (by the settings of the account its process runs under, or will: they are kept the same, but may differ for a while - lib/accounts.js)
+  _computerMode(c) { let d = ''; try { d = String(this.defaultMode(c.proc ? c.configDir : this.accountEnv().configDir) || ''); } catch (e) {} return d || 'default'; }
+  // Before a change is made or told: both settings read anew, not as they were a few seconds ago.
+  freshModes(c) { this._folderModes.delete(String(c.cwd || '')); try { for (const d of new Set([c.configDir || '', this.accountEnv().configDir || ''])) this.defaultMode(d, true); } catch (e) {} }
+  // The mode it is in when the board does not run it without asking: its folder's, else the computer's.
+  baseMode(c) { return this.folderMode(c.cwd) || this._computerMode(c); }
+  // What a folder's own settings say, '' = nothing. As Claude Code takes it (measured 2026-12-30, 2.1.355): the .local file
+  // before the other, and auto or bypassPermissions written there does not count. Read from the files and not remembered
+  // from its last process: one changed since would be gone back to, and could be the wider one. (kept a few seconds: the list asks for it at every look)
+  folderMode(cwd) {
+    const k = String(cwd || ''), hit = this._folderModes.get(k); if (!k) return '';
+    if (hit && Date.now() - hit.at < 5000) return hit.v;
+    let v = '';
+    for (const n of ['settings.local.json', 'settings.json']) {
+      if (n === 'settings.json' && path.resolve(k) === path.resolve(this.homeDir)) continue;   // (that one is the computer's)
+      const m = settingsMode(path.join(k, '.claude', n)); if (['default', 'acceptEdits', 'plan', 'dontAsk'].includes(m)) { v = m; break; }
+    }
+    if (this._folderModes.size > 500) this._folderModes.clear();
+    this._folderModes.set(k, { at: Date.now(), v });
+    return v;
+  }
+  // Work of its own still running between turns, or over a moment ago: Claude may be about to go on with it.
+  _bgWork(c) { return !!(c.tasks && c.tasks.size) || Date.now() < (c.wakeUntil || 0); }
+  // The mode its process says it runs in, while that process runs, and when it is its own - not the one the board started it
+  // in. Without a process it has none: the next one starts in what the settings say (measured 2026-12-29: resumed without
+  // the flag, a conversation that ran in bypass is back in the computer's mode)
+  _saidMode(c) { return !c.proc || c.modeForced ? '' : c.mode; }
   // Whether that mode is only the computer's default, its process not having said one yet (2026-12-11): the
   // page adds 「依這台電腦的 Claude Code 設定」 then - effectiveMode is never empty, so the page cannot tell by itself.
-  inheritsMode(c) { return !this.bypasses(c) && !c.mode; }
+  inheritsMode(c) { return !this.bypasses(c) && !this._saidMode(c) && !this.folderMode(c.cwd); }   // (its folder's setting is not the computer's)
+  // The mode the turn under way still runs in, when it was changed meanwhile and waits for the turn to end; '' otherwise.
+  modeUntilDone(c) { const now = c.mode || this.baseMode(c); return c.proc && c.restartWhenIdle && now !== this.effectiveMode(c) ? now : ''; }
   // what replies gone back from said they handed over goes with them, and the turn is the last one still there
   // (and what rode in a message that is gone is not given any more: CLAUDE.local.md's part - where it rode not known, a
   // conversation from before 2026-12-28, it is taken as gone: twice rather than not at all - and a role a message carried.
@@ -4213,6 +4289,7 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
+    if (this.saveOwed) this._save(); clearTimeout(this._saveAgain);   // (once more; no trying again after this)
     // waited for on Windows: the board exits right after, and an end only just begun went with it (measured 2026-12-25: what
     // does not leave by itself when its input closes ran on, 5 of 5). All of them in one go.
     const all = [], end = this.endAll ? (p) => { if (p.exitCode === null && !p.signalCode) all.push(p); } : this.killTree;
@@ -4225,4 +4302,4 @@ class Channels {
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, REVERT_WAIT_MS, contentOf, stageImages, pruneStaged, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };
+module.exports = { BOARD_NOTE, DENIED, Channels, settingsMode, IDLE_MS, REVERT_WAIT_MS, contentOf, stageImages, pruneStaged, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

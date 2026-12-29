@@ -64,14 +64,16 @@ test('permission line: one mode source, the computer-setting note when inherited
       return p.evaluate(() => document.getElementById('modeLine').textContent);
     };
     const inherited = await line(SID);
-    assert.match(inherited, /規劃模式/, 'the computer default shown: ' + inherited);
-    assert.match(inherited, /（依這台電腦的 Claude Code 設定）/, 'said to be the computer setting: ' + inherited);
-    channels.get(SID).mode = 'auto';   // as its process's init would say
+    assert.match(inherited, /^權限：plan（只規劃）/, 'the computer default shown: ' + inherited);
+    assert.match(await p.evaluate(() => document.getElementById('modeLine').title), /規劃模式.*依這台電腦的 Claude Code 設定/, 'said to be the computer setting');
+    channels.get(SID).mode = 'auto'; channels.get(SID).proc = { stdin: { write() {}, end() {} }, kill() {} };   // as its process's init would say
     // the board keeps its session list for a second: load again until the line has moved on (a slow machine
     // may take longer), at most 10 s - not a fixed wait
     let own = ''; const until = Date.now() + 10000;
-    do { own = await line(SID); } while (/依這台電腦/.test(own) && Date.now() < until && !(await p.waitForTimeout(300)));
-    assert.ok(!/依這台電腦/.test(own) && !/規劃模式/.test(own), 'its own mode, no note: ' + own);
+    do { own = await line(SID); } while (/plan/.test(own) && Date.now() < until && !(await p.waitForTimeout(300)));
+    assert.match(own, /^權限：auto ▾$/, 'its own mode: ' + own);
+    assert.ok(!/依這台電腦/.test(await p.evaluate(() => document.getElementById('modeLine').title)), 'no note');
+    channels.get(SID).proc = null;
     const cx = await line(CID);
     assert.match(cx, /^Codex 授權照它自己的設定/, 'Codex follows its own config, not the Claude plan default: ' + cx);
     assert.match(cx, /授權卡/, 'and the card is promised on the board: ' + cx);

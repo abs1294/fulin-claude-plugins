@@ -34,7 +34,7 @@ const OPEN_NOWAIT = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
 const S = require('./lib/sessions');
 const CmdUse = require('./lib/cmduse');
 const { cachedHistory } = require('./lib/history');
-const { Channels, LOG_MAX_ITEMS } = require('./lib/chat');
+const { Channels, settingsMode, LOG_MAX_ITEMS } = require('./lib/chat');
 const W = require('./lib/warroom');
 const F = require('./lib/files');
 const Locate = require('./lib/locate');
@@ -916,13 +916,13 @@ function createServer(token, port, deps = {}) {
   // take channels.effectiveMode; a provider turn's access is channels.accessFor (2026-12-21:
   // each provider's own authorization, no flag for an ordinary conversation).
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, agyBin, defaultMode: () => defaultMode(),
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, agyBin, defaultMode: (dir, anew) => defaultMode(dir, anew),
       // converted hooks on/off (the portabilityHooks pref below; the closure
       // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
       portabilityHooks: () => pref('portabilityHooks'),
       portabilityPromptHooks: () => pref('portabilityPromptHooks'),
       portabilityModelMap: () => pref('modelMap') || {} });
-  if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
+  if (!channels.defaultModeSet) channels.defaultMode = (dir, anew) => defaultMode(dir, anew);   // an injected Channels gets the same source
   if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
   if (!channels.portabilityPromptHooksSet) channels.portabilityPromptHooks = () => pref('portabilityPromptHooks');
   if (!channels.geminiProjectSet) channels.geminiProject = () => pref('geminiProject');
@@ -1696,7 +1696,7 @@ function createServer(token, port, deps = {}) {
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { if (c.proc && c.accountId && !isTurnProvider(c.provider)) s.accountId = c.accountId;   /* the Claude account its process runs under now; none running: the next message takes the one in use */
-          s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); s.access = channels.accessFor ? channels.accessFor(c) : ''; s.accessSource = channels.accessSourceFor ? channels.accessSourceFor(c) : ''; s.accessDetail = channels.accessDetailFor ? channels.accessDetailFor(c) : null; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
+          s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); if (!isTurnProvider(c.provider) && !c.boardInternal) { s.modeBase = channels.baseMode(c); s.modeFolder = !!channels.folderMode(c.cwd); s.modeNow = channels.modeUntilDone(c); } s.access = channels.accessFor ? channels.accessFor(c) : ''; s.accessSource = channels.accessSourceFor ? channels.accessSourceFor(c) : ''; s.accessDetail = channels.accessDetailFor ? channels.accessDetailFor(c) : null; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // the group it is in on the left, and whether you put it there yourself (else its folder did)
@@ -1727,9 +1727,10 @@ function createServer(token, port, deps = {}) {
     }
     return cache.list;
   };
-  // The permission mode Claude Code starts in on this computer, from the user's own settings (read at most once a minute).
-  let dm = { at: 0, v: '' };
-  const defaultMode = () => { if (Date.now() - dm.at > 60000) { let v = ''; try { const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); v = String((j.permissions && j.permissions.defaultMode) || ''); } catch (e) {} dm = { at: Date.now(), v }; } return dm.v; };
+  // The permission mode Claude Code starts in on this computer, from the user's own settings (read at most every five seconds);
+  // dir: another account's folder; anew: now.
+  const dms = new Map();
+  const defaultMode = (dir, anew) => { const at = dir || path.join(os.homedir(), '.claude'), hit = dms.get(at); if (hit && !anew && Date.now() - hit.at < 5000) return hit.v; const v = settingsMode(path.join(at, 'settings.json')); dms.set(at, { at: Date.now(), v }); return v; };
   const find = (sid) => { fresh(); return sessions().find((x) => x.sessionId === sid); };
   // For a read (a conversation's messages, figures, compactions, a step, a picture, its changes - they use its id and
   // folder, which do not change): the list as it is kept, at most a second old; only one not on it - made a moment ago -
@@ -2153,7 +2154,7 @@ function createServer(token, port, deps = {}) {
   const nameIt = (m) => { const c = channels.get(m.sessionId); if (!c || !c.proc) return 'start'; const s = cache.list.find((x) => x.sessionId === m.sessionId); if (((s && s.addr) || c.startedAs) === m.name) return 'start'; const r = channels.send(m.sessionId, '/rename ' + m.name, undefined, '', undefined, { hand: true }); if (r.ok) c.startedAs = m.name; return r.ok ? 'sent' : 'failed: ' + r.error; };
   // A member's permission mode: a board conversation by what it runs (or will run) with, a terminal session by its transcript.
   const memberMode = (m, s) => {
-    const ch = channels.get(m.sessionId); if (ch) return channels.effectiveMode(ch);   // the one mode source (2026-12-11)
+    const ch = channels.get(m.sessionId); if (ch) return channels.modeUntilDone(ch) || channels.effectiveMode(ch);   // the one mode source (2026-12-11); changed while it works: the one it is still in
     return s ? modeOf(s) : '';
   };
   const collabView = (c, list) => {
@@ -4186,6 +4187,24 @@ function createServer(token, port, deps = {}) {
           }
         })());
         return send(res, 200, { ok: true, job });
+      }
+      // One conversation without asking (bypass), or back to this computer's own mode (asked 2026-12-29)
+      if (p === '/api/mode') {
+        const mc = channels.get(sid);
+        if (!mc) return send(res, 404, { ok: false, error: '找不到這個看板對話' });
+        if (isTurnProvider(mc.provider)) return send(res, 409, { ok: false, error: PROVIDER_WORD[mc.provider] + ' 對話的授權照它自己的設定，這裡不能換' });
+        if (mc.boardInternal) return send(res, 409, { ok: false, error: '看板自己用的對話不能換權限模式' });
+        if (typeof body.bypass !== 'boolean') return send(res, 400, { ok: false, error: 'bypass 只能是 true 或 false' });
+        const by = !body.bypass && collabList().find((c) => c.state === 'active' && c.bypass && c.members.some((m) => m.sessionId === sid));
+        if (by) return send(res, 409, { ok: false, error: '它在合作 #' + by.id + ' 裡，那個合作設定成全部不問：先結束合作才能換回來' });
+        channels.freshModes(mc);
+        const same = channels.bypasses(mc) === body.bypass && (channels.effectiveMode(mc) === 'bypassPermissions') === body.bypass;
+        const r = same ? { ok: true, now: !channels.modeUntilDone(mc) } : channels.setBypass(sid, body.bypass);
+        // at work: it takes back "without asking" at once, and says so in a moment
+        for (let k = 0; r.ok && !r.now && !body.bypass && k < 30; k++) { if (!channels.modeUntilDone(mc)) r.now = true; else await new Promise((f) => setTimeout(f, 50)); }
+        fresh();
+        // mode: the one it is changed to, as worked out now (the page's list may be a few seconds old); unsaved: not on the disk yet
+        return send(res, r.ok ? 200 : 409, r.ok ? Object.assign({}, r, { mode: channels.effectiveMode(mc), unsaved: channels.saveOwed }) : r);
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {
