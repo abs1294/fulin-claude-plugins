@@ -257,7 +257,7 @@ function claudeEnv(env = process.env) {
 
 // What a board conversation is told about where it runs (passed with --append-system-prompt; see _start).
 const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是終端機。使用者沒有終端機，不能按 Shift+Tab，也不能用 /permissions 或 /config 切換權限模式；'
-  + '權限模式是這台電腦的全域設定（幾個對話合作時要一致），不要請使用者切換模式或改設定。'
+  + '權限模式是這台電腦的全域設定，不要請使用者切換模式或改設定。'
   // (asked 2026-12-11: a conversation asked for authorization in words before trying, so nothing was stopped and no card was drawn)
   + '不要還沒做就先開口要授權：直接執行，真的被擋下了才請使用者授權。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
@@ -1077,8 +1077,8 @@ class Channels {
   _start(c) {
     if (!knownProvider(c.provider)) throw new Error(unknownProviderHint(c.provider));   // (waking, keeping alive: no Claude process for a provider this version does not know)
     // A board conversation is told where it runs (asked 2026-12-01: one told the user to press Shift+Tab, which the page
-    // has no way to do, and so stayed stuck): no terminal, the permission mode is this computer's own (kept the same for
-    // conversations working together) - a step the auto mode classifier stopped is authorized in words, naming what and
+    // has no way to do, and so stayed stuck): no terminal, the permission mode is this computer's own
+    // - a step the auto mode classifier stopped is authorized in words, naming what and
     // whom (measured 2026-12-01: "I authorize you to run closure_callback.sh and the other script, mailing me and the
     // fixed list of colleagues" was let through where the step had been stopped).
     // --include-partial-messages: the reply arrives a few characters at a time
@@ -3700,9 +3700,9 @@ class Channels {
   }
 
   // Run this conversation without asking for approvals (bypassPermissions), or back to the default, from its next
-  // process on. A collaboration needs it: a session holds a SendMessage from a session of another permission mode
-  // until its user approves it, and a board conversation has no one to approve (measured 2026-11-18: a claude -p
-  // conversation in bypass received one at once; in auto the same message was held and never delivered). An idle
+  // process on. Asked for by whoever starts a collaboration or a schedule; the board's own messaging between members
+  // does not need it (measured 2026-12-29: auto and bypass, both ways, delivered and answered). Claude Code's own
+  // SendMessage, which a terminal member uses, does hold a message between two modes. An idle
   // process is ended now; a busy one as soon as its turn is over. -> {ok, now: true | false (after this turn)}
   setBypass(sid, on) {
     const c = this.map.get(sid);

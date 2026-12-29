@@ -10070,7 +10070,12 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   drawPick();
   form.append(chosen, bar, tbl);
   const folder = el('select'); folder.setAttribute('aria-label', '帳本放在哪個資料夾');
+  // A terminal session sends with Claude Code's own messaging, which holds a message between two permission modes; board
+  // conversations are written to by the board, whatever their modes (measured 2026-12-29: auto and bypass, both ways).
+  const termNote = el('div', 'hint collab-term', '⚠ 成員裡有終端機 session：它傳訊息給其他成員時，雙方的權限模式要一樣才送得到。它的模式看板改不了，請確認它和其他成員用同一種。');
+  termNote.setAttribute('role', 'status');
   const fillFolders = () => {
+    termNote.hidden = !rows.some((x) => x.ck.checked && x.s.owner !== 'board');
     const was = folder.value; folder.textContent = '';
     const dirs = [...new Set(rows.filter((x) => x.ck.checked).map((x) => x.s.cwd))];
     for (const d of dirs) { const o = el('option', '', d); o.value = d; folder.append(o); }
@@ -10088,12 +10093,12 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   };
   const freshFolders = () => [...new Set(sessions.filter((s) => s.cwd && !s.headless).sort((a, b) => (b.updatedAt || b.lastAt || 0) - (a.updatedAt || a.lastAt || 0)).map((s) => s.cwd))].slice(0, 30);
   form.append(el('div', 'lab', '帳本放在（成員的資料夾之一，檔案是 .claude/collab/<編號>.md）'), folder);
-  const by = el('input'); by.type = 'checkbox'; by.checked = r.data.bypassDefault !== false; by.id = 'collabBypass';
+  const by = el('input'); by.type = 'checkbox'; by.checked = r.data.bypassDefault === true; by.id = 'collabBypass';
   const byl = el('label', '', ' 看板對話改成「全部不問，直接做」（bypass）'); byl.htmlFor = 'collabBypass';
   const go = el('button', 'btn primary', '開始合作'); go.type = 'button';
   // 開始合作 in the page's own head, as every page's main button (2026-11-24: 別人的按鈕都在 fixed header): the form is under the list
   const byLine = el('div', 'cp-line'); byLine.append(by, byl); head.append(go);
-  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '成員的權限模式要一樣，訊息才送得到：模式不同時，收到的一方會把訊息扣住等它的使用者核可，看板對話沒有人能核可，就永遠送不到（實測）。終端機 session 的模式看板改不了，模式不一致時下面會警告。勾著「全部不問」時，成員裡的 Codex／Copilot／Gemini／Antigravity 對話也連帶全部不問、整台電腦放行（連網、資料夾外都不擋），跟 Claude 成員一樣；不想放行就把勾拿掉。（Antigravity 用的是它自己的啟動參數，帶著它跑一整輪還沒實測過。）'));
+  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '不勾也傳得到訊息：看板對話之間由看板轉送，權限模式不同也收得到。勾了，看板裡的成員改檔、跑指令都不再問你；Codex／Copilot／Gemini／Antigravity 對話也一樣，整台電腦放行（連網、資料夾外都不擋）。（Antigravity 用的是它自己的啟動參數，帶著它跑一整輪還沒實測過。）'), termNote);
   form.append(byRow);
   const msg = el('div', 'hint');
   go.addEventListener('click', async () => {
@@ -10418,8 +10423,8 @@ async function drawCollabOne(id, results) {
     for (const x of results) box.append(el('div', '', x.role + '：' + [x.bypass ? '權限 ' + (x.bypass === 'now' ? '已改成 bypass' : x.bypass === 'after-turn' ? '這輪做完後改成 bypass' : x.bypass) : '', x.rename === 'sent' ? '已送 /rename ' + x.name : x.rename === 'start' ? '代號 ' + x.name : x.rename === 'by-you' ? '要你在它的視窗打 /rename（見下方）' : x.rename === 'after-turn' ? '它正在忙：這輪做完後送 /rename ' + x.name : '改名：' + x.rename, '合作說明 ' + (x.brief === 'sent' ? '已送出' : x.brief === 'after-turn' ? '這輪做完後送' : '沒送到' + (x.note ? '（' + x.note + '）' : ''))].filter(Boolean).join('；')));
     pane.append(box);
   }
-  if (!c.modesAgree && c.modesUnknown && c.modesUnknown.length && c.modes.length <= 1) pane.append(el('div', 'banner warn', '⚠ 看不出 ' + c.modesUnknown.join('、') + ' 用的權限模式（終端機 session 要做過一件事才會記下來）。模式和其他成員不同的話，訊息會被扣住送不到；請確認它和其他成員用同一種模式。'));
-  else if (!c.modesAgree) pane.append(el('div', 'banner warn', '⚠ 成員的權限模式不一樣（' + c.modes.map((m) => MODE_WORD[m] || m).join('、') + '）。模式不同時，收到訊息的一方會把它扣住等它的使用者核可：終端機 session 會跳出來問你，看板對話沒有人能核可，訊息就永遠送不到。請讓它們用同一種模式。'));
+  if (!c.modesAgree && c.modesUnknown && c.modesUnknown.length && c.modes.length <= 1) pane.append(el('div', 'banner warn', '⚠ 看不出 ' + c.modesUnknown.join('、') + ' 用的權限模式（終端機 session 要做過一件事才會記下來）。模式和其他成員不同的話，它傳出去的訊息會被扣住送不到；請確認它和其他成員用同一種模式。'));
+  else if (!c.modesAgree) pane.append(el('div', 'banner warn', '⚠ 成員的權限模式不一樣（' + c.modes.map((m) => MODE_WORD[m] || m).join('、') + '）。終端機 session 傳訊息給模式不同的成員時，對方會先扣住：對方是終端機 session 會跳出來問你，是看板對話就沒有人能核可、送不到。請讓它們用同一種模式。看板對話之間、看板傳給終端機的不受影響。'));
   // members
   pane.append(el('h2', '', '成員'));
   const mt = el('div', 'collab-members');
@@ -14522,7 +14527,7 @@ function peerNode(it) {
   return m;
 }
 // A step the auto mode classifier stopped (asked 2026-12-01: "I want to say I authorize it and have it done, not be stuck").
-// The permission mode stays as it is - this computer's own, the same for conversations working together; what clears the
+// The permission mode stays as it is - this computer's own; what clears the
 // classifier is an authorization that names the step and whom it touches (measured 2026-12-01). The button puts one in
 // the box, naming the step as Claude described it; you add who gets the mail or what is changed, and send.
 const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取', 'Undermining Oversight': '可能跳過了審查' };

@@ -2515,7 +2515,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   assert.strictEqual((await post('/api/collab/create', { goal: 'x', members: [{ sessionId: B }, { sessionId: uuid(99) }] })).status, 404, 'a session that is not there');
   assert.strictEqual((await post('/api/collab/create', { goal: 'x', folder: HOME, members: [{ sessionId: B }, { sessionId: TT }] })).status, 400, 'the ledger only in a member\'s folder');
   const n0 = procs.length;
-  const r = await post('/api/collab/create', { goal: '對齊增量同步規格', members: [{ sessionId: B, role: 'ALPHA', does: '推送端' }, { sessionId: TT, role: 'BETA', does: '接收端' }] });
+  const r = await post('/api/collab/create', { goal: '對齊增量同步規格', bypass: true, members: [{ sessionId: B, role: 'ALPHA', does: '推送端' }, { sessionId: TT, role: 'BETA', does: '接收端' }] });
   assert.strictEqual(r.status, 200, JSON.stringify(r.json));
   const id = r.json.id, ledger = r.json.ledger;
   assert.strictEqual(ledger, path.join(WORK, '.claude', 'collab', id + '.md'));
@@ -2665,7 +2665,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   const C2 = (await post('/api/new', { cwd: WORK })).json.sessionId;
   await post('/api/send', { sessionId: C2, text: 'busy' });
   const ch2 = channels.get(C2); ch2.state = 'busy';
-  const busy = await post('/api/collab/create', { goal: 'fourth', members: [{ sessionId: C2, role: 'GAMMA' }, { sessionId: TT, role: 'BETA' }] });
+  const busy = await post('/api/collab/create', { goal: 'fourth', bypass: true, members: [{ sessionId: C2, role: 'GAMMA' }, { sessionId: TT, role: 'BETA' }] });
   const g = busy.json.results.find((x) => x.role === 'GAMMA');
   assert.deepStrictEqual([g.rename, g.brief], ['after-turn', 'after-turn'], JSON.stringify(busy.json.results));
   const written = () => procs.filter((x) => x.args.includes(C2) || (x.p.stdin.written || []).some((w) => JSON.stringify(w).includes('busy'))).flatMap((x) => x.p.stdin.written).map((w) => JSON.stringify(w)).join('\n');

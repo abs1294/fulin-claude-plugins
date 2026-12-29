@@ -1065,7 +1065,7 @@ function createServer(token, port, deps = {}) {
     // collaborations: the name each member is given ({id} the collaboration, {short} the member's short name; empty =
     // the one in collab/config.json), and whether board conversations are switched to bypass when they join
     collabNamePattern: { def: '', ok: (v) => typeof v === 'string' && v.length <= 60 && !/[\r\n]/.test(v) && (v === '' || v.includes('{id}')), why: '要包含 {id}，60 字以內、一行' },
-    collabBypass: { def: true, ok: isBool, why: '只能是開或關' },
+    collabBypass: { def: false, ok: isBool, why: '只能是開或關' },
     // the look (外觀) before 0.58.0, one for a phone and one for everything else: still taken and kept, so a page from before
     // can send it; the page now reads it only to carry it over (c -> 深色, e -> 毛玻璃; public/index.html lookOf). Each
     // change of the look made by the page now clears it.
@@ -2131,9 +2131,14 @@ function createServer(token, port, deps = {}) {
   const collabView = (c, list) => {
     const members = c.members.map((m) => { const s = list.find((x) => x.sessionId === m.sessionId); return Object.assign({}, m, { owner: s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner, provider: memberProvider(m), live: !!s, status: s ? s.status : 'gone', actualName: s ? String(s.addr || s.name || '') : '', mode: memberMode(m, s), title: s ? s.title : '' }); });
     const modes = [...new Set(members.map((m) => m.mode).filter(Boolean))];
+    // Modes matter only to a terminal session's own messages (Claude Code's messaging holds one between two modes): the
+    // board writes to its conversations itself, and to a terminal one in that one's mode (measured 2026-12-29, auto and
+    // bypass both ways). So: a terminal member, and the Claude members it can reach.
+    const native = members.some((m) => m.owner === 'terminal') ? members.filter((m) => m.provider === 'claude') : [];
+    const nativeModes = new Set(native.map((m) => m.mode).filter(Boolean));
     // a live member whose mode cannot be read yet (a terminal session that has not written it): not taken as agreeing
-    const modesUnknown = members.filter((m) => m.live && !m.mode).map((m) => m.role);
-    return Object.assign({}, c, { members, modes, modesUnknown, modesAgree: modes.length <= 1 && !modesUnknown.length });
+    const modesUnknown = native.filter((m) => m.live && !m.mode).map((m) => m.role);
+    return Object.assign({}, c, { members, modes: native.length ? [...nativeModes] : modes, modesUnknown, modesAgree: nativeModes.size <= 1 && !modesUnknown.length });
   };
   // A message to a member: a board conversation is written to; a terminal session is reached through Claude Code's own
   // session-to-session messaging (peer), with a mark to find it by in its transcript.
@@ -2403,11 +2408,11 @@ function createServer(token, port, deps = {}) {
     for (let i = 0; i < 1000 && fs.existsSync(path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md')); i++) cid++;   // ledgers left from an earlier database are kept, not reused
     const ledger = path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md');
     if (fs.existsSync(ledger)) return { status: 409, ok: false, error: '帳本檔已經存在，不覆蓋：' + ledger };
-    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass !== false, relayBriefV: Collab.RELAY_BRIEF_V };
+    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass === undefined ? pref('collabBypass') : body.bypass === true, relayBriefV: Collab.RELAY_BRIEF_V };
     for (const m of members) { m.name = giveCode(m.sessionId, m.short || m.role, pattern); m.names = []; }
     try { fs.mkdirSync(path.dirname(ledger), { recursive: true }); fs.writeFileSync(ledger, Collab.ledgerText(c), { flag: 'wx' }); } catch (e) { return { status: 500, ok: false, error: '帳本寫不進去：' + String(e.message || e).slice(0, 160) }; }
     all.push(c); saveCollabs(all);
-    // each member: the permission mode they all need (board conversations), the name it is given, the brief
+    // each member: bypass when it was ticked (board conversations), the name it is given, the brief
     const results = [];
     for (const m of members) {
       const r = { sessionId: m.sessionId, role: m.role, name: m.name };
