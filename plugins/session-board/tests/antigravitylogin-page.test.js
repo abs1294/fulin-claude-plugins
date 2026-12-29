@@ -728,12 +728,12 @@ for (const kind of ['chromium', 'webkit']) for (const view of VIEWS) test('an An
     await p.waitForFunction(() => { const c = document.querySelector('.cmds'); return !!c && !c.hidden && c.querySelectorAll('.cmd').length > 0; }, null, { timeout: 15000 })
       .catch(async (e) => { throw new Error('the "/" list never drew a row: ' + JSON.stringify(await p.evaluate(() => { const c = document.querySelector('.cmds'), ta = document.querySelector('#foot textarea'); return { there: !!c, hidden: c && c.hidden, text: c && c.textContent, box: ta && ta.value, cached: cmdCache.get(active) }; })) + ' / ' + e.message); });
     const cmds = await p.evaluate(() => { const c = document.querySelector('.cmds'), w = document.documentElement.clientWidth; return { rows: c.querySelectorAll('.cmd').length, text: c.textContent, over: c.getBoundingClientRect().right > w + 1 }; });
-    assert.strictEqual(cmds.rows, 1, 'one row, the board\'s own: none of Claude Code\'s commands (/login, /mcp, /vim … 只能在終端機用) are listed: ' + cmds.text);
-    assert.match(cmds.text, /\/btw/); assert.match(cmds.text, /由看板提供，Antigravity 回答/, cmds.text);
+    assert.strictEqual(cmds.rows, 2, 'two rows, the board\'s own (/btw, /voice): none of Claude Code\'s commands (/login, /mcp, /vim … 只能在終端機用) are listed: ' + cmds.text);
+    assert.match(cmds.text, /\/btw/); assert.match(cmds.text, /\/voice/); assert.match(cmds.text, /由看板提供，Antigravity 回答/, cmds.text);
     assert.doesNotMatch(cmds.text, /Claude|Codex|Copilot|Gemini/, cmds.text);
     assert.strictEqual(cmds.over, false, 'the list stays inside the window');
     // (...which a conversation of Claude Code's own still lists: the page's own rule, asked both ways)
-    assert.deepStrictEqual(await p.evaluate(() => [matchCommands('', [], {}, false, true).length, matchCommands('', [], {}, false, false).some((c) => c.terminalOnly)]), [0, true]);
+    assert.deepStrictEqual(await p.evaluate(() => [matchCommands('', [], {}, false, true).map((c) => c.name).join(), matchCommands('', [], {}, false, false).some((c) => c.terminalOnly)]), ['voice', true]);
     // /btw: answered from the board's log of this conversation by Antigravity's own one-off run (stood in for here) - the
     // answer is on a card, the box is empty, and what the board was asked says who answers and with what
     const ask = (q) => p.evaluate((v) => { const ta = document.querySelector('#foot textarea'); ta.value = v; ta.setSelectionRange(ta.value.length, ta.value.length); ta.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#foot .sendbtn').click(); }, q);
