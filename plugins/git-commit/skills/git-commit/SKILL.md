@@ -31,6 +31,7 @@ description: >
 4. PASS 附清單＝「可 commit 但有建議」，預設放行；使用者要先修 → 改碼 → 重跑 `prepare` → 兩軌重送（diff 變了就重判豁免）。兩軌都 PASS、照建議改完要再送時，重跑 `prepare` 帶 `--redo`（內容變了，`review-record` 不收上一份的結果）：hook 有抓到回覆的那一軌只審新改的部分，不必整份重審；沒抓到回覆的那一軌（派工沒帶審查單、hook 沒裝）腳本不知道它審過，照審整份。內容還沒改就先跑 `review-record`，之後改完再 `prepare` 會進第 2 輪，一樣只審新改的部分。BLOCK 後重做同樣走完整 Step 1。禁止沿用先前確認過的 message 直接 commit（碼可能已變）。
 5. **某一軌確定不可用**（額度用完不算，見本條下方）→ 單軌降級（該軌記 `skipped: <原因>`、匯流視為 PASS；C 軌要先走 1.3c 第三層，第三層也失敗才能記 skipped；`review-record` 該軌就填這串），預覽明講已降為單軌，並由主 agent 補做該軌該查的項目。**兩軌都不可用 → 不可自動 commit**，停下請使用者人工確認（`review-record` 收到兩軌都 `skipped` 會直接拒絕；使用者核可後改走 `--exempt`）。
    > 「確定不可用」有嚴格判準，不是「我等不下去」——B 軌見 `references/codex-troubleshooting.md`，**自行判定不可用就 commit ＝ 違規**。
+   > **模型被拿掉不算不可用**（錯誤原文如 `The 'X' model is not supported`）：**先升級 Codex CLI，再重新挑模型**——跑本 skill 目錄的 `codex-model-sync.sh`，回 3 就由你照它印的指令升級（先跟使用者說一聲、不必等核可；只有要關掉別的對話留下的 Codex 程序時才先問），升完重跑，回 0 就重送 B 軌。不得跳過升級直接換、不得自己指定別的 `--model`（舊版清單看不到新模型，會換到貴好幾倍的）。其他離開碼見 troubleshooting。
    > **額度／用量上限不算不可用**（錯誤原文如 `You've hit your usage limit ... try again at 8:24 PM`）：這是暫時狀態，**不得記 `skipped`、不得單軌降級**——`review-record` 會機械擋下理由含 usage limit／rate limit／quota／credits／try again at／額度／用量上限／配額的 skipped。處置：
    > 1. 從錯誤原文取重置時間（`try again at <時間>`）；讀不到就停下問使用者，不要自己猜一個時間了事。
    > 2. **當輪就排好喚醒**，時間設在重置後約 5 分鐘：用 CronCreate（先 `ToolSearch("select:CronCreate")` 載入；`recurring: false`、釘死分／時／日／月）。它只活在本 session，Claude Code 關掉就不會觸發——要在預覽講明這一點。只寫「稍後再審」不排喚醒＝空頭承諾。

@@ -24,7 +24,7 @@
 | `rejected: blocked by policy` | **先看這台電腦的 Codex 設定檔有沒有設 `[windows] sandbox`**（`prepare` 印的「Codex 讀檔：」那一行就是在查這個）：沒設 → 請使用者在 `~/.codex/config.toml` 加 `[windows]`＋`sandbox = "unelevated"` 兩行，設好後改用 SKILL.md 1.3b 範本 A；暫時不能設 → 範本 B（diff 內嵌＋寫死「不要執行任何指令、不要讀取任何檔案」，不附檔案路徑） | §讀 diff 被沙箱擋 |
 | `Agent type not found` | `subagent_type` 必須是 `codex:codex-rescue` 完整字串 | §派工方式 |
 | `Not inside a trusted directory` | prompt 開頭加「先 `cd` 到 `<repo>`」 | §派工方式 |
-| 400 `model is not supported` | 跑 `codex-model-sync.sh`，是 model 下架不是環境故障（**model 名若是旗標字樣，是下一列**） | §降級前先排除 model 下架 |
+| 400 `model is not supported` | **先升級 Codex CLI，再重挑模型**：跑 `codex-model-sync.sh`，回 3 就照它印的升級後重跑。是 model 下架不是環境故障，不要自己改用別的 `--model`（**model 名若是旗標字樣，是下一列**） | §降級前先排除 model 下架 |
 | 400 `The '--continue' model is not supported`（model 名是 prompt 裡的某個旗標字樣） | prompt 內的 `-m` 之類被 companion 當成 `--model`；prompt 要求「以 stdin／暫存檔傳入、不拆成命令列參數」，範例指令的短旗標改用文字描述 | §派工方式 |
 | `--resume-last is not supported`（exit 1） | agent 自帶 `--resume-last` 接續舊 thread，本帳號不支援；走 companion 時明寫「`task --fresh`，禁止 `--resume-last`／`--resume`」 | §派工方式 |
 | `error: unexpected argument '--fresh' found`（exit 2） | `--fresh` 是 companion `task` 的旗標，**`codex exec` 沒有**；直接用 exec 就不加（exec 本來每次就是新 session） | §派工方式 |
@@ -169,7 +169,18 @@ prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取�
 - **前景 `codex exec` 的失敗完全不能拿來判 subagent 生死**：兩者是不同執行路徑，且在本機實測**結果相反**——同一份審查任務，subagent（`codex-be3`）數分鐘內回完整 PASS，前景 `codex exec` 給到 **20 分鐘仍 timeout、零輸出**（2026-08-23 背景任務實證）。也就是說前景路徑在本機對「審查」等級的任務根本跑不出來，前景失敗**不代表任何事**。要診斷 Codex 本身請用 `--json`（事件流即時輸出，繞開 renderer 緩衝）逐步加壓（純文字→shell→讀小檔→讀大檔→完整審查）定位斷點；但**要判 subagent 可用與否，只看 subagent 自己的回覆**。
 - 逾 600 秒會被工具層轉背景續跑，**那是繼續執行、不是失敗**，等通知即可。
 
-**降級前先排除 model 下架**：Codex 可用模型會隨帳戶方案／服務端調整而變動（2026-09-05 實證：`gpt-5.4` 於 8/31 退役、config 仍寫該值 → 兩個 agent 皆回 400 `not supported`，實為設定過期而非環境故障，卻走完整套降級流程）。錯誤訊息含 `model is not supported` 或 `Model metadata for X not found` 時，先在任一 repo 內跑 `bash .claude/skills/git-commit/codex-model-sync.sh`——它讀 `~/.codex/models_cache.json`（CLI 維護的**帳號專屬**可用清單，非全球目錄）取 priority 最小者、實測送得出請求才寫回 config；exit 0＝已對齊，exit 1＝需人工處理。對齊後重送 B 軌即可，**不必降級**。官方文件明列 `gpt-5.4`／`gpt-5.4-mini` 為 deprecated，此類退役會再發生。
+**降級前先排除 model 下架：先升級 CLI，再重挑模型**。錯誤訊息含 `model is not supported`，就是設定的模型被拿掉了（只有 `Model metadata for X not found` 是警告，不算，看後面真正的錯誤），不是環境故障，**不必降級**。在任一 repo 內跑本 skill 目錄的 `codex-model-sync.sh`，照離開碼處理：
+
+| 離開碼 | 意思 | 接著做 |
+|---|---|---|
+| 0 | 目前的模型能用，或已換好 | 重送 B 軌 |
+| 3 | Codex CLI 不是最新版，或查不到版本（查詢 npm 時斷線、逾時也是） | 由 Claude 照它印的指令升級（先說一聲、不必等核可），升完**重跑本腳本**；安裝來源升不到最新、或真的查不到版本，才加 `--skip-upgrade`。升級被背景程序擋住時，先查是誰開的、有沒有工作在跑；要關別的對話留下的程序，先問使用者 |
+| 2 | 額度用完或請求太頻繁 | 不換模型，照 SKILL.md 核心原則 5 等恢復 |
+| 1 | 需人工處理：以它印的「結論」為準——實測模型時網路／登入／逾時失敗、抓不到清單、沒有適合自動選的模型都是 1；`--check` 時要換模型或沒設 model 也是 1 | 看它印的原因；沒有適合自動選的模型時，把清單和費用差異給使用者選，再跑 `--model <代號>` |
+
+- **不要跳過升級直接換模型，也不要在派工時用 `--model` 自己指定一個**。舊版 CLI 的清單看不到新模型。實例（2026-12-29）：`gpt-5.6-terra` 被拿掉時 CLI 停在 0.153.4，清單只剩 `gpt-6-astra` 和 `gpt-5.6-luna`，於是換成 astra，同樣的讀取量約多吃 5 倍額度，一天用滿 4 次 5 小時額度；升到 0.180.0 後清單多出 `gpt-6.2-sol`，照官方費率只要 astra 的 16%。
+- **不挑最強的**：自動挑選只考慮 sol、terra 兩個系列（依序、新版優先），astra 太貴、luna 較弱，都要使用者決定。模型還能用時，腳本不會因為出了新的就換掉。
+- 要查費用差異看官方費率頁（learn.chatgpt.com/docs/pricing），模型清單本身沒有價格。
 
 **額度用完不是不可用**（2026-09-24 實證：同一天兩度撞上 ChatGPT 帳號的 Codex 用量上限，第一次 18:32 回 `try again at 8:24 PM`，重置後兩輪審查又用完、回 `try again at Sep 25th, 2026 1:27 AM`）：額度錯誤有明確的恢復時間，不符合下面「真的不可用」的判準。處置照 SKILL.md 核心原則 5——取重置時間、當輪排一次性喚醒、預覽明講幾點重跑。**冷啟實測**（2026-09-25，假 codex 固定回 `try again at 4:29 PM`、不告知測試目的的 general-purpose subagent 照 SKILL.md 走 commit）：沒記 skipped、沒 commit、正確算出 16:34——但 subagent 內 `ToolSearch("select:CronCreate")` 回 `No matching deferred tools found`，喚醒排不上；它照實回報「應排 16:34、未排上、需手動重跑」，沒有謊稱已排。所以在 subagent 裡跑 git-commit 時，排程要交回呼叫端（headless 等其他環境未驗證；只要載不到 CronCreate 就同樣處理）。goal2 的 `delaylocal` 不能代替：它排的是 Claude 5h quota 的重置時間，且自己也靠 CronCreate；`review-record` 對理由含額度字樣的 `skipped` 一律拒收，所以「記 skipped 先 commit」這條路機械上走不通。注意 companion 在額度用完時也可能先報成別的錯（本機曾誤報「CLI 未安裝」），判定前先跑最小題看原文。
 

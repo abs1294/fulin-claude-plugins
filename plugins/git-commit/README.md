@@ -25,6 +25,7 @@
 - **git CLI** — 整套流程的本體。
 - **bash**（Windows 用 Git Bash，裝 Git for Windows 即附帶）— `flow.sh` 是 bash 腳本，主流程靠它落地。
 - **（選用）codex plugin**（`codex@openai-codex`）— 僅 Codex 審查軌需要；未裝（或 Codex 確定不可用）時降為單軌（**額度／用量上限不算不可用**：要排額度恢復後重跑，`review-record` 會拒收理由含額度字樣的 skipped）：B 軌在 `review-record` 填 `skipped: <原因>`，只剩 C 軌（`code-reviewer` subagent）把關；兩軌都不可用則不會自動 commit，要使用者人工確認。
+  - Codex 的模型被拿掉（`model is not supported`）時跑 `skills/git-commit/codex-model-sync.sh`：先要求把 Codex CLI 升到最新版，再從新清單挑夠用又省的模型（sol、terra 系列），不會自動換成最貴的 astra。
 
 ## 核心流程
 
@@ -128,6 +129,7 @@
 | `skills/git-commit/tests/test_feedback_0_13.sh` | 0.13.0 使用回饋各項：新分支 `push -u`（含補推、無 remote、多 remote、唯一非 origin remote）、`check-msg`、敏感字不誤擋 React／JS 識別字、內容閘提前到 prepare 與 `--allow-*` 沿用、`--body`、`git-commit.conf`（types／none／max_width／寫錯報錯／BOM＋CRLF）、審查輪數與 `--edge` 預設豁免、子目錄名與 `.` 共用同一份紀錄 | `bash skills/git-commit/tests/test_feedback_0_13.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_codex_read_mode.sh` | 0.16.0「Codex 讀不讀得到檔」：`prepare` 印的「Codex 讀檔：可以／不可以」在七種環境（Windows 沒設定檔／沒設／設 `[windows] sandbox`／頂層 `windows.sandbox`／值不認得、macOS、Linux）都對，且跟 `guard-codex-diff-embed.js` 對同一環境的判斷一致；可以時印出讀檔指令，`read-lines.js` 讀中文檔輸出 UTF-8、分段與「已讀到最後一行」都對。環境用 `CODEX_HOME`／`GIT_COMMIT_CODEX_PLATFORM` 注入，不讀這台電腦的真設定。另逐份檢查 SKILL.md 三個派工範本（審查 A／B、仲裁）：轉送說明與給 codex 的內容有沒有用標記分開、結論行對不對、等待時間有沒有寫 | `bash skills/git-commit/tests/test_codex_read_mode.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_close_codex_broker.sh` | 0.17.0「審查完關掉 Codex 背景程序」：審完／worktree／仲裁會整組關掉；還有別的審查在跑、不是本流程派的、別的 repo、紀錄對不上都不動（用假的背景程序，不碰真的 Codex） | `bash skills/git-commit/tests/test_close_codex_broker.sh` |
+| `skills/git-commit/tests/test_codex_model_sync.sh` | 0.19.0「模型被拿掉時先升級 CLI 再重挑」：用假的 codex／npm 實跑，涵蓋還能用不動、舊版先要求升級、只自動選 sol／terra、額度用完或網路錯誤不換；以及 `codex-model-check.sh` 的離開碼 | `bash skills/git-commit/tests/test_codex_model_sync.sh` |
 | `hooks/cases/*.json` | hook 的正反案例（guard-codex-diff-embed 兩種環境共 30 組、check-codex-cwd 13 組），用 harness plugin 的 `hooks/templates/probe-hooks.js` 跑：把它複製到 `hooks/` 的副本旁邊執行 | `node probe-hooks.js guard-codex-diff-embed.js check-codex-cwd.js` |
 
 參數是 `flow.sh` 的路徑；`test_merge_support.sh` 另外從 `flow.sh` 的位置往上找 `hooks/`，所以要測改過的版本時，把整個 plugin 目錄（`hooks/` 與 `skills/`）一起複製。
