@@ -3591,7 +3591,11 @@ function onTouch() { return isTouchScreen(); }
 // What fitViewport measured: a position read from the page (getBoundingClientRect) per CSS px of this page, and the
 // window's width in CSS px - what a box placed by hand (position: fixed) is set in. Chromium: the text size and the
 // width divided by it; Safari on the iPhone: 1 and the width as it is.
-const VP = { rectPerCss: 1, widthCss: innerWidth };
+// rectPerWin: the same positions per px of innerWidth / innerHeight. A computer: 1. The iPhone tells the window's size
+// without the text size and positions with it, so the two are never put in one sum as they come: winW() and winH() are
+// the window's size in the units positions are read in (at 1.15 「有新版本」 stood 115 px too high, 2026-12-30).
+const VP = { rectPerCss: 1, widthCss: innerWidth, rectPerWin: 1 };
+const winW = () => innerWidth * VP.rectPerWin, winH = () => innerHeight * VP.rectPerWin;
 // Viewport lengths (100vw, 100dvh) under the page's zoom (the text size): Chromium does not scale them by the zoom, Safari
 // on the iPhone already does (measured on one: 100dvh came out the same as 100%, and dividing by the text size left a
 // quarter of the screen empty). So the divisor is measured here, not assumed: --zv is the text size in Chromium, 1 on the
@@ -3605,6 +3609,7 @@ function fitViewport() {
   vw.remove(); full.remove(); hundred.remove();
   if (a > 0 && w > 0) root.style.setProperty('--zv', String(Math.round((a / w) * 1000) / 1000));
   if (p > 0 && w > 0) { VP.rectPerCss = p / 100; VP.widthCss = w / VP.rectPerCss; }
+  if (w > 0 && innerWidth > 0) { const q = w / innerWidth; VP.rectPerWin = Math.abs(q - 1) < 0.03 ? 1 : q; }   // (a scrollbar's width is no text size)
   const vv = window.visualViewport;
   if (vv && onTouch() && w > 0 && p > 0 && innerWidth > 0) {
     const cssPerScreen = (w / innerWidth) / (p / 100);   // this page's CSS px per screen px
@@ -5356,7 +5361,7 @@ function homePick(btn) {
   if (phone) { const scrim = el('div', 'sheet-scrim'); scrim.setAttribute('aria-hidden', 'true'); document.body.append(scrim); }
   document.body.append(menu);
   if (!phone) {
-    const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = innerHeight / k;
+    const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = winH() / k;
     menu.style.left = Math.max(8, Math.min(VP.widthCss - w - 8, r.left)) + 'px';
     // under the button, as tall as the room there allows; above it only when there is clearly more room above (it scrolls)
     const below = H - r.bottom - 12, above = r.top - 12, down = below >= Math.min(h, 320) || below >= above, room = Math.max(160, Math.min(560, down ? below : above));
@@ -5735,7 +5740,7 @@ function tourTarget(step) {
   }
   if (!r || !tourVis(r[0])) r = [tourQ('#main .head') || tourQ('#main h2') || main, false];
   // a whole page is not a place: when the fallback is #main/#col itself, light its heading or first row instead
-  if ((r[0] === main || r[0].id === 'col') && r[0].getBoundingClientRect().height > innerHeight * 0.7) {
+  if ((r[0] === main || r[0].id === 'col') && r[0].getBoundingClientRect().height > winH() * 0.7) {
     const near = tourQ('#main .head, #main h2, #col .msg.assistant, #main .pane > .lead, #main .pane > *', r[0] === main ? document : r[0]);
     if (near && near !== r[0]) r = [near, false, r[2]];
   }
@@ -5905,7 +5910,7 @@ function startTour(seg0) {
     const [e, exact, note] = tourTarget(step);
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
-    const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
+    const k = VP.rectPerCss, W = winW() / k, H = winH() / k, pad = 6, gap = 12;
     // the card is measured at its own height, every placing: measured as capped from the last placing, it
     // looked short enough to sit where a short card fits, then grew into that room when the cap was set - and
     // the next placing, measuring it capped wide-and-short, put it back narrow, its words reflowing taller under
@@ -5991,7 +5996,7 @@ function startTour(seg0) {
   // a wide lit place. What cannot scroll (the quota card, the tab bar, a page head) is left where it is.
   const centerLit = (e) => {
     if (!tourVis(e)) return;
-    const k = VP.rectPerCss || 1, H = innerHeight / k;
+    const k = VP.rectPerCss || 1, H = winH() / k;
     const scrollers = [];
     for (let a = e.parentElement; a; a = a.parentElement) {
       const cs = getComputedStyle(a);
@@ -6067,7 +6072,7 @@ function startTour(seg0) {
         // or has drifted to an edge or off the screen (content above it grew, the window was resized or the
         // phone turned): the first five tries alone left it flush, or the light and card off the screen
         // altogether, on anything slower than that (review 2026-12-19)
-        const b = e.getBoundingClientRect(), mid = (b.top + Math.min(b.height, innerHeight * 0.62)) / innerHeight;
+        const b = e.getBoundingClientRect(), mid = (b.top + Math.min(b.height, winH() * 0.62)) / winH();
         if (tries < 5 || e !== litEl || !litVis || mid < 0.12 || mid > 0.92) {
           if (litEl && (e !== litEl || !litVis)) snap();
           place(); centerLit(e);   // place first: the card's height is part of where the middle is
@@ -6480,7 +6485,7 @@ function moreMenu(items, label, face) {
       if (e.detail === 0) { const first = menu.querySelector(CAN); if (first) first.focus(); }
       return;
     }
-    const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, right: b.right / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = innerHeight / k;
+    const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, right: b.right / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = winH() / k;
     menu.style.left = Math.max(8, Math.min(VP.widthCss - w - 8, face ? r.left : r.right - w)) + 'px';   // a menu with words on its button opens under its left edge
     menu.style.top = (r.bottom + h + 8 > H ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
     const first = menu.querySelector(CAN); if (first) first.focus({ focusVisible: e.detail === 0 });   // the ring only when opened from the keyboard
@@ -11514,11 +11519,12 @@ function tipPlace() {
   // (else at 1.2 the tooltip stood 94 px off, 2026-11-20). A tall element (a row of the list) has it under the pointer,
   // not under its far end.
   const z = (typeof VP === 'object' && VP && VP.rectPerCss) || parseFloat(getComputedStyle(document.documentElement).zoom) || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px; this part also runs alone, in tests/tooltip.test.js, with no VP - the zoom there)
+  const q = (typeof VP === 'object' && VP && VP.rectPerWin) || 1, W = innerWidth * q, H = innerHeight * q;   // (the window in the units of the rects: see VP)
   const r = tipFor.getBoundingClientRect(), b = tipBox.getBoundingClientRect(), m = 8, gap = 6;
   const tall = r.height > 44;
   const below = tall ? tipPtr.y + 18 : r.bottom + gap, above = (tall ? tipPtr.y - 10 : r.top - gap) - b.height;
-  const top = below + b.height > innerHeight - m && above > m ? above : below;
-  const left = Math.max(m, Math.min(tall ? tipPtr.x - 12 : r.left, innerWidth - b.width - m));
+  const top = below + b.height > H - m && above > m ? above : below;
+  const left = Math.max(m, Math.min(tall ? tipPtr.x - 12 : r.left, W - b.width - m));
   tipBox.style.top = top / z + 'px'; tipBox.style.left = left / z + 'px';
 }
 document.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') tipPtr = { x: e.clientX, y: e.clientY }; }, { passive: true, capture: true });   // (the pointer's, not a finger's: a laptop with a touch screen has both)
@@ -11669,7 +11675,7 @@ function pickPlace() {
   if (!pick.for.isConnected) return pickClose();
   // measured on the screen and set in the page's own px (the text size: VP.rectPerCss, as 要交給誰's menu - 2026-11-30, a
   // phone at a larger text size: the list ran past the right edge)
-  const vp = typeof VP === 'object' && VP ? VP : {}, k = vp.rectPerCss || pickZ(), W = vp.widthCss || innerWidth / k, H = innerHeight / k, m = 8, gap = 4;   // (VP: fitViewport; this part runs on its own in tests/pick.test.js)
+  const vp = typeof VP === 'object' && VP ? VP : {}, k = vp.rectPerCss || pickZ(), W = vp.widthCss || innerWidth / k, H = innerHeight * (vp.rectPerWin || 1) / k, m = 8, gap = 4;   // (VP: fitViewport; this part runs on its own in tests/pick.test.js)
   const q = pick.for.getBoundingClientRect(), r = { left: q.left / k, top: q.top / k, bottom: q.bottom / k, width: q.width / k };
   pick.box.style.setProperty('--pick-max', Math.max(120, W - 2 * m) + 'px');
   pick.box.style.minWidth = Math.min(r.width, W - 2 * m) + 'px';
@@ -14950,7 +14956,7 @@ function pickedText(range) {
     // (the text size zooms the whole page: positions on screen are that many times what the bar is placed in - divided back,
     // as myMessages does; a pick taller than the screen: the bar at the screen's bottom edge)
     const z = VP.rectPerCss || 1, r0 = range.getBoundingClientRect();   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there misplaced it, 2026-12-14)
-    const r = { top: r0.top / z, bottom: r0.bottom / z, right: r0.right / z }, w = bar.offsetWidth, h = bar.offsetHeight, vw = document.documentElement.clientWidth / z, vh = document.documentElement.clientHeight / z;
+    const r = { top: r0.top / z, bottom: r0.bottom / z, right: r0.right / z }, w = bar.offsetWidth, h = bar.offsetHeight, vw = VP.widthCss, vh = winH() / z;
     if (r.bottom < 0 || r.top > vh) return hide();   // scrolled away from what is picked: no bar floating at the screen's edge
     const top = r.bottom + 8 + h < vh ? r.bottom + 8 : r.top - h - 8 >= 8 ? r.top - h - 8 : vh - h - 8;
     bar.style.top = top + 'px'; bar.style.left = Math.min(Math.max(8, r.right - w), vw - w - 8) + 'px';
@@ -17008,7 +17014,7 @@ function setFold(on) { features.prefs = Object.assign({}, prefs(), { sidebarColl
 //         with questions to fill in.
 //  Ctrl+K (⌘K)  into the list's filter
 function permKey(yes) {
-  const high = window.innerHeight || document.documentElement.clientHeight;
+  const high = winH();
   const c = [...document.querySelectorAll('.card.perm')].find((x) => { if (!x._no || x._no.disabled) return false; const r = x.getBoundingClientRect(), b = x._no.getBoundingClientRect(); return r.height > 0 && b.bottom <= high && b.top >= 0 && (r.top >= 0 || r.height > high); });
   if (!c) return false;
   if (Date.now() - Number(c.dataset.at || 0) < 600) return true;   // (just come up under a key already on its way: not answered by it)
@@ -18462,7 +18468,7 @@ function heldSaid(h) {
       document.body.classList.toggle('upd-on', true); return;
     }
     if (b.classList.contains('in-head')) { const h = b.parentElement; if (h) h.classList.remove('has-upd'); b.classList.remove('in-head'); document.body.append(b); shape = ''; }
-    const vw = innerWidth, vh = innerHeight;
+    const vw = winW(), vh = winH();   // (in the units of the rects below)
     const ft = $('foot') && $('foot').offsetParent !== null ? $('foot') : null, box = ft && (ft.querySelector('.composer') || (ft.querySelector('button') ? ft : null));   // (a terminal's conversation: its own buttons there)
     const jump = document.querySelector('.scrollwrap .jump');
     let mode = 'corner', right = 22, bottom = 20;
@@ -18488,7 +18494,7 @@ function heldSaid(h) {
     // the list on a phone: above the limits at its end, not on them
     if (mode === 'corner') { const q = $('sideQuota'), qr = q && q.offsetParent !== null ? q.getBoundingClientRect() : null; if (qr && qr.right > vw - 22 && qr.bottom > vh - bottom - e.offsetHeight) bottom = Math.round(vh - qr.top + 10); }
     // a phone's pages with the bar at the bottom: above the bar, not under it (it stood whole under the bar - 2026-12-14)
-    if (mode === 'corner') { const tb = $('tabbar'), tr = tb && getComputedStyle(tb).display !== 'none' ? tb.getBoundingClientRect() : null; if (tr && tr.height && tr.top < vh - bottom) bottom = Math.max(bottom, Math.round(vh - tr.top + 10)); }
+    if (mode === 'corner') { const tb = $('tabbar'), tr = tb && getComputedStyle(tb).display !== 'none' ? tb.getBoundingClientRect() : null; if (tr && tr.height) { const ic = tb.querySelector('.tab-new .ic'), top = Math.min(tr.top, ic ? ic.getBoundingClientRect().top : tr.top); if (top < vh - bottom) bottom = Math.max(bottom, Math.round(vh - top + 10)); } }   // (and above the round 新對話, which stands out of the bar)
     document.body.classList.toggle('upd-on', !b.hidden);
     if (e === ver) ver.style.visibility = mode === 'above' || mode === 'round' ? 'hidden' : '';
     // (put back on every look: it is taken off above to measure the words - left off when nothing else changed, 2026-11-29)

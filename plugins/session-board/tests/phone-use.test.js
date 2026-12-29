@@ -256,3 +256,32 @@ test('a computer window made low is still the computer layout; the folded column
   const r = await p.evaluate(() => ({ side: document.querySelector('.side').getBoundingClientRect().width, n: document.querySelectorAll('.rail-p').length, bad: [...document.querySelectorAll('.rail-p')].filter((x) => !/^url/.test(getComputedStyle(x, '::before').maskImage || getComputedStyle(x, '::before').webkitMaskImage)).length }));
   assert.ok(r.side > 0 && r.n > 0, JSON.stringify(r)); assert.strictEqual(r.bad, 0, JSON.stringify(r));
 }));
+
+// asked 2026-12-30, 「有新版本，點我更新」 floating in the middle of the list: an iPhone tells positions in the page's own px
+// and the window's size without the text size. No engine here does that (Playwright's WebKit does not either), so its way
+// of telling is put over Chromium's; what is checked is where things really stand (__real).
+const asIPhone = () => {
+  const real = Element.prototype.getBoundingClientRect; window.__real = (e) => real.call(e);
+  Element.prototype.getBoundingClientRect = function () { const r = real.call(this), z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1; return new DOMRect(r.x / z, r.y / z, r.width / z, r.height / z); };
+};
+for (const iphone of [true, false]) for (const z of [0.9, 1, 1.15, 1.3]) test('「有新版本」 stands just above the bar and its round button, a list opens on the screen: ' + (iphone ? 'as an iPhone measures' : 'Chromium') + ', text size ' + z, (t) => board(t, PHONE, async ({ p, open }) => {
+  if (iphone) await p.addInitScript(asIPhone); else await p.addInitScript(() => { window.__real = (e) => e.getBoundingClientRect(); });
+  await open(PLAIN);
+  const r = await p.evaluate(async (z) => {
+    document.documentElement.style.setProperty('--z', z); fitViewport();
+    document.querySelector('#tabbar button:nth-child(4)').click(); await new Promise((ok) => setTimeout(ok, 500));
+    const b = document.querySelector('.upd-fab'); b.querySelector('span').textContent = '有新版本 v0.113.1，點我更新'; b.hidden = false; updateFab.place();
+    const R = (e) => { const x = __real(e); return { top: x.top, bottom: x.bottom, left: x.left, right: x.right }; };
+    const o = { fab: R(b), place: b.dataset.place, bar: R(document.getElementById('tabbar')), plus: R(document.querySelector('#tabbar .tab-new .ic')), list: document.body.classList.contains('list-tab'), H: innerHeight, W: innerWidth };
+    // a field low on the screen: its list opens over it, whole
+    const f = document.createElement('input'); f.style.cssText = 'position:fixed;left:20px;bottom:20px;height:30px;width:120px'; document.body.append(f);
+    o.pick = R(pickOpen(f, '', (x) => { const d = document.createElement('div'); d.style.height = '150px'; x.append(d); })); o.field = R(f); pickClose(); f.remove();
+    return o;
+  }, z);
+  t.diagnostic(JSON.stringify(r));
+  assert.ok(r.list, 'on the list'); assert.strictEqual(r.place, 'corner');
+  const gap = Math.min(r.bar.top, r.plus.top) - r.fab.bottom;
+  assert.ok(gap >= 4 && gap <= 20, 'just above the bar and its round button: ' + gap);
+  assert.ok(r.fab.left >= 0 && r.fab.right <= r.W, 'on the screen');
+  assert.ok(r.pick.top >= 0 && r.pick.bottom <= r.field.top + 1, 'the list over its field: ' + JSON.stringify([r.pick, r.field]));
+}));
