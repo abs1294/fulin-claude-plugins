@@ -879,9 +879,10 @@
   .chg-more { flex: none; font-size: var(--fs-sm); padding: 2px 10px; margin-right: 12px; }
   .chg-linkrow .chg-more { margin-right: 0; }
   .chg-mark { margin-left: -4px; }
-  /* an icon alone: ✕ takes a file off the list (DESIGN's quiet grey button, asked 2026-12-29), the pin puts one on it (asked 2026-12-30) */
+  /* an icon alone: ✕ (rm-x, DESIGN's quiet grey button) takes a row off its list, what it stands for stays - a file (asked 2026-12-29), a
+     folder not listed, an item of the relay queue, a member of a 小組, the picture attached (asked 2026-12-30: the same everywhere); the pin puts a file on the list */
   .btn.chg-mark { min-width: 34px; padding-inline: 0; } @media (pointer: coarse) { .btn.chg-mark { min-width: 44px; } }
-  .btn.chg-off { background: var(--fill); color: var(--ink); } .btn.chg-off:hover { background: var(--btn-h); }
+  .btn.rm-x { min-width: 34px; padding-inline: 0; background: var(--fill); color: var(--ink); } .btn.rm-x:hover { background: var(--btn-h); } .btn.small.rm-x { min-width: 28px; } @media (pointer: coarse) { .btn.rm-x, .btn.small.rm-x { min-width: 44px; } }
   @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
   .cmds { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); max-height: 320px; overflow-y: auto; z-index: 3; padding: 4px; }
   .cmds[hidden] { display: none; }
@@ -2376,7 +2377,7 @@
   :root[data-skin] .cw-bulk .n { font-size: var(--fs-sm); font-weight: 600; color: var(--accent); margin-right: auto; }
   :root[data-skin] .cw-all { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--dim); cursor: pointer; }
   :root[data-skin] .cw-tick { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  :root[data-skin] .cw-row { display: grid; grid-template-columns: 18px 32px minmax(0, 1fr) 150px minmax(0, 1.2fr) 32px; padding-left: 8px !important; align-items: center; gap: 10px; padding: 6px 4px; border-radius: var(--r-m); animation: cwIn .2s ease-out; }
+  :root[data-skin] .cw-row { display: grid; grid-template-columns: 18px 32px minmax(0, 1fr) 150px minmax(0, 1.2fr) auto; padding-left: 8px !important; align-items: center; gap: 10px; padding: 6px 4px; border-radius: var(--r-m); animation: cwIn .2s ease-out; }
   :root[data-skin] .cw-row .cw-ava { width: 32px; height: 32px; border-radius: var(--r-m); font-size: var(--fs-xs); }
   :root[data-skin] .cw-row :is(input, textarea) { width: 100%; min-width: 0; box-sizing: border-box; font-family: inherit; }
   :root[data-skin] .cw-row .cw-who { min-width: 0; }
@@ -2421,8 +2422,8 @@
     :root[data-skin] .cw-dlg { width: calc(100vw / var(--zv, var(--z, 1))); max-width: none; max-height: calc(85vh / var(--zv, var(--z, 1))); margin: auto 0 0; border-radius: var(--r-l) 0 0; }
     :root[data-skin] .cw-sect > .cw-row { margin: 0 4px 0 16px; }
     :root[data-skin] .cw-bulk { gap: 6px; padding: 4px 6px; } :root[data-skin] .cw-bulk .btn { padding-left: 10px; padding-right: 10px; } :root[data-skin] .cw-bulk.on .cw-all span { display: none; }
-    :root[data-skin] .cw-row { grid-template-columns: 18px 32px minmax(0, 1fr) minmax(0, 1fr) 32px; grid-template-areas: "s a w w x" ". r r d d"; row-gap: 6px; padding: 8px 0; }
-    :root[data-skin] .cw-row > .cw-tick { grid-area: s; } :root[data-skin] .cw-row > .cw-ava { grid-area: a; } :root[data-skin] .cw-row > .cw-who { grid-area: w; } :root[data-skin] .cw-row > .cw-rm { grid-area: x; }
+    :root[data-skin] .cw-row { grid-template-columns: 18px 32px minmax(0, 1fr) minmax(0, 1fr) auto; grid-template-areas: "s a w w x" ". r r d d"; row-gap: 6px; padding: 8px 0; }
+    :root[data-skin] .cw-row > .cw-tick { grid-area: s; } :root[data-skin] .cw-row > .cw-ava { grid-area: a; } :root[data-skin] .cw-row > .cw-who { grid-area: w; } :root[data-skin] .cw-row > .rm-x { grid-area: x; }
     :root[data-skin] .cw-row > input { grid-area: r; } :root[data-skin] .cw-row > textarea { grid-area: d; }
   }
   :root[data-skin] .room-head { flex-wrap: wrap; align-items: center; row-gap: 6px; padding: 12px 12px 10px 14px; }
@@ -3847,7 +3848,7 @@ function drawCard(mark) {
   const thumb = el('div', 'lm-thumb'); thumb.hidden = true;
   const setImage = (x, nm) => {
     image = x; thumb.textContent = ''; thumb.hidden = !x; pic.textContent = x ? '換一張圖' : '附圖'; if (!x) { file.value = ''; return; }
-    const im = el('img'), no = el('button', 'btn small danger', '拿掉'); im.src = 'data:' + x.mime + ';base64,' + x.data; im.alt = '附的參照圖'; no.type = 'button'; no.setAttribute('aria-label', '拿掉附的圖'); no.addEventListener('click', () => { setImage(null); pic.focus(); });
+    const im = el('img'), no = el('button', 'btn small rm-x', '✕'); im.src = 'data:' + x.mime + ';base64,' + x.data; im.alt = '附的參照圖'; no.type = 'button'; no.title = '不附這張圖'; no.setAttribute('aria-label', '拿掉附的圖'); no.addEventListener('click', () => { setImage(null); pic.focus(); });
     thumb.append(im, verbatim('span', '', nm || '貼上的圖'), no);
   };
   // made small here: what it looks like is enough
@@ -4071,7 +4072,7 @@ function hiddenFolders(pane, list) {
       const r = el('div', 'hf-row'), w = el('div', 'hf-w'), d = info && info.find((x) => x.v === v), isName = !/[\\/]/.test(v) && v !== '~'; r.setAttribute('role', 'listitem');
       w.append(el('b', '', isName ? v : leafOf(v)), el('span', 'hf-s', isName ? '所有叫這個名字的資料夾' : v)); w.title = v;
       const n = el('span', 'hf-n', !d ? '' : d.n ? d.n + ' 個對話' : '目前沒有對話');
-      const x = el('button', 'btn danger', '拿掉'); x.type = 'button'; x.setAttribute('aria-label', '拿掉 ' + v); x.title = '這個資料夾裡的對話照常列出';
+      const x = el('button', 'btn rm-x', '✕'); x.type = 'button'; x.setAttribute('aria-label', '拿掉 ' + v); x.title = '拿掉：這個資料夾裡的對話照常列出';
       x.addEventListener('click', async () => { x.disabled = true; if (await save(cur.filter((y) => y !== v))) { say('已拿掉：' + v); input.focus(); } else x.disabled = false; });
       r.append(w, n, x); rows.append(r);
     }
@@ -8019,7 +8020,7 @@ async function drawSettings() {
           row.append(go);
         }
         if (a.id !== 'default' && !a.current) {
-          const del = el('button', 'btn', '移出佇列'); del.type = 'button';
+          const del = el('button', 'btn', '移出佇列'); del.type = 'button';   /* (words, not the ✕ of the queue below: the account goes off the board, and adding it back is signing in again) */
           del.addEventListener('click', async () => {
             const x = await api('/api/accounts', { remove: a.id }).catch(() => ({ ok: false, data: {} }));
             if (!x.ok) return say((x.data && x.data.error) || '移不掉', true);
@@ -8086,11 +8087,11 @@ async function drawSettings() {
           });
           row.append(hg, t);
           { const cg = cxGo(item) || gmGo(item) || agGo(item); if (cg) row.append(...[].concat(cg)); }   /* Codex signed out, a Gemini not known to be signed in: 登入 before the order buttons (2026-12-14, 2026-12-26); Antigravity: 重新檢查 and 登入 (2026-12-27) */
-          const mk = (label, title, fn, off, act) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
+          const mk = (label, title, fn, off, act, cls) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up']), at === 0, 'up');
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1), [item.id, 'down']), at === d.queue.length - 1, 'down');
           mk(item.enabled ? '停用' : '啟用', item.enabled ? '停用（接力時跳過）' : '啟用', () => saveQueue(d.queue.map((i) => i.id === item.id ? Object.assign({}, i, { enabled: !i.enabled }) : i)), item.current);
-          mk('移出', '移出佇列', () => saveQueue(d.queue.filter((i) => i.id !== item.id)), item.current);
+          mk('✕', '移出佇列', () => saveQueue(d.queue.filter((i) => i.id !== item.id)), item.current, '', 'rm-x');
           box.append(row);
         });
       }
@@ -10259,7 +10260,7 @@ function collabSteps(o) {
   const line = (x) => {
     if (lines.has(x)) return lines.get(x);
     const r = el('div', 'cw-row'), a = ava(x);
-    const rm = el('button', 'cw-rm', '×'); rm.type = 'button'; rm.title = '移出小組'; rm.setAttribute('aria-label', '移出小組：' + (x.s.title || x.s.sessionId));
+    const rm = el('button', 'btn rm-x', '✕'); rm.type = 'button'; rm.title = '移出小組'; rm.setAttribute('aria-label', '移出小組：' + (x.s.title || x.s.sessionId));
     rm.addEventListener('click', () => { sel.delete(x); toggle(x, false); add.focus(); });
     x.role.placeholder = '角色'; x.does.placeholder = '負責什麼';
     x.role.addEventListener('input', () => { a.textContent = faceInitials(x.role.value.trim() || folderName(x.s.cwd)); });
@@ -16367,7 +16368,7 @@ async function openChanges(s) {
     // kept by the board, and drawn again from what it now says; the list stays where it was
     const markBtn = (abs, on) => {
       const b = el('button', 'btn chg-more chg-mark', on ? '' : '✕'); b.type = 'button'; b.title = on ? '算交付檔：放進交付檔清單，之後都算' : '不是交付檔：從這份清單拿掉，之後都不算（檔案不會刪）';
-      if (on) { b.innerHTML = PIN_ICO; b.dataset.iconOnly = '1'; } else b.classList.add('chg-off');
+      if (on) { b.innerHTML = PIN_ICO; b.dataset.iconOnly = '1'; } else b.classList.add('rm-x');
       b.setAttribute('aria-label', (on ? '算交付檔：' : '不是交付檔：') + relOf(abs));
       b.addEventListener('click', async () => {
         b.disabled = true; const r = await api('/api/delivered', { sessionId: sid, path: abs, on }).catch(() => ({ ok: false, data: {} }));

@@ -71,7 +71,15 @@ test('the form: bypass is not ticked; a terminal session picked brings the note,
   assert.ok(await p.locator('#collabBypass').isVisible() && !await note.isVisible(), 'board conversations only: no note');
   await step(1); await pick('· 終端機'); await step(2);
   assert.ok(await note.isVisible(), 'a terminal session: the note'); assert.match(await note.textContent(), /權限模式要一樣才送得到/);
-  await step(1); await p.locator('.cw-row', { hasText: '· 終端機' }).locator('.cw-rm').click(); await step(2);
+  await step(1);
+  // (off the 小組: the same ✕ as every list's - tests/row-x.test.js - inside its row, on a computer and on a phone's width)
+  for (const w of [VIEW.width || 1300, 390]) {
+    await p.setViewportSize({ width: w, height: 844 }); await p.waitForTimeout(300);
+    const o = await p.evaluate(() => { const e = document.querySelector('.cw-row .rm-x'), r = e.getBoundingClientRect(), row = e.closest('.cw-row').getBoundingClientRect(); return { icon: !!e.querySelector('svg.ico'), text: e.textContent, says: e.getAttribute('aria-label'), w: r.width, h: r.height, right: row.right - r.right, over: [...e.parentElement.children].filter((x) => x !== e).some((x) => { const q = x.getBoundingClientRect(); return q.left < r.right - 1 && q.right > r.left + 1 && q.top < r.bottom - 1 && q.bottom > r.top + 1; }), bg: getComputedStyle(e).backgroundColor }; });
+    assert.ok(o.icon && o.text === '' && /^移出小組：/.test(o.says) && o.w >= 34 && Math.abs(o.w - o.h) <= 1 && o.right >= 0 && !o.over && o.bg !== 'rgba(0, 0, 0, 0)', JSON.stringify([w, o]));
+  }
+  await p.setViewportSize({ width: VIEW.width || 1300, height: VIEW.height || 900 });
+  await p.locator('.cw-row', { hasText: '· 終端機' }).locator('.rm-x').click(); await step(2);
   assert.ok(!await note.isVisible(), 'taken out: gone');
 }));
 
