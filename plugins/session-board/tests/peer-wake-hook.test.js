@@ -56,7 +56,7 @@ test('wakeAndWait: woken, waited for until it has registered; by the name the bo
   assert.deepStrictEqual(await H.wakeAndWait(NAME, { liveNames: world([], 2, [NAME]), board: said('up'), stepMs: 10, waitMs: 2000 }), { woken: [NAME], late: [] }, 'running but not registered yet (woken a moment ago): waited for too');
   assert.deepStrictEqual(await H.wakeAndWait(NAME, { liveNames: world([], 1e9, []), board: said('up'), stepMs: 10, waitMs: 60 }), { woken: [], late: [NAME] }, 'and still late: held again');
   const other = () => new Map([['renamed', NAME]]);
-  assert.deepStrictEqual(await H.wakeAndWait(NAME, { liveNames: other, board: said('up') }), { woken: [], late: [], none: true }, 'registered by another name: nothing waited for');
+  assert.deepStrictEqual(await H.wakeAndWait(NAME, { liveNames: other, board: said('up') }), { woken: [], late: [], none: true, renamed: [{ asked: NAME, name: 'renamed' }] }, 'registered by another name: nothing waited for, that name told');
 });
 
 test('run: UserPromptSubmit tells Claude it is up; PreToolUse holds the send until it is, and stops it when it is not', async () => {
@@ -69,7 +69,7 @@ test('run: UserPromptSubmit tells Claude it is up; PreToolUse holds the send unt
   const send = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to, message: 'hi' } });
   assert.strictEqual(await H.run(send(NAME), { liveNames: world([], 2, [NAME]), board, stepMs: 10 }), '', 'up in time: let the send go');
   assert.strictEqual(await H.run(send(NAME + ' [7c75ec]'), { liveNames: world([NAME], 0, []), board }), '', 'a listed name with its ref');
-  assert.strictEqual(await H.run(send('uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab'), { board: () => { throw new Error('not asked'); } }), '', 'an address');
+  assert.strictEqual(await H.run(send('uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab'), { liveAddrs: () => new Set(['uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab']), board: () => { throw new Error('not asked'); } }), '', 'the address of one that is running');
   const held = JSON.parse(await H.run(send(NAME), { liveNames: world([], 1e9, []), board, stepMs: 10, waitMs: 60 }));
   assert.strictEqual(held.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(held.hookSpecificOutput.permissionDecisionReason, /還沒送出/);
@@ -77,6 +77,57 @@ test('run: UserPromptSubmit tells Claude it is up; PreToolUse holds the send unt
   assert.strictEqual(again.hookSpecificOutput.permissionDecision, 'deny', 'sent again while it is still starting: held again, not let through');
   assert.strictEqual(await H.run(send(NAME), { liveNames: world([], 2, [NAME]), board: said('up'), stepMs: 10 }), '', 'and let through once it has registered');
   assert.strictEqual(await H.run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: NAME } }, { board: () => { throw new Error('not asked'); } }), '', 'another tool');
+});
+
+test('run: asked for by what is not its name (its id, a name made from its id, the address of a process gone) - stopped, with the name it has', async () => {
+  const REAL = 'fulin-claude-plugins-563bc4da', MADE = 'fulin-claude-plugins-f50d5699', ADDR = 'uds:\\\\.\\pipe\\LOCAL\\cc-msg-757f57f7', asks = [];
+  const board = (asked, state) => async (a) => { asks.push(a); return { found: [Object.assign({ name: REAL, sessionId: REAL, state, asked })] }; };
+  const send = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', session_id: 'me', tool_input: { to, message: 'hi' } });
+  const why = async (to, o) => JSON.parse(await H.run(send(to), Object.assign({ stepMs: 5, waitMs: 500, liveAddrs: () => new Set() }, o))).hookSpecificOutput;
+  for (const [to, said] of [[MADE, /沒有對話叫/], ['f50d5699', /沒有對話叫/], [ADDR, /位址已經失效/]]) {
+    for (const [state, live] of [['waking', world([], 3, [REAL])], ['up', world([REAL], 0, [])]]) {
+      const h = await why(to, { board: board(to, state), liveNames: live });
+      assert.strictEqual(h.permissionDecision, 'deny', to);
+      assert.match(h.permissionDecisionReason, said); assert.ok(h.permissionDecisionReason.includes('to 改填 ' + REAL), h.permissionDecisionReason);
+    }
+  }
+  assert.deepStrictEqual(asks[2], { id: 'f50d5699' }); assert.deepStrictEqual(asks[4], { addr: ADDR, from: 'me' });
+  const term = () => new Map([['my-term', REAL]]), no = (asked) => board(asked, 'none');   // runs in a terminal, by a name of its own
+  assert.ok((await why('f50d5699', { board: no('f50d5699'), liveNames: term })).permissionDecisionReason.includes('to 改填 my-term'), 'the name it is reached by now');
+  assert.ok((await why(REAL, { board: no(undefined), liveNames: term })).permissionDecisionReason.includes('to 改填 my-term'), 'asked for by the board\'s name: told too');
+  assert.strictEqual(await H.run({ hook_event_name: 'UserPromptSubmit', prompt: '跟 ' + MADE + ' 說' }, { liveNames: () => new Map(), board: async () => ({ found: [{ name: REAL, sessionId: REAL, state: 'none', asked: MADE, why: '它是 Codex 對話' }] }) }), '', 'one that cannot be reached: not told to send to it');
+  assert.strictEqual(await H.run(send('my-term'), { board: no('my-term'), liveNames: term }), '', 'asked for by that name: let through');
+  // the one it is sent to is one whole name, not words to find a name in (review 2026-12-31)
+  const sent = []; await H.run(send('接手 ' + NAME + ' 的事'), { liveNames: world([], 0, []), board: async (q) => { sent.push(q); return { found: [] }; } });
+  assert.deepStrictEqual(sent, [{ text: '接手 ' + NAME + ' 的事', whole: true }]);
+  assert.strictEqual(await H.run(send(ADDR), { liveAddrs: () => new Set([ADDR]), board: () => { throw new Error('not asked'); } }), '', 'the address of one running: let through');
+  assert.strictEqual(await H.run(send(ADDR), { liveAddrs: () => new Set(), liveNames: world([], 0, []), board: async () => ({ found: [] }) }), '', 'nobody known by it: Claude Code says so itself');
+  const p = JSON.parse(await H.run({ hook_event_name: 'UserPromptSubmit', prompt: '跟 ' + MADE + ' 說' }, { board: board(MADE, 'up'), liveNames: world([REAL], 0, []) }));
+  assert.ok(p.hookSpecificOutput.additionalContext.includes('to 要填 ' + REAL));
+});
+
+test('run: one that cannot be started says why; one whose last process is still going is asked for again until it has gone', async () => {
+  const send = { hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to: NAME, message: 'hi' } };
+  const no = JSON.parse(await H.run(send, { liveNames: world([], 0, []), board: async () => ({ found: [{ name: NAME, sessionId: NAME, state: 'none', why: '它的資料夾不在了' }] }) }));
+  assert.match(no.hookSpecificOutput.permissionDecisionReason, /叫不起.*它的資料夾不在了/);
+  let n = 0;
+  const board = async () => ({ found: [{ name: NAME, sessionId: NAME, state: ++n < 3 ? 'ending' : 'waking' }] });
+  assert.strictEqual(await H.run(send, { liveNames: () => new Map(n < 3 ? [] : [[NAME, NAME]]), board, stepMs: 5, waitMs: 1000 }), '');
+  assert.strictEqual(n, 3);
+  const held = JSON.parse(await H.run(send, { liveNames: world([], 0, []), board: said('ending'), stepMs: 5, waitMs: 40 }));
+  assert.match(held.hookSpecificOutput.permissionDecisionReason, /還沒登記好/, 'still going at the end: held');
+});
+
+test('run: after ListAgents, the board\'s conversations that are asleep are told', async () => {
+  let ask; const input = { hook_event_name: 'PostToolUse', tool_name: 'ListAgents', session_id: 'me', cwd: 'C:/x' };
+  const board = (r) => async (a, o, route) => { ask = [a, route]; return r; };
+  const h = JSON.parse(await H.run(input, { board: board({ asleep: [{ name: NAME, title: '訂單交期', at: 0 }], more: 3 }) })).hookSpecificOutput;
+  assert.deepStrictEqual(ask, [{ from: 'me', cwd: 'C:/x' }, '/api/peer-asleep']);
+  assert.strictEqual(h.hookEventName, 'PostToolUse');
+  assert.ok(h.additionalContext.includes('- ' + NAME + '「訂單交期」') && /還有 3 個/.test(h.additionalContext) && /一樣傳得到/.test(h.additionalContext));
+  for (const r of [null, {}, { asleep: [] }]) assert.strictEqual(await H.run(input, { board: board(r) }), '', 'none, or no board: nothing said');
+  const hooks = require('../hooks/hooks.json').hooks;
+  assert.ok(hooks.PostToolUse.some((x) => new RegExp('^(?:' + x.matcher + ')$').test('ListAgents') && /peer-wake-hook/.test(x.hooks[0].command)), 'and it is hooked up');
 });
 
 test('the script itself: bad input, or no board, lets everything through with nothing printed', () => {

@@ -33,7 +33,7 @@ const sendFile = (rs, res) => pipeline(rs, res, () => {});
 const OPEN_NOWAIT = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
 const S = require('./lib/sessions');
 const CmdUse = require('./lib/cmduse');
-const { cachedHistory } = require('./lib/history');
+const { cachedHistory, addrName, regName } = require('./lib/history');
 const { Channels, settingsMode, LOG_MAX_ITEMS } = require('./lib/chat');
 const W = require('./lib/warroom');
 const F = require('./lib/files');
@@ -1701,8 +1701,10 @@ function createServer(token, port, deps = {}) {
             // (answered from here, and Claude has not read it yet - it reads what you send when the step it is on ends)
             const c = s.owner === 'board' ? channels.get(s.sessionId) : null, told = c && c.yoursAt && !(c.unsent && c.unsent.length) && c.yoursAt > require('./lib/history').deniedAt(f);
             if (!told) { s.blocked = true; s.group = 'yours'; } } } catch (e) {}
+        // (ownTitle: its title without the words not sent yet, which stand in for one below - what another conversation is told
+        // (/api/peer-asleep), a copy is called and the daily report says: of the same row, so it cannot be out of step with what is in the box now - review 2026-12-31)
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
-        if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
+        if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); s.ownTitle = s.title || ''; if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.resultAt = c.lastResultAt || 0; s.seenAt = c.lastSeenAt || 0; } }   // its newest reply, and when you last read it: the page tells by it whether that reply is on it
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
@@ -2059,6 +2061,9 @@ function createServer(token, port, deps = {}) {
   // (worked out the first time it is asked for - it is asked for only where it is used: a process started with it, a
   // terminal opened with it, a /rename, a collaboration - and written down then: see lib/codes.js remember)
   const codeOf = (sid0) => { const sid = inPlaceOf(sid0), kept = Codes.kept(config.value, sid, config.setValue); if (kept) return kept; const f = Codes.fixed(sid, cwdOf(sid)); return f ? Codes.remember(config.value, config.setValue, sid, f) : ''; };
+  // runs in a terminal now, not on the board (/api/peer-wake, /api/peer-asleep): reached there
+  const liveIds = () => new Set(S.readRegistry(S.DEFAULTS.sessionsDir).filter((r) => !channels.deadPids.has(r.pid) && S.pidAlive(r.pid)).map((r) => r.sessionId));
+  const folderKey = (d) => { const p = d ? path.resolve(d) : ''; return process.platform === 'win32' ? p.toLowerCase() : p; };
   // known by its name to others - a member of a collaboration under way, or one whose name was written down (one that went on
   // under another id): what tells a terminal session's /clear (trackCollabNames). Not every session has a name of its own
   // now: this is who must be followed when its process turns to another id.
@@ -3354,22 +3359,58 @@ function createServer(token, port, deps = {}) {
       // found here in what was typed (text: the prompt, or SendMessage's to) - not worked out by the hook (review
       // 2026-12-11). A name counts where it stands on its own: not with a letter, digit, "_", "." or "-" just before it
       // ("跟fulin-…說", "Session：…" are fine), nor an ASCII letter or digit, "_", ".", "+" or "-" just after it (a longer
-      // name, or more of an id). -> found: [{ name, sessionId, state: up (running) | waking | none (not to be started here:
-      // it runs in a terminal now, a Codex/Copilot/Gemini one, its folder gone) }]
+      // name, or more of an id). -> found: [{ name, sessionId, state: up (running) | waking | ending (its last process is
+      // still going: ask again) | none (not to be started here; why: in words, when it cannot be reached at all - none when it
+      // runs in a terminal now, reached there), asked: what was asked for, when that is not its name }]
+      // Three more ways it is asked for (2026-12-30: 為什麼都會發生這種 session 說找不到 session 的情況):
+      //   its folder and the first 8 of its id, when its name has another's 8 in it (one that went on under another id kept
+      //     its name: Codes.carry) - what Claude makes up from the id it sees
+      //   id    the id alone, or its first 8 (SendMessage's to)
+      //   addr  the address (uds:…) of a process that is gone, with from, whose transcript says who that was
+      // With whole (SendMessage's to), and by an address, what is looked up is one name, not words with names in them: only
+      // the one called exactly that - a name can have another's in it, and the message would go to that one (review 2026-12-31)
       if (p === '/api/peer-wake') {
-        const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
-        if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
-        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/^(?:[0-9A-Za-z_+-]|\.[0-9A-Za-z_])/.test(text.slice(i + n.length, i + n.length + 2))) return true; return false; };   // (a "." after it ends a sentence; not one before an extension)
-        const hits = channels.list().map((c) => ({ c, name: codeOf(c.sessionId) })).filter((x) => x.name && alone(x.name)).slice(0, 5);
-        const found = hits.map((hit) => {
-          const c = hit.c, at = { name: hit.name, sessionId: c.sessionId };
+        const from = typeof body.from === 'string' ? body.from : '', addr = typeof body.addr === 'string' ? body.addr.slice(0, 300) : '';
+        const id = typeof body.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f-]{27})?$/i.test(body.id) ? body.id.toLowerCase() : '';
+        let text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
+        if (addr) { const file = from ? S.findTranscript(from, cwdOf(from), S.DEFAULTS.projectsDir) : ''; text = (file && addrName(file, addr)) || regName(addr) || ''; }
+        else if (!text.trim() && !id) return send(res, 400, { ok: false, error: '要給 text' });
+        const alone = (n) => { if (addr || body.whole === true) return text.trim() === n; for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/^(?:[0-9A-Za-z_+-]|\.[0-9A-Za-z_])/.test(text.slice(i + n.length, i + n.length + 2))) return true; return false; };   // (a "." after it ends a sentence; not one before an extension)
+        const all = channels.list().filter((c) => !c.boardInternal).map((c) => ({ c, name: codeOf(c.sessionId), byId: Codes.fixed(c.sessionId, c.cwd) })).filter((x) => x.name), names = new Set(all.map((x) => x.name));
+        // (by an id only when one conversation has it: with two of the same first 8, a message could go to the wrong one)
+        const oneOf = (f) => { const l = all.filter(f); return l.length === 1 ? l[0] : null; };
+        const byIdHit = id ? oneOf((x) => x.c.sessionId.toLowerCase().startsWith(id)) : null, hits = [];
+        for (const x of all) {
+          if (text && alone(x.name)) hits.push(x);
+          else if (text && x.byId && !names.has(x.byId) && alone(x.byId) && oneOf((y) => y.byId === x.byId)) hits.push(Object.assign(x, { asked: x.byId }));
+          else if (x === byIdHit) hits.push(Object.assign(x, { asked: id }));
+        }
+        const live = hits.length ? liveIds() : new Set();
+        const found = hits.slice(0, 5).map((hit) => {
+          const c = hit.c, at = Object.assign({ name: hit.name, sessionId: c.sessionId }, addr ? { asked: addr } : hit.asked ? { asked: hit.asked } : {});
+          if (isTurnProvider(c.provider)) return Object.assign(at, { state: 'none', why: '它是 ' + (PROVIDER_WORD[c.provider] || c.provider) + ' 對話，SendMessage 只到得了 Claude 對話' });   // (at work or not)
           if (c.proc) return Object.assign(at, { state: 'up' });
-          if (S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === c.sessionId && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid))) return Object.assign(at, { state: 'none' });   // runs in a terminal now: reached there
+          if (live.has(c.sessionId)) return Object.assign(at, { state: 'none' });   // runs in a terminal now: reached there
+          const why = !fs.existsSync(c.cwd) ? '它的資料夾不在了（' + c.cwd + '）' : channels.isEmpty(c) ? '它還沒有任何內容' : '';
+          if (why) return Object.assign(at, { state: 'none', why });
+          if (c._recycling && c._recycling.exitCode === null && !c._recycling.signalCode) return Object.assign(at, { state: 'ending' });
           c.wokenAt = 0; c.wakeFails = 0;   // asked for now: not the wait between wakes of one that keeps ending (chat.js wake)
-          return Object.assign(at, { state: channels.wake(c.sessionId) ? 'waking' : 'none' });
+          return Object.assign(at, channels.wake(c.sessionId) ? { state: 'waking' } : { state: 'none', why: '它的程序啟動不了' });
         });
         if (found.some((x) => x.state === 'waking')) fresh();
         return send(res, 200, { ok: true, found });
+      }
+      // The board's Claude conversations that are asleep, for one that has just looked at ListAgents: that lists running
+      // sessions only, and one not on it was taken for one that cannot be reached (2026-12-30: 4 times in 3 weeks, no
+      // message even tried). The same folder's first, then the latest used. Not those on no list of yours: the secretary's,
+      // and those of a folder left out in the settings. -> { asleep: [{name, title, cwd, at}], more }
+      if (p === '/api/peer-asleep') {
+        const from = typeof body.from === 'string' ? body.from : '', near = folderKey(typeof body.cwd === 'string' ? body.cwd : '');
+        const live = liveIds(), titles = new Map(sessions().map((s) => [s.sessionId, s.ownTitle])), sec = bySecretary();
+        const all = channels.list().filter((c) => c.sessionId !== from && !c.boardInternal && !sec.has(c.sessionId) && !inHiddenFolder(c.cwd) && !isTurnProvider(c.provider) && !c.proc && !channels.isEmpty(c) && !live.has(c.sessionId) && fs.existsSync(c.cwd))
+          .map((c) => ({ name: codeOf(c.sessionId), title: String(titles.get(c.sessionId) || c.title || '').replace(/\s+/g, ' ').slice(0, 60), cwd: c.cwd, at: Math.max(c.lastResultAt || 0, c.createdAt || 0) })).filter((x) => x.name)
+          .sort((x, y) => (folderKey(y.cwd) === near) - (folderKey(x.cwd) === near) || y.at - x.at);
+        return send(res, 200, { ok: true, asleep: all.slice(0, 20), more: Math.max(0, all.length - 20) });
       }
       if (p === '/api/focus') {
         const s = find(sid);
@@ -4497,7 +4538,7 @@ function createServer(token, port, deps = {}) {
         if (!S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '它還沒有對話內容，沒有東西可以複製' });
         const c = channels.create(s.cwd, crypto.randomUUID());
         { const from = channels.get(s.sessionId); if (from && from.authTold) c.authTold = from.authTold.slice(); }   // (what it was told stands in the copy too: lib/chat.js _keptBlock)
-        c.forkOf = s.sessionId; c.title = ('分身：' + (s.title || '')).slice(0, 60);
+        c.forkOf = s.sessionId; c.title = ('分身：' + ((s.ownTitle === undefined ? s.title : s.ownTitle) || '')).slice(0, 60);
         keepGroup(s.sessionId, c.sessionId);   // beside the one it was copied from
         if (channels._save) channels._save();
         fresh();
@@ -5016,7 +5057,7 @@ function createServer(token, port, deps = {}) {
       if (!deps.noTimers) { saidIndex.at = 0; await saidIndex.refresh(); }   // what was said since the last look is in it too
       const known = boardStarted(), sec = bySecretary(), given = customTitles(), m = new Map();
       for (const x of (await Past.listAsync({ projectsDir: S.DEFAULTS.projectsDir, days: 0, limit: 5000 })).items) if (!sec.has(x.sessionId) && !inHiddenFolder(x.cwd) && !pastProgram(x, known)) m.set(x.sessionId, { title: given[x.sessionId] || x.title, cwd: x.cwd, folder: x.folder });
-      for (const s of sessions()) { if (s.secretary || s.folderHidden || s.byProgram) m.delete(s.sessionId); else m.set(s.sessionId, { title: s.title, cwd: s.cwd, folder: s.folder }); }
+      for (const s of sessions()) { if (s.secretary || s.folderHidden || s.byProgram) m.delete(s.sessionId); else m.set(s.sessionId, { title: s.ownTitle === undefined ? s.title : s.ownTitle, cwd: s.cwd, folder: s.folder }); }
       dayAbout = m;
       // what the board itself sent into a conversation (a schedule, a health check, the secretary) was not said by you
       let runs = []; try { runs = schedules.runs(2000); } catch (e) {}

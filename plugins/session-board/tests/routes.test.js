@@ -1584,6 +1584,11 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   assert.strictEqual((await post('/api/fork', { sessionId: B })).status, 400);
   const fk = await post('/api/fork', { sessionId: T1 }); assert.strictEqual(fk.status, 200);
   assert.strictEqual(channels.get(fk.json.sessionId).forkOf, T1);
+  // the copy keeps its title for good: words in the box, not sent yet, are not made part of it (review 2026-12-31)
+  { const src = channels.create(WORK); src.draft = '還沒送出的秘密'; transcript(src.sessionId, WORK, Date.now());
+    const f2 = await post('/api/fork', { sessionId: src.sessionId }); assert.strictEqual(f2.status, 200, f2.text);
+    const t = channels.get(f2.json.sessionId).title; assert.ok(/^分身：/.test(t) && !/秘密/.test(t), t);
+    channels.remove(f2.json.sessionId); channels.remove(src.sessionId); }
   assert.strictEqual((await post('/api/close', { sessionId: fk.json.sessionId })).json.ok, true);
   assert.strictEqual((await post('/api/close', { sessionId: fk.json.sessionId })).json.ok, false);
 
@@ -3444,6 +3449,72 @@ test('/api/peer-wake: a board conversation asleep is woken by its name, found in
   } finally { try { c.proc && c.proc.kill(); } catch (e) {} channels.remove(c.sessionId); }
 });
 
+test('/api/peer-wake: by its id, by a name made from its id when it goes by another, by the address of a process gone; why when it cannot be', async () => {
+  const c = channels.create(WORK); c.title = '換過編號'; const gone = channels.create(path.join(HOME, 'no-such-folder')); gone.title = 'x';
+  const cx = channels.create(WORK, undefined, { provider: 'codex' }); cx.title = 'cx';
+  try {
+    const id8 = c.sessionId.slice(0, 8), made = channels.codeOf(c.sessionId), old = crypto.randomUUID();
+    const ask = async (b) => (await post('/api/peer-wake', b)).json.found.map((x) => [x.name, x.state, x.asked]);
+    assert.deepStrictEqual(await ask({ id: id8 }), [[made, 'waking', id8]]);
+    assert.deepStrictEqual(await ask({ id: c.sessionId }), [[made, 'up', c.sessionId]]);
+    assert.deepStrictEqual(await ask({ id: 'fedcba98' }), []);
+    // it went on from another conversation, and kept that one's name
+    const cfg = require('../lib/config'), real = made.slice(0, -8) + old.slice(0, 8);
+    require('../lib/codes').carry(cfg.value, cfg.setValue, old, c.sessionId, real);
+    assert.strictEqual(channels.codeOf(c.sessionId), real);
+    assert.deepStrictEqual(await ask({ text: made }), [[real, 'up', made]]);
+    assert.deepStrictEqual(await ask({ text: real }), [[real, 'up', undefined]]);
+    const addr = 'uds:/tmp/cc-msg-gone' + id8, from = crypto.randomUUID(), dir = path.join(require('../lib/sessions').DEFAULTS.projectsDir, WORK.replace(/[^A-Za-z0-9]/g, '-'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, from + '.jsonl'), JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'peer', from: addr, name: real, body: 'hi' }, message: { role: 'user', content: 'hi' } }) + '\n');
+    assert.deepStrictEqual(await ask({ addr, from }), [[real, 'up', addr]]);
+    assert.deepStrictEqual(await ask({ addr: addr + 'x', from }), [], 'nobody known by it');
+    // another's name with this one's in it is not this one's: neither by an address, nor as the one a message is sent to
+    const within = '接手 ' + real + ' 的事';
+    fs.appendFileSync(path.join(dir, from + '.jsonl'), JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'peer', from: addr + 'y', name: within, body: 'hi' }, message: { role: 'user', content: 'hi' } }) + '\n');
+    assert.deepStrictEqual(await ask({ addr: addr + 'y', from }), []);
+    for (const n of [within, '接手 ' + made + ' 的事']) assert.deepStrictEqual(await ask({ text: n, whole: true }), [], n);
+    assert.deepStrictEqual(await ask({ text: real, whole: true }), [[real, 'up', undefined]]); assert.deepStrictEqual(await ask({ text: made, whole: true }), [[real, 'up', made]]);
+    assert.deepStrictEqual(await ask({ text: within }), [[real, 'up', undefined]], 'in what you typed it is');
+    const why = async (x) => (await post('/api/peer-wake', { text: channels.codeOf(x.sessionId) })).json.found[0];
+    assert.match((await why(gone)).why, /資料夾不在了/); assert.match((await why(cx)).why, /Codex/);
+    cx.proc = { kill() {} }; assert.match((await why(cx)).why, /Codex/, 'at work too'); cx.proc = null;
+    // its last process still going: not started beside it, asked again
+    try { c.proc.kill(); } catch (e) {} c.proc = null; c._recycling = { exitCode: null, signalCode: null };
+    assert.deepStrictEqual(await ask({ text: real }), [[real, 'ending', undefined]]); assert.ok(!c.proc);
+    c._recycling = null; assert.deepStrictEqual(await ask({ text: real }), [[real, 'waking', undefined]]);
+    const twin = channels.create(WORK, id8 + '-0000-4000-8000-000000000000'); twin.title = 'twin';
+    try { assert.deepStrictEqual(await ask({ id: id8 }), [], 'two of the same first 8: neither'); assert.ok(!twin.proc); } finally { channels.remove(twin.sessionId); }
+  } finally { for (const x of [c, gone, cx]) { try { x.proc && x.proc.kill(); } catch (e) {} channels.remove(x.sessionId); } }
+});
+test('/api/peer-asleep: the board\'s Claude conversations that are asleep, the same folder\'s first', async () => {
+  const far = path.join(HOME, 'far'); fs.mkdirSync(far, { recursive: true });
+  const near = channels.create(WORK), other = channels.create(far), up = channels.create(WORK), cx = channels.create(WORK, undefined, { provider: 'codex' }), empty = channels.create(WORK), me = channels.create(WORK);
+  for (const [c, t] of [[near, '近的'], [other, '遠的'], [up, '開著的'], [cx, 'codex'], [me, '我']]) c.title = t;
+  other.lastResultAt = Date.now() + 1000;
+  const typed = channels.create(WORK); typed.draft = '還沒送出的秘密';
+  const hid = path.join(HOME, 'left-out'); fs.mkdirSync(hid, { recursive: true });
+  const out1 = channels.create(hid), sec = channels.create(WORK), CF = require('../lib/config'), was = [CF.value('hideProgramFolders', []), CF.value('lineSessions', [])]; out1.title = '不列出的資料夾'; sec.title = '小秘書開的';
+  try {
+    assert.ok(channels.wake(up.sessionId));
+    const r = (await post('/api/peer-asleep', { from: me.sessionId, cwd: WORK })).json, names = r.asleep.map((x) => x.name), n = (c) => channels.codeOf(c.sessionId);
+    assert.ok(names.includes(n(near)) && names.includes(n(other)), JSON.stringify(names));
+    assert.ok(names.indexOf(n(near)) < names.indexOf(n(other)), 'the same folder first, though used earlier');
+    for (const c of [up, cx, empty, me]) assert.ok(!names.includes(n(c)), 'not listed: ' + c.title);
+    // on no list of yours (the secretary's, a folder left out in the settings): not told to another conversation either
+    assert.ok(names.includes(n(out1)) && names.includes(n(sec)), 'listed before that');
+    CF.setValue('hideProgramFolders', [hid]); CF.setValue('lineSessions', [sec.sessionId]);
+    const less = (await post('/api/peer-asleep', { from: me.sessionId, cwd: WORK })).json; assert.ok(!less.asleep.some((x) => x.name === n(out1) || x.name === n(sec)) && less.asleep.some((x) => x.name === n(near)), JSON.stringify(less.asleep.map((x) => x.title)));
+    assert.strictEqual(r.asleep.find((x) => x.name === n(near)).title, '近的');
+    assert.ok(names.includes(n(typed)) && !/秘密/.test(JSON.stringify(r)), 'what is in its box is not told');
+    // the list still as it was when the words were in the box, the box emptied since (a ! command under way - review 2026-12-31)
+    typed.lastResultAt = Date.now(); const row = (await get('/api/sessions')).json.sessions.find((s) => s.sessionId === typed.sessionId);
+    assert.match(row.title, /^草稿：還沒送出的秘密/, 'the page still shows it');
+    typed.draft = '';
+    const later = (await post('/api/peer-asleep', { from: me.sessionId, cwd: WORK })).json;
+    assert.ok(later.asleep.some((x) => x.name === n(typed)) && !/秘密/.test(JSON.stringify(later)), 'nor from the list as it was before: ' + JSON.stringify(later.asleep.find((x) => x.name === n(typed))));
+  } finally { CF.setValue('hideProgramFolders', was[0]); CF.setValue('lineSessions', was[1]); for (const x of [near, other, up, cx, empty, me, typed, out1, sec]) { try { x.proc && x.proc.kill(); } catch (e) {} channels.remove(x.sessionId); } }
+});
 test('/api/peer-wake: whatever its folder is called, a conversation is found by the name the board gave it', async () => {
   // (the names were worked out by the hook before, which missed some four times - review 2026-12-11)
   for (const dir of ['專案（新）', 'テスト・アプリ', 'a·b', '【舊】x', 'my app (2)', 'café+ü', '專案-20251211備份', 'x-deadbeef中文', 'v2-12345678版', '#@!', 'a.b']) {
