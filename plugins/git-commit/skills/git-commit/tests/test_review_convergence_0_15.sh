@@ -180,7 +180,7 @@ expect "S10 打斷後 --redo" 0 flow prepare s3 a.js --redo --rethink "前兩輪
 grep -qF "+const interrupted" "$SR" && grep -qF "+const fifth" "$SR" && ok "S10b 被打斷那一版的改動仍會審到" || bad "S10b 被打斷那一版的改動仍會審到" "$(cat "$SR" 2>/dev/null)"
 fake_reply s3 reviewer PASS "$PASS_REPLY"
 expect "S11 內容沒變就重新準備" 0 flow prepare s3 a.js --redo
-has "S11b 內容相同時審整份" "跟上次審完的內容相同"
+has "S11b 內容相同時不用再送" "不用送——這一軌上次已通過，之後改動完全沒變"
 # 同一輪重送前抓到、重送後沒抓到：兩段標題分開，也不說這一輪都沒抓到
 PF="$TMPD/staged-s4.prev-findings.md"
 new_repo s4; setf_big s4

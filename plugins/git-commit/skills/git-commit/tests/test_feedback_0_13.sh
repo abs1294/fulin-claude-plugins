@@ -462,6 +462,122 @@ expect "W03 修 BLOCK 多加一個檔" 0 flow prepare w3 a.txt d.txt
 has "W03b 仍算第 2 輪" "審查第 2 輪"
 capture w3 arbiter "$EDGE_RULING"
 expect "W03c 第 2 輪仲裁判 EDGE 豁免" 0 flow review-record w3 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --edge "y"
+# 重送前先 git reset（index 清空）：輪數從頭算，但只審新改的部分
+new_repo w5
+for i in $(seq 1 60); do echo "line $i"; done > "$(R w5)/a.txt"; echo old > "$(R w5)/gone.txt"
+git -C "$(R w5)" add gone.txt; GIT_COMMIT_FLOW=1 git -C "$(R w5)" commit -q -m "Chore: old"
+rm "$(R w5)/gone.txt"
+expect "W20 第 1 輪（含刪除檔）" 0 flow prepare w5 a.txt gone.txt
+capture w5 codex "$BLOCK_REPLY"; capture w5 reviewer "$PASS_REPLY"
+flow review-record w5 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "一般問題" >/dev/null 2>&1
+put w5 a.txt fix1
+expect "W21 照上一輪清單重送，已暫存的刪除檔不報錯" 0 flow prepare w5 a.txt gone.txt
+has "W21b 第 2 輪" "審查第 2 輪"
+[ "$(git -C "$(R w5)" diff --cached --name-status | tr '\t\n' ' |')" = "A a.txt|D gone.txt|" ] && ok "W21c 刪除仍在這份改動裡" || bad "W21c 刪除仍在這份改動裡"
+capture w5 codex "$BLOCK_REPLY"; capture w5 reviewer "$PASS_REPLY"
+flow review-record w5 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "另一個問題" >/dev/null 2>&1
+put w5 a.txt fix2; git -C "$(R w5)" reset -q
+expect "W23 清空 index 重送" 0 flow prepare w5 a.txt gone.txt
+has "W23b 輪數從 1 算" "審查第 1 輪"
+has "W23c Codex 只審新改的部分" "B 軌 Codex 這一輪審：只審新改的部分"
+expect "W24 打錯的檔名照樣報錯" 128 flow prepare w5 a.txt gone.txt nosuch.txt --redo
+# 清空 index 後列的是目錄：上一批的檔已經放棄，就算換了一批
+new_repo w6
+put w6 src/a.txt A; put w6 src/b.txt B; git -C "$(R w6)" add src; GIT_COMMIT_FLOW=1 git -C "$(R w6)" commit -q -m "Chore: src"
+put w6 src/a.txt A2; flow prepare w6 src >/dev/null
+git -C "$(R w6)" reset -q --hard HEAD; put w6 src/b.txt B2
+expect "W25 列目錄、換了一批" 0 flow prepare w6 src
+has "W25b 從第 1 輪算" "審查第 1 輪"
+# 改名：第 1 輪配對不成改名、第 2 輪配對成（或反過來）都是同一批
+new_repo w7
+for i in $(seq 1 40); do echo "row $i"; done > "$(R w7)/old.txt"; git -C "$(R w7)" add old.txt; GIT_COMMIT_FLOW=1 git -C "$(R w7)" commit -q -m "Chore: old"
+rm "$(R w7)/old.txt"; echo different > "$(R w7)/new.txt"
+flow prepare w7 old.txt new.txt >/dev/null
+flow review-record w7 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "一般問題" >/dev/null 2>&1
+git -C "$(R w7)" show HEAD:old.txt > "$(R w7)/new.txt"
+expect "W26 改名配對改變後重送" 0 flow prepare w7 old.txt new.txt
+has "W26b 仍算第 2 輪" "審查第 2 輪"
+# 輪數歸零（HEAD 動了、換掉一部分檔）也只審新改的部分，而且沒修的意見要留著
+new_repo w8
+for i in $(seq 1 350); do echo "v1 $i"; done > "$(R w8)/big.txt"
+inc() { cat "$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-w8.incremental-codex.diff" 2>/dev/null; }
+expect "W30 第 1 次審整份" 0 flow prepare w8 big.txt
+has "W30b 整份" "B 軌 Codex 這一輪審：整份 diff"
+capture w8 codex "$BLOCK_REPLY"; capture w8 reviewer "$PASS_REPLY"
+git -C "$(R w8)" reset -q; echo up > "$(R w8)/upstream.txt"; git -C "$(R w8)" add upstream.txt; GIT_COMMIT_FLOW=1 git -C "$(R w8)" commit -q -m "Chore: up"
+put w8 big.txt fixed1
+expect "W31 HEAD 動了" 0 flow prepare w8 big.txt
+has "W31b 輪數從 1 算" "審查第 1 輪"
+has "W31c Codex 只審新改的部分" "B 軌 Codex 這一輪審：只審新改的部分"
+has "W31d reviewer 只審新改的部分" "C 軌 reviewer 這一輪審：只審新改的部分"
+inc | grep -q '^+fixed1' && ok "W31e 新改的在裡面" || bad "W31e 新改的在裡面"
+inc | grep -q 'upstream' && bad "W31f 別人的檔不在裡面" || ok "W31f 別人的檔不在裡面"
+grep -q '動畫 0.1 秒' "$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-w8.prev-findings.md" && ok "W31g 上次的 BLOCK 意見有帶著" || bad "W31g 上次的 BLOCK 意見有帶著"
+capture w8 codex "$BLOCK_REPLY"; capture w8 reviewer "$PASS_REPLY"
+flow review-record w8 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "一般問題" >/dev/null 2>&1
+# 沒審成的那一次（沒有結論）不能當成審過
+put w8 big.txt fixed2; git -C "$(R w8)" reset -q; flow prepare w8 big.txt >/dev/null
+git -C "$(R w8)" reset -q; echo up2 >> "$(R w8)/upstream.txt"; git -C "$(R w8)" add upstream.txt; GIT_COMMIT_FLOW=1 git -C "$(R w8)" commit -q -m "Chore: up2"
+put w8 big.txt fixed3; put w8 add.txt newfile
+expect "W32 又動了一次、多一個檔" 0 flow prepare w8 big.txt add.txt
+[ "$(inc | grep -c '^+fixed2\|^+fixed3\|^+newfile')" = 3 ] && ok "W32b 沒審到的改動全都在" || bad "W32b 沒審到的改動全都在" "$(inc | grep '^+' | tr '\n' '|')"
+inc | grep -q '^+fixed1' && bad "W32c 審過的不再送" || ok "W32c 審過的不再送"
+capture w8 codex "$PASS_REPLY"; capture w8 reviewer "$PASS_REPLY"; rec_pass w8
+expect "W33 commit" 0 flow ship w8 Feat "大檔"
+put w8 big.txt after; flow prepare w8 big.txt > "$ROOT/w33" 2>&1; LAST_OUT="$(cat "$ROOT/w33")"
+has "W33b commit 後是全新的一批" "B 軌 Codex 這一輪審：整份 diff"
+# HEAD 動過，這批把別人的改動蓋回舊內容：內容等於上次審過的那棵，但一定要給審查者看到
+new_repo w9
+c9() { git -C "$(R w9)" add "$1"; GIT_COMMIT_FLOW=1 git -C "$(R w9)" commit -q -m "Chore: $2"; }
+inc9() { cat "$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-w9.incremental-codex.diff" 2>/dev/null; }
+for i in $(seq 1 60); do echo "b $i"; done > "$(R w9)/b.txt"; cp "$(R w9)/b.txt" "$ROOT/b.old"; c9 b.txt b
+for i in $(seq 1 60); do echo "a $i"; done > "$(R w9)/a.txt"; flow prepare w9 a.txt >/dev/null
+capture w9 codex "$PASS_REPLY"; capture w9 reviewer "$PASS_REPLY"
+git -C "$(R w9)" reset -q; put w9 b.txt "security check"; c9 b.txt up; cp "$ROOT/b.old" "$(R w9)/b.txt"
+expect "W40 蓋回別人的改動" 0 flow prepare w9 a.txt b.txt
+inc9 | grep -q '^-security check' && ok "W40b 增量裡看得到" || bad "W40b 增量裡看得到"
+# 同一行衝突後保留自己的版本：對不起來，審整份
+git -C "$(R w9)" reset -q --hard HEAD; git -C "$(R w9)" clean -qfd; sed -i 's/^b 30$/mine 30/' "$(R w9)/b.txt"
+flow prepare w9 b.txt >/dev/null; capture w9 codex "$PASS_REPLY"; capture w9 reviewer "$PASS_REPLY"
+cp "$(R w9)/b.txt" "$ROOT/b.mine"; git -C "$(R w9)" reset -q --hard HEAD; sed -i 's/^b 30$/upstream 30/' "$(R w9)/b.txt"; c9 b.txt fix; cp "$ROOT/b.mine" "$(R w9)/b.txt"
+expect "W41 衝突後保留自己的版本" 0 flow prepare w9 b.txt
+has "W41b 因為有衝突才審整份" "跟新的 HEAD 有衝突、對不起來"
+# 撤掉上一輪的檔：審查者要看得到它被撤回
+new_repo wa
+for i in $(seq 1 60); do echo "a $i"; done > "$(R wa)/a.txt"; put wa dep.txt helper; flow prepare wa a.txt dep.txt >/dev/null
+capture wa codex "$PASS_REPLY"; capture wa reviewer "$PASS_REPLY"
+git -C "$(R wa)" reset -q; expect "W42 撤掉一個檔" 0 flow prepare wa a.txt
+grep -q '^-helper' "$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-wa.incremental-codex.diff" && ok "W42b 增量裡看得到撤回" || bad "W42b 增量裡看得到撤回"
+capture wa codex "$PASS_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q
+expect "W43 原樣重送" 0 flow prepare wa a.txt
+has "W43b Codex 不用再送" "B 軌 Codex 這一輪審：不用送"
+expect "W43c 沿用上次的回覆可以記錄" 0 flow review-record wa --codex "$PASS_REPLY" --reviewer "$PASS_REPLY"
+# 清空 index 後內容閘沒過：改好再跑不能卡死，也不能變回審整份
+put wa a.txt fix; flow review-record wa --exempt x >/dev/null 2>&1; flow prepare wa a.txt >/dev/null
+capture wa codex "$BLOCK_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q
+put wa src.js '// 規則見 harness/D-判斷力矩陣.md'
+expect "W44 內容閘擋下" 1 flow prepare wa a.txt src.js
+echo 'let a = 1' > "$(R wa)/src.js"
+expect "W44b 改好後直接重跑" 0 flow prepare wa a.txt src.js
+has "W44c 仍只審新改的部分" "B 軌 Codex 這一輪審：只審新改的部分"
+# 清空 index 後打錯檔名：審過的版本與意見不能被清掉
+capture wa codex "$BLOCK_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q; put wa a.txt fix2
+expect "W45 打錯檔名" 128 flow prepare wa typo.txt
+flow prepare wa typo.txt >/dev/null 2>&1
+expect "W45b 改對再跑" 0 flow prepare wa a.txt src.js
+has "W45c 仍只審新改的部分" "B 軌 Codex 這一輪審：只審新改的部分"
+WAPF="$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-wa.prev-findings.md"
+[ "$(grep -c '^## ' "$WAPF")" -ge 2 ] && [ -z "$(grep '^## ' "$WAPF" | sort | uniq -d)" ] && ok "W45d 每一批意見的標題都不同" || bad "W45d 每一批意見的標題都不同" "$(grep '^## ' "$WAPF" | tr '\n' '|')"
+[ "$(grep -c '^（以上是第' "$WAPF")" = "$(grep '^（以上是第\|^## 第 [0-9]* 次' "$WAPF" | grep -o '第 [0-9]* 次' | sort -u | wc -l | tr -d ' ')" ] && [ "$(grep -c '^（以上是第' "$WAPF")" = "$(grep -o '^## 第 [0-9]* 次' "$WAPF" | sort -u | wc -l | tr -d ' ')" ] && ok "W45e 打錯檔名不會多出空標記" || bad "W45e 打錯檔名不會多出空標記" "$(grep '^（以上\|^## ' "$WAPF" | tr '\n' '|')"
+# 上次是 BLOCK、內容沒改：不能說不用送
+capture wa codex "$BLOCK_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q
+expect "W46 BLOCK 後原樣重送" 0 flow prepare wa a.txt src.js
+has "W46b Codex 要重新判定" "上次是 BLOCK，要重新判定"
+has "W46c 上次通過的那一軌不用送" "C 軌 reviewer 這一輪審：不用送"
+# 跟上一批沒有共同的檔：不沿用；再上一批的檔名也不能留著
+capture wa codex "$PASS_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q; put wa other.txt o
+expect "W47 換成不相干的檔" 0 flow prepare wa other.txt
+[ ! -f "$WAPF" ] && [ ! -f "$(state wa reviewed-tree-codex)" ] && ok "W47b 舊紀錄都丟掉" || bad "W47b 舊紀錄都丟掉"
 # 敏感字：連線字串的各種包法要擋，程式碼寫法不擋
 chk_sens "W04 反引號連線字串擋" 1 'connect(`Server=x;Pwd=Secr3t`, opts);'
 chk_sens "W05 連線字串 ; Pwd = x 有空白擋" 1 'const cs = "Server=x; Pwd = Secr3t;";'

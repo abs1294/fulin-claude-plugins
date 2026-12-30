@@ -45,7 +45,7 @@ stage() {
     mkdir -p "$(dirname "$CLAUDE_PROJECT_DIR/$repo/$f")"
     echo "x $RANDOM $f" >> "$CLAUDE_PROJECT_DIR/$repo/$f"
   done
-  flow prepare "$repo" "$@" >/dev/null 2>&1 || bad "stage $repo $*（prepare 失敗）"
+  local pout; pout="$(flow prepare "$repo" "$@" 2>&1)" || bad "stage $repo $*（prepare 失敗）" "$(printf '%s' "$pout" | tail -6 | tr '\n' '|')"
   rm -f "$(rec_of "$repo")"
 }
 # 清掉 staged 並還原工作區，讓下一個情境從乾淨狀態開始

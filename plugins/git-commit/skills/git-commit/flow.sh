@@ -1054,8 +1054,51 @@ mark_round_recorded() { local r; r="$(current_round)"; [ "$r" -ge 1 ] || r=1; pr
 reset_review_rounds() {
   rm -f "$(review_round_file)" "$(edge_rounds_file)" "$(round_files_file)" "$(repo_state_dir)/round-head" "$(recorded_round_file)" "$(block_classes_file)" \
         "$(repo_state_dir)/round-tree" "$(prev_findings_file)" "$(rethink_file)" "$(risk_file)" \
-        "$(reviewed_tree_file codex)" "$(reviewed_tree_file reviewer)"
+        "$(reviewed_tree_file codex)" "$(reviewed_tree_file reviewer)" "$(batch_files_file)"
   drop_review_ticket
+}
+# 換一批時的歸零分兩步。
+# 「是不是同一批」只決定輪數，不決定要不要重讀整份：拿審過的改動跟當下的改動比就知道哪裡沒審過（見 write_track_incremental），
+# 猜錯是不是同一批也不會重複審整份（2026-12-30 一批改動被誤判成新的，連審 7 次整份，約 1,428 萬 token）。
+# 第一步 restart_rounds：輪數、類別、仲裁從頭算，審過的版本、前幾輪意見與檔名清單先全部留著。
+#   可以在 git add 之前做：檔名打錯、內容閘擋下時什麼都沒丟，改好再跑接得上。
+# 第二步 drop_unrelated_batch：檔案都 stage 好之後，跟上一批沒有任何共同的檔，才把留著的丟掉。
+# 意見一定要跟著審過的版本留：內容跟上次相同的地方不會再給審查者看，上次沒修的 BLOCK 只剩那份意見會提。
+batch_files_file() { echo "$(repo_state_dir)/batch-files"; }
+restart_rounds() {
+  local keep t n
+  mark_track_reviewed codex "$(captured_verdict codex)"
+  mark_track_reviewed reviewer "$(captured_verdict reviewer)"
+  [ "$(current_round)" -lt 1 ] || archive_round_findings "$(current_round)"
+  keep="$(repo_state_dir)/carry"; mkdir -p "$keep"
+  for t in "$(reviewed_tree_file codex)" "$(reviewed_tree_file reviewer)" "$(batch_files_file)"; do
+    [ ! -f "$t" ] || mv "$t" "$keep/"
+  done
+  # 上一批有哪些檔：round-files 還在就用它；不在（上次 prepare 半途被擋）就沿用先前留的那份
+  [ ! -s "$(round_files_file)" ] || cp "$(round_files_file)" "$keep/$(basename "$(batch_files_file)")"
+  # 標題加上第幾次重算：重算後又會有「第 1 輪」，每一批要分得出來
+  if [ -f "$(prev_findings_file)" ]; then
+    n="$(grep -c '^（以上是第 [0-9]* 次輪數重算前的意見）$' "$(prev_findings_file)" || true)"
+    if grep -q '^## 第 [0-9]* 輪' "$(prev_findings_file)"; then
+      n=$((n + 1))
+      { sed "s/^## 第 \([0-9]* 輪\)/## 第 $n 次輪數重算前・第 \1/" "$(prev_findings_file)"
+        printf '（以上是第 %s 次輪數重算前的意見）\n\n' "$n"; } > "$keep/$(basename "$(prev_findings_file)")"
+    else
+      cp "$(prev_findings_file)" "$keep/"
+    fi
+  fi
+  reset_review_rounds
+  for t in "$keep"/*; do [ ! -f "$t" ] || mv "$t" "$(repo_state_dir)/"; done
+  rmdir "$keep" 2>/dev/null || true
+}
+# $1＝這一批已 stage 的檔名清單
+drop_unrelated_batch() {
+  local f; f="$(batch_files_file)"
+  [ -f "$f" ] || return 0
+  if [ -z "$(comm -12 <(tr -d '\r' < "$f" | sed '/^$/d' | sort -u) <(printf '%s\n' "$1" | sed '/^$/d' | sort -u))" ]; then
+    rm -f "$(reviewed_tree_file codex)" "$(reviewed_tree_file reviewer)" "$(prev_findings_file)"
+  fi
+  rm -f "$f"
 }
 # 某一軌上次「真的審完」（有 PASS／BLOCK 結論）的那個版本。重審只給新改的部分，起點是這一棵，不是上一輪那棵：
 # 上一輪額度用完、逾時或低風險免送時，那一軌沒看過上一輪的內容，從上一輪算起就會有改動永遠沒人審。
@@ -1066,23 +1109,44 @@ mark_track_reviewed() {
   case "$2" in PASS|BLOCK) ;; *) return 0 ;; esac
   t="$(read_marker_line "$(review_ticket_file)" 4)"
   [ -n "$t" ] || return 0
-  printf '%s\n' "$t" > "$(reviewed_tree_file "$1")"
+  # 第 2 行記當時的 HEAD：審的是「那棵 tree 相對那個 HEAD 的改動」，少了它，HEAD 動過就不知道審過的是什麼
+  # 第 3 行記結論：只有上次通過、內容又沒變，才可以不用再送
+  printf '%s\n%s\n%s\n' "$t" "$(tr -d '\r\n' < "$(repo_state_dir)/round-head" 2>/dev/null)" "$2" > "$(reviewed_tree_file "$1")"
 }
 # 產出某一軌重審要看的增量 diff：$1＝軌、$2＝目前 index 的 tree、$3＝輸出檔、$4＝整份 diff 的行數。
 # 不能只審新改的部分時不留檔，並把原因放進 SCOPE_REASON（呼叫端印出來，那一軌改審整份）。
 SCOPE_REASON=""
 write_track_incremental() {
-  local base="" n
+  local base="" n was now
   SCOPE_REASON=""
-  [ -f "$(reviewed_tree_file "$1")" ] && base="$(tr -d '\r\n' < "$(reviewed_tree_file "$1")")"
+  [ -f "$(reviewed_tree_file "$1")" ] && base="$(sed -n 1p "$(reviewed_tree_file "$1")" | tr -d '\r')"
   if [ -z "$base" ]; then SCOPE_REASON="這一軌前幾輪都沒有審完的紀錄"; return 0; fi
   # 上次審完的 tree 是 write-tree 寫的鬆散物件，沒被 commit 參照；被 gc 清掉時不能讓 prepare 停在這裡
+  # HEAD 動過：審過的是改動、不是檔案內容。直接比舊的那棵會漏——別人在新 HEAD 改的地方被這批蓋回舊內容時，
+  # 內容剛好等於舊的那棵，看起來像審過。先把審過的改動搬到新 HEAD 上（三方合併）再比；搬不過去（有衝突、git 太舊）就審整份。
+  was="$(sed -n 2p "$(reviewed_tree_file "$1")" | tr -d '\r')"
+  now="$(git rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null || git hash-object -t tree /dev/null)"
+  case "$was" in
+    "") SCOPE_REASON="舊版紀錄沒有記當時的 HEAD，無法確認審過哪些改動"; return 0 ;;
+    none) was="$(git hash-object -t tree /dev/null)" ;;
+    *) was="$(git rev-parse -q --verify "$was^{tree}" 2>/dev/null || true)" ;;
+  esac
+  if [ "$was" != "$now" ]; then
+    if [ -z "$was" ] || ! base="$(git merge-tree --write-tree --merge-base="$was" "$now" "$base" 2>/dev/null)"; then
+      SCOPE_REASON="HEAD 動過，上次審過的改動跟新的 HEAD 有衝突、對不起來"; return 0
+    fi
+  fi
   if ! git -c color.ui=false diff --no-renames "$base" "$2" > "$3" 2>/dev/null; then
     rm -f "$3"; SCOPE_REASON="讀不到上次審完的 tree $base，這一輪沒有增量 diff"; return 0
   fi
   n="$(wc -l < "$3" | tr -d ' ')"
   if [ "$n" -eq 0 ]; then
-    rm -f "$3"; SCOPE_REASON="跟上次審完的內容相同"
+    if [ "$(sed -n 3p "$(reviewed_tree_file "$1")" | tr -d '\r')" = PASS ]; then
+      # 留著空檔：print_review_scope 看到空檔就印「不用送」
+      SCOPE_REASON="這一軌上次已通過，之後改動完全沒變"
+    else
+      rm -f "$3"; SCOPE_REASON="改動跟上次審完的相同，但上次是 BLOCK，要重新判定"
+    fi
   elif [ "$n" -ge "$4" ]; then
     rm -f "$3"; SCOPE_REASON="新改的部分（$n 行）不比整份（$4 行）少"
   fi
@@ -2426,12 +2490,6 @@ cmd_prepare() {
     fi
   fi
 
-  # 新一批改動：逐檔模式下 index 原本是空的，就是新的一批（重審時上一輪 stage 的檔還在 index 裡）。
-  # 輪數、審查單與抓到的回覆歸零——否則放棄的改動留下的輪次與 BLOCK 會被算進不相干的下一批。
-  if [ $use_staged -eq 0 ] && git diff --cached --quiet 2>/dev/null; then
-    reset_review_rounds
-  fi
-
   # 同類重複閘的前提：上一輪送審的結果要先用 review-record 記下（BLOCK 用 --block-classes 記根因類別），
   # 才能開下一輪——不記就重送，類別重複就查不出來（見 cmd_review_record 的 block 模式）。
   # 在 git add 之前擋，index 不動。還沒送審就要重送（漏了檔、內容閘後補改）用 --redo。
@@ -2439,15 +2497,26 @@ cmd_prepare() {
   # 歸零在 git add 後判，只 unstage 一部分檔就兩邊結論不一致，閘放行、輪數卻照加）。
   # 同一批＝HEAD 沒變，且上一輪送審的檔全部在「這次 prepare 之後會 staged 的範圍」內
   # （--staged：當下 index；逐檔：當下 index ＋ 這次列出的路徑底下的檔）。換了一批就不擋，交給歸零。
+  # 逐檔模式下 index 原本是空的，輪數從頭算（多半是放棄舊改動、重新改）；審過的內容照樣留著比對，不會重審整份
+  # （見 restart_rounds）。
+  # 不做改名配對（--no-renames）：內容一改配對就會變，舊檔名時有時無，會誤判成少了檔。
   local head_file_rec prev_files_rec same_batch=0 predicted_files
   head_file_rec="$(repo_state_dir)/round-head"
   prev_files_rec="$(round_files_file)"
-  predicted_files="$({ git -c core.quotePath=false diff --cached --name-only
+  local cmp_base=HEAD
+  git rev-parse -q --verify HEAD >/dev/null || cmp_base="$(git hash-object -t tree /dev/null)"
+  predicted_files="$({ git -c core.quotePath=false diff --cached --no-renames --name-only
                        [ $use_staged -eq 1 ] || git -c core.quotePath=false ls-files --cached --others --exclude-standard -- "${files[@]}"; } | sed '/^$/d' | sort -u)"
   if [ -f "$head_file_rec" ] && [ "$(tr -d '\r' < "$head_file_rec")" = "$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)" ] \
     && [ -f "$prev_files_rec" ] \
     && [ -z "$(comm -23 <(tr -d '\r' < "$prev_files_rec" | sed '/^$/d' | sort) <(printf '%s\n' "$predicted_files") | sed '/^$/d')" ]; then
     same_batch=1
+  fi
+  # 在這裡就歸零、不等 git add 之後：中間的內容閘擋下時檔已經 stage 了，舊輪次還留著的話，下一次 prepare 會被
+  # 「上一輪還沒記」擋、review-record 又因為沒有 diff hash 擋，兩邊互卡。
+  if [ $use_staged -eq 0 ] && git diff --cached --quiet 2>/dev/null; then
+    same_batch=0
+    restart_rounds
   fi
   # hook 已抓到這一輪有 BLOCK（審查單 reply 檔）：確定送審過，--redo 也不放，一定要先記類別。
   # 抓不到（沒送審、還沒回、hook 沒裝）才輪到下面那道靠 --redo 自陳的閘。
@@ -2506,7 +2575,18 @@ cmd_prepare() {
 
   echo "=== Stage files ==="
   if [ $use_staged -eq 0 ]; then
-    git add "${files[@]}"
+    # 已暫存的刪除（含改名的舊檔名）index 與工作區都沒有這個檔了，再 git add 會報 pathspec did not match any files。
+    # 重審時照上一輪的清單列檔就會碰到；內容已經在 index 裡，略過即可。其他對不到的檔名照樣交給 git add 報錯。
+    local f add_files=()
+    for f in "${files[@]}"; do
+      if [ ! -e "$f" ] && [ ! -L "$f" ] && [ -z "$(git ls-files --cached --others --exclude-standard -- "$f")" ] \
+         && [ -n "$(git diff-index --cached --no-renames --name-only "$cmp_base" -- "$f")" ]; then
+        echo "（已暫存為刪除，不必再加：$f）"
+      else
+        add_files+=("$f")
+      fi
+    done
+    [ ${#add_files[@]} -eq 0 ] || git add "${add_files[@]}"
   fi
   git -c color.ui=false status -s
   echo ""
@@ -2594,11 +2674,12 @@ cmd_prepare() {
   files_file="$(round_files_file)"
   head_file="$(repo_state_dir)/round-head"
   head_now="$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
-  files_now="$(git -c core.quotePath=false diff --cached --name-only | sort)"
+  files_now="$(git -c core.quotePath=false diff --cached --no-renames --name-only | sort)"
   # 是不是同一批，沿用 git add 之前判的 same_batch（同一個結論，見上方同類重複閘）。
   if [ -f "$head_file" ] || [ -f "$files_file" ]; then
-    [ "$same_batch" -eq 1 ] || reset_review_rounds
+    [ "$same_batch" -eq 1 ] || restart_rounds
   fi
+  drop_unrelated_batch "$files_now"
   printf '%s\n' "$files_now" > "$files_file"
   printf '%s\n' "$head_now" > "$head_file"
   local round
@@ -2711,7 +2792,7 @@ cmd_prepare() {
       ;;
     high)
       echo "--- 風險等級：高（命中 high_risk_paths：$RISK_HIGH_HITS）---"
-      echo "兩軌照送；C 軌 prompt 的【專案附加審查要求】再接上下面這段高風險附加要求（逐字貼上）。"
+      echo "兩軌都要審（上面印「不用送」的那一軌除外）；C 軌 prompt 的【專案附加審查要求】再接上下面這段高風險附加要求（逐字貼上）。"
       print_reviewer_addendum_high
       ;;
     *)
@@ -2780,7 +2861,9 @@ codex_path() {
 }
 # 印某一軌這一輪該審哪個檔：$1＝軌名、$2＝整份 diff、$3＝增量 diff、$4＝整份行數、$5＝不能只審新改部分的原因
 print_review_scope() {
-  if [ -f "$3" ]; then
+  if [ -f "$3" ] && [ ! -s "$3" ]; then
+    echo "$1 這一輪審：不用送——$5，review-record 沿用這一軌上次通過的回覆原文"
+  elif [ -f "$3" ]; then
     echo "$1 這一輪審：只審新改的部分 → $3（$(wc -l < "$3" | tr -d ' ') 行；其餘上次已審過，整份共 $4 行）"
   else
     echo "$1 這一輪審：整份 diff → $2（$4 行）${5:+——$5}"
