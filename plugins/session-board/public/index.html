@@ -1698,6 +1698,24 @@
   details.peer-sub .cmt { margin: 4px 0 8px 16px; padding: 8px 12px; background: var(--code); border-radius: var(--r-s); color: var(--ink); }
   /* the mic shared by every other box (fmic): over the box's end, where fmic-pad left room */
   textarea.fmic-pad, input.fmic-pad { padding-right: 32px !important; }
+  /* 小秘書 (asked 2026-12-30): its button by the bell, and the panel over the page while it is awake */
+  #secBtn { width: 32px; height: 32px; min-height: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  #secBtn .ico { display: block; width: 18px; height: 18px; margin: 0; }
+  #secBtn.on { background: var(--tint); color: var(--accent); }
+  @media (pointer: coarse) { #secBtn { width: 44px; height: 44px; } }
+  .sec-panel { position: fixed; z-index: 75; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top, 0px)); max-width: 560px; margin: 0 auto; box-sizing: border-box; max-height: calc(60vh / var(--zv, var(--z, 1))); overflow-y: auto; padding: 12px 16px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); background: var(--bg); color: var(--ink); box-shadow: var(--sh-pop); }
+  .sec-panel [hidden] { display: none; }
+  .sec-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+  .sec-st { flex: 1 1 140px; min-width: 0; font-weight: 600; }
+  .sec-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .sec-heard { margin-top: 8px; color: var(--dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .sec-reply { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sec-orb { display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 32px; height: 32px; flex: none; border-radius: 50%; background: var(--accent); }
+  .sec-orb i { width: 3px; height: 14px; border-radius: 999px; background: var(--bg); transform: scaleY(.35); }
+  .sec-panel[data-look="hear"] .sec-orb i { animation: secbeat .6s ease-in-out infinite; } .sec-panel[data-look="speak"] .sec-orb i { animation: secbeat .9s ease-in-out infinite; } .sec-panel[data-look="think"] .sec-orb { opacity: .6; }
+  .sec-orb i:nth-child(2) { animation-delay: .12s !important; } .sec-orb i:nth-child(3) { animation-delay: .24s !important; } .sec-orb i:nth-child(4) { animation-delay: .36s !important; }
+  @keyframes secbeat { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+  @media (prefers-reduced-motion: reduce) { .sec-panel .sec-orb i { animation: none !important; transform: scaleY(.8); } }
   .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; background: var(--fill); color: var(--dim); box-shadow: none; }
   .btn.fmic:hover { background: var(--fill); color: var(--ink); }   /* (as the conversation's mic: a --fill round in the box, no edge or shadow - asked 2026-12-14, it stood over the box) */
   /* a computer: the mic drawn in each box it serves all the time (--mic-mark: themeOf), where the button comes when the
@@ -3148,6 +3166,7 @@
       <button class="fold-btn" id="foldBtn" type="button" aria-label="收起左欄" title="收起左欄（Ctrl+B）">«</button>
       <h1><button type="button" id="homeBtn" title="回到首頁：開始使用、它還能做什麼">Sessions</button></h1>
       <button class="bell" id="bellBtn" type="button" aria-label="通知" aria-haspopup="dialog" aria-expanded="false" title="通知：現在還沒處理的事"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.3 16a1 1 0 0 0 .9 1.5h13.6a1 1 0 0 0 .9-1.5L18 12.6V9a6 6 0 0 0-6-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.8 20a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="bellN" hidden></span></button>
+      <button class="btn" id="secBtn" type="button" aria-label="小秘書" title="小秘書：用說的問看板的狀況、交代事情"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg></button>
       <button class="btn primary" id="newBtn" type="button" aria-label="新對話" title="新對話"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span class="nb-t">新對話</span></button>
     </div>
     <div class="nav-wrap">
@@ -4666,7 +4685,7 @@ function queueDiff(s) {
 }
 const offModel = (s) => (queueDiff(s) ? runsOn(s) : '');   // what the list, the heading and the office write; '' = the queue's own: nothing
 const queueDiffKey = (s) => { const d = queueDiff(s); return d ? '|' + runsOn(s) + '|' + d.why : ''; };
-const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
+const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: '小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 // The list's own filter (asked 2026-12-25: 97 conversations, the ones waiting found by eye): what is typed is looked for
 // in each one's name, folder and last words - what the list has; the hidden ones too, a search that left them out was
 // reported once (0.20.0). 等你: the ones waiting for an answer, counted as the office and the first page count them
@@ -4790,7 +4809,7 @@ function listRows(list) {
         if (isTouchScreen() && (!s.hidden || s.pinned)) swipePin(b, s);   // (a phone: slide the row left for 釘選, as in Messages or Gmail)
         // why it is faded (asked 2026-11-20): kept on the row, the once-a-second update of the row's hover text (tickList)
         // puts it in each time - set here as a title, it was wiped within the second
-        b.dataset.hidWhy = s.hiddenWhy === 'program' ? (s.secretary ? '隱藏原因：LINE 小秘書替你開的，做完會在 LINE 告訴你。在裡面說話就變成你的' : s.folderHidden ? '隱藏原因：在「一律不列出的資料夾」裡' : '隱藏原因：其他程式開的 session（設定裡選了不列出）')
+        b.dataset.hidWhy = s.hiddenWhy === 'program' ? (s.secretary ? '隱藏原因：小秘書替你開的，做完它會告訴你。在裡面說話就變成你的' : s.folderHidden ? '隱藏原因：在「一律不列出的資料夾」裡' : '隱藏原因：其他程式開的 session（設定裡選了不列出）')
           : s.autoHidden ? '自動隱藏：' + s.autoHidden + ' 天沒有新動作。打開它按「放回清單」可以放回；天數在設定裡改（0＝永遠不自動隱藏）'
           : s.hidden ? '你隱藏了這個 session。打開它按「放回清單」可以放回' : '';
         g.append(b);
@@ -5464,7 +5483,7 @@ function drawHomeDaily() {
     if (uploading.get(HOME_SID)) return say('檔案還在處理，好了再送出', true);
     if (voiceInto(ta)) return say(voice.state === 'tidying' ? voiceWait() + '，好了再送' : '還在聽寫，先再按一次麥克風結束', true);
     if (!text && !imgs.length && !files.length) { ta.focus(); return; }
-    if (isVoiceCmd(text)) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); fmicShow(ta); return voiceStart(cur() || { sessionId: 'field' }, false, ta); }   // (as in a conversation's box: not a first message)
+    if (isVoiceCmd(text)) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); fmicShow(ta); ta.blur(); return void secStart(true); }   // (not a first message)
     // pictures for Codex/Copilot are staged into the workspace by lib/chat.js (2026-12-18)
     homeBusy = true; go.disabled = true; sayBad('');
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
@@ -5573,7 +5592,7 @@ const TOUR_CHAPTERS=[
 ["chat-msg", "chat", "", "回覆排版成頁面，不是純文字", "標題、清單、粗體、引用、程式碼都照 markdown 排好，程式碼還上色、右上角有「複製這段」。框選一段文字，會跳出「引用回覆」，把那段放進輸入框上方再回它；在選取的文字上按右鍵直接複製。", "對話裡的回覆"],
 ["chat-path", "chat", "", "路徑和連結，自動變成可點的", "回覆裡提到的檔案路徑和網址，看板會自動變成可點：檔案點開就在旁邊預覽，資料夾點開進去看，路徑後面帶行號還會跳到那一行。不用自己複製路徑去檔案總管找。", "回覆裡底線的那顆路徑"],
 ["chat-table", "chat", "", "表格排好，還能整張複製走", "回覆裡的表格會排成真正的表格，不用在終端機裡數直線。滑鼠移到表格上會出現「複製表格」，複製成乾淨的表格，直接貼進 Teams、Outlook、Word、Excel。", "回覆裡的表格"],
-["chat-info", "chat", "", "context 和花費，一眼看得到", "標題下面這一列：ID（按了複製這個 session 的名字與 ID）、花費（照官方牌價換算的等值金額）、用量、模型（按「模型」可以換，下一則訊息起生效）、context 用了幾 %、壓縮幾次、訊息幾則。快滿了不用猜。", "標題下面那一列數字"],
+["chat-info", "chat", "", "context 和花費，一眼看得到", "標題下面這一列：ID（按了複製這個 session 的名字與 ID）、花費（照官方牌價換算的等值金額）、用量、模型（按「模型」可以換，下一則訊息起生效）、context 用了幾 %、壓縮幾次、訊息幾則。快滿了不用猜。從看板開的 Claude 對話還有「權限」標籤，點開可以只替這個對話換權限模式。", "標題下面那一列數字"],
 ["chat-next", "chat", "", "做完一輪，下一步按鈕自己出現", "這輪改了檔案，下面就會出現「下一步」：commit、對抗審查、跑 QA；做了文件有「寫交付訊息」，還有沒做完的事有「交給 goal2 做完」。按下去就送出對應指令，不用自己打。", "回覆下面的「下一步」"],
 ["chat-jump", "chat", "", "長對話，捲動定位不用拉捲軸", "右下角這排：↑ 最舊、↑ 我上一則、↓ 我下一則、↓ 最新，只出現從現在位置跳得到的那幾顆。往上捲會自動載入更早的對話，不用按任何按鈕。", "對話右下角"],
 ["chat-input", "chat", "", "輸入框：暫存、指令、貼截圖拖檔案", "打到一半想先說別的，按 Ctrl+S 把框裡的收起來（上面會出現「已暫存」），再按一次拿回來。打「/」會跳出這個資料夾能用的指令清單，選了就填進去。截圖直接 Ctrl+V 貼上，圖檔、檔案拖進來也可以；左邊的＋是「加入圖片、檔案或指令」。", "對話下面的輸入框"],
@@ -5588,7 +5607,7 @@ const TOUR_CHAPTERS=[
 ["peek-acts", "chat", "file-mp4", "不能預覽的，用預設程式開啟", "像 MP4 這種不能在這裡播的，一顆按鈕就能用你電腦的預設程式打開，不用先去檔案總管翻。", "預覽上方的按鈕"],
 ["peek-acts", "chat", "file-mp4", "也能直接在檔案總管找到它", "想看檔案本人在哪，按「在檔案總管顯示」，會直接開到它所在的位置並選好。", "預覽上方的按鈕"]]],
 ["changes", "改了什麼與外掛", "沒 commit 的改動、goal2 交辦、harness 健檢", "約 3 分鐘",[
-["chg-git", "chat", "changes", "「改了什麼」：沒 commit 的也看得到", "在對話上方按「改了什麼」，右邊打開面板，有三頁：這個 session 改的、回覆裡的連結、資料夾裡未提交的。第一頁最上面是交付檔，分「這次交付」和「之前交付的」；列錯了按旁邊的按鈕改。最後一頁列的是這個資料夾所在的 git 倉庫目前還沒 commit 的全部變更，不分是哪個 session 改的，也包含你自己改的。點檔案展開看每一行改了什麼。", "對話右邊「改了什麼」面板"],
+["chg-git", "chat", "changes", "「改了什麼」：沒 commit 的也看得到", "在對話上方按「改了什麼」，右邊打開面板，有三頁：這個 session 改的、回覆裡的連結、資料夾裡未提交的。第一頁最上面是交付檔，分「這次交付」和「之前交付的」；列錯了按 ✕ 拿掉，漏列的按釘子放進去（釘子在下面那個檔案的旁邊，或點開檔案就看到）。最後一頁列的是這個資料夾所在的 git 倉庫目前還沒 commit 的全部變更，不分是哪個 session 改的，也包含你自己改的。點檔案展開看每一行改了什麼。", "對話右邊「改了什麼」面板"],
 ["chg-ask", "chat", "changes", "框選幾行，請它就改那幾行", "在變更裡框選一段，下面會出現輸入框，寫一句要怎麼改（例如「這段改回原本的寫法」），按「送給這個對話」就送回原對話，它正在做事也會在這一輪中途讀到。改完按上面的「重新讀取」看新的變更。", "變更裡框選的那幾行"],
 ["panel-fit", "office", "fit", "外掛分析：這個專案該裝哪些", "辦公室每個房間有「外掛分析」：它讀這個專案的 CLAUDE.md、README 和檔案類型，從你的 plugin 庫和推薦清單挑適合的，建議裝哪些、勾選後按「套用」才裝。清單裡沒有想要的，在追問裡許願，「找外掛」會到外面的 skill 庫幫你找。", "辦公室房間按「外掛分析」打開的右邊面板"],
 ["panel-claudemd", "office", "claudemd", "「Claude 怎麼做事」：規則、口吻、語言", "每個專案和全域都有「Claude 怎麼做事」：它會載入的 CLAUDE.md 和規則列在這裡，每份都檢查過（行數、壞掉的引用、重複的句子），也能按「綜合評估」請 Claude 讀過提建議。口吻和回答語言只能在全域那頁改（寫進你的全域設定，新開的對話用新的）；專案頁只顯示這個專案實際生效的值和它從哪來，專案自己有指定時會蓋過你的全域設定，在專案頁改不了。", "右邊「Claude 怎麼做事」面板（改口吻、語言到全域那頁）"],
@@ -5626,9 +5645,11 @@ const TOUR_CHAPTERS=[
 ["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks、MCP 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
 ["acct-hooks", "settings", "", "手寫的設定檔，交給 AI 自主整合", "如果你自己手寫過對方的設定檔，看板不會整份蓋掉或跳過，而是切換當下由 AI 把兩邊整合好。", "設定 →「帳號」的「轉過去的 hooks」"],
 ["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
-["voice", "語音輸入", "輸入框能用講的，主輸入框更正還會學詞庫", "約 1 分鐘",[
+["voice", "語音輸入與小秘書", "用講的打字，或說「嘿，小秘書」直接問看板", "約 2 分鐘",[
 ["mic", "home", "", "每個輸入框都有麥克風", "不想打字就按麥克風用講的，講完自動變文字填進輸入框，確認沒問題再送出。", "輸入框右邊的麥克風"],
-["voice-sec", "settings", "", "三種辨識方式自己選", "三種方式自己選：瀏覽器內建（邊聽邊出字）、這台電腦的 Whisper（聲音不離開這台電腦）、OpenAI 轉錄。在設定裡切換，挑你順手的。", "設定 →「語音輸入」"],
+["sec", "home", "", "說「嘿，小秘書」，直接問看板", "不用按任何東西：問現在有什麼在跑、誰在等你、某個對話做到哪，或交代事情，它用說的回答（這個瀏覽器沒有可用的中文聲音時，只寫在畫面上）。會改東西的事，它先說打算怎麼做，你說「好」才做；做完會主動告訴你。可以一口氣說「嘿，小秘書，誰在等我？」，唸到一半再喊一次名字就打斷。按這顆聲波按鈕，或在對話打 /voice，也叫得醒它。", "左欄上方的聲波按鈕（手機在「對話」分頁的最上面）"],
+["sec-set", "settings", "", "小秘書第一次用，先在這裡安裝", "按「安裝」，裝好再按「打開小秘書」，瀏覽器問麥克風時選允許；聲音和語速也在這裡選。把你的話轉成字要用 faster-whisper，跑看板的電腦沒有的話要先裝。看板的頁面要開著，手機要亮著螢幕、停在這一頁，它才聽得到。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。", "設定 →「小秘書」"],
+["voice-sec", "settings", "", "麥克風聽寫，三種辨識方式自己選", "輸入框的麥克風由誰來聽：瀏覽器內建（邊聽邊出字）、這台電腦的 Whisper（聲音不離開這台電腦）、OpenAI 轉錄。在設定裡切換，挑你順手的。", "設定 →「語音輸入」"],
 ["voice-vocab", "settings", "", "講錯的字，它會學起來", "在主輸入框把辨識錯的字改對，看板會記進詞庫，下次同樣的詞就辨識得準。其他輸入框的麥克風不學詞庫。", "設定 →「語音輸入」的詞庫"]]],
 ["watch", "不用一直盯著", "通知、卡住提醒、自動接著做、LINE 與手機", "約 2 分鐘",[
 ["notify-top", "settings", "", "做完或等你，桌面和手機都會通知", "設定裡開「session 做完或等你時跳通知」，終端機開的 session 和看板裡的對話，做完一輪或需要你核准時就跳 Windows 通知，點通知切到那個 session。手機通知只在你離開電腦時推：有對話在等你、而這台電腦已經一段時間沒人碰鍵盤滑鼠，才通知手機，你在用電腦時不吵你。", "設定裡的通知開關"],
@@ -5734,6 +5755,8 @@ function tourTarget(step) {
     case 'coop-msgs': r = exact(first(tourText('#main h2', '它們之間的訊息'), tourQ('#main .collab-msg'))); if (!r) r = [main, false]; break;
     case 'acct-portable': r = exact(first(tourText('#main .acct-more summary', '接力、換家和權限怎麼運作'), tourSection('帳號'))); break;
     case 'acct-hooks': r = exact(tourText('#main label.switch b', '轉過去的 hooks')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('帳號') || main, false]; if (!r) r = [main, false]; break;
+    case 'sec': r = exact(first($('secBtn'))); if (!r) r = [first(tab('list'), $('list')) || main, false, '聲波按鈕現在不在畫面上：手機在「對話」分頁的最上面，左欄收起來時先展開。']; break;
+    case 'sec-set': r = exact(tourSection('小秘書')); if (!r) r = [main, false]; break;
     case 'voice-sec': r = exact(first(tourQ('#main select[aria-label="語音辨識"]'), tourSection('語音輸入'))); break;
     case 'voice-vocab': r = exact(tourText('#main h3', '詞庫')); if (!r) r = [tourSection('語音輸入') || main, false]; if (!r) r = [main, false]; break;
     case 'notify-top': r = exact(tourText('#main label.switch b', '做完或等你時跳通知')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('通知') || main, false]; break;
@@ -7364,6 +7387,11 @@ async function drawSettings() {
       (v) => ({ keyShortcuts: v }), (v) => { features.prefs = Object.assign({}, prefs(), { keyShortcuts: v }); return v ? '已開啟其他快捷鍵' : '已關閉其他快捷鍵'; });
     sw('辦公室只展開我的最愛', '標了星的房間照常顯示，其他房間收成一列，要看再按「展開」。沒有標星的房間時不影響。', !!P.officeCollapseOthers,
       (v) => ({ officeCollapseOthers: v }), (v) => { features.prefs = Object.assign({}, prefs(), { officeCollapseOthers: v }); return v ? '已開啟：其他房間收起' : '已關閉：全部展開'; });
+  }
+  {
+    const h2 = el('h2', '', '小秘書'); h2.style.marginTop = '40px'; h2.id = 'setSec'; pane.append(h2);
+    pane.append(el('p', 'lead', '說「嘿，小秘書」就醒，不用按任何東西：問看板現在怎麼樣、哪個對話在等你、做到哪，或交代事情。會改東西的事，它先說打算怎麼做，你說「好」才做；交代出去的做完了，它會用說的告訴你。唸到一半再喊一次名字可以打斷。看板的頁面要開著；手機要亮著螢幕、停在這一頁。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。'));
+    const box = el('div'); pane.append(box); secSettings(box);
   }
   {
     const h2 = el('h2', '', '語音輸入'); h2.style.marginTop = '40px'; pane.append(h2);
@@ -12158,7 +12186,7 @@ function drawHeadNow() {
   // Left out by a rule in the settings (started by a program, or in a folder listed there): the way back is the
   // setting, not this session's hide flag - pressing 「放回清單」 would change nothing and say it had.
   // (the setting changed right here, with what it does in its name - it was "到設定把它拿掉／關掉": 2026-11-29)
-  if (s.hidden && s.hiddenWhy === 'program' && s.secretary) add('為什麼沒列出', '', () => say('這是 LINE 小秘書替你開的，做完會在 LINE 告訴你。在這裡說一句話，它就會列在左邊'));
+  if (s.hidden && s.hiddenWhy === 'program' && s.secretary) add('為什麼沒列出', '', () => say('這是小秘書替你開的，做完它會告訴你。在這裡說一句話，它就會列在左邊'));
   else if (s.hidden && s.hiddenWhy === 'program' && s.folderHidden) add('列出這個資料夾的對話', '', async () => {
     // (the folder is in 設定's 「一律不列出的資料夾」: the lines that leave it out - as the board matches them: a name, ~/…,
     // a folder above it - asked of the board, and taken out; what else they covered is said)
@@ -13324,6 +13352,266 @@ async function voiceFinish() {
   }
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
+/* ── 小秘書 called by name (asked 2026-12-30: 「類似嘿 Siri…直接把你叫醒，然後問你一些狀況…就跟 LINE 秘書一樣」) ──
+   While it is on, the page waits for 「嘿，小秘書」, on whatever screen it is. Called, it opens over the page, hears what
+   you ask, answers aloud (lib/voicesec.js: the LINE secretary's mind), and goes on listening a while so you can go on
+   without the name; then it waits again. While it reads, only its name is listened for: it cannot take its own voice
+   for yours, nor hear itself say 好. A sentence louder than the room is sent to this computer's board, nothing else is
+   (lib/nameear.js tells the name; what is not for it is dropped there). One page at a time listens (navigator.locks). */
+const SEC_SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg>';
+// st: off | wait (for its name) | listen | think | speak. run: one time it is on; turn: one thing said and its answer
+// n: blocks of sound so far; from: the block it began to listen to you at - what was said before that is not to it, only its
+// name counts there. ask: the number of what waits for your yes. tell: what it tells by itself, not yet read to its end
+const sec = { st: 'off', run: 0, turn: 0, q: [], busy: false, n: 0, from: 0, heard: '', reply: '', note: '', ask: 0, tell: 0, talking: false };
+const secKept = (k, d) => { try { return localStorage.getItem('sb.sec.' + k) || d; } catch (e) { return d; } };
+const secKeep = (k, v) => { try { localStorage.setItem('sb.sec.' + k, v); } catch (e) {} };
+const SEC_RATES = [['0.85', '慢'], ['1', '一般'], ['1.25', '快'], ['1.5', '很快']];
+// Chinese voices: this device's own first, then Taiwan's, then the natural ones. One of the network's sends what it reads
+// to its maker: never by itself, only when you picked it (review 2026-12-30)
+function secVoices() {
+  const rank = (v) => (v.localService ? 0 : 100) + (/^zh[-_]TW/i.test(v.lang) ? 0 : /^(zh|cmn)/i.test(v.lang) ? 10 : 30) + (/natural/i.test(v.name) ? 0 : /google/i.test(v.name) ? 1 : 2), sy = window.speechSynthesis;
+  return sy ? [...sy.getVoices()].filter((v) => rank(v) % 100 < 30).sort((a, b) => rank(a) - rank(b)) : [];
+}
+const secVoice = () => { const l = secVoices(), want = secKept('voice', ''); return want === 'none' ? null : l.find((v) => v.voiceURI === want) || l.find((v) => v.localService) || null; };
+const secCan = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioContext && navigator.locks);
+
+// Turned on. wake: by you, now - it listens at once; without it (the page opened again): it waits for its name
+async function secStart(wake) {
+  // (still being turned on by your press; or, opened again by itself, waiting for another page to end: yours counts)
+  if (sec.st === 'on') { if (!wake || sec.pressed) return false; secStop(''); }
+  if (sec.st !== 'off') { if (wake) secWake(); return true; }
+  sec.pressed = !!wake; sec.page = Date.now() + '-' + Math.random().toString(36).slice(2);
+  if (!secCan()) { if (wake) say(window.isSecureContext ? '這個瀏覽器不能用小秘書。請用 Chrome、Edge 或 Safari' : '現在的開法不能用麥克風：換新網址開看板就可以（設定 →「語音輸入」那一段可以直接設定）', true); return false; }
+  const run = ++sec.run, on = () => sec.run === run; sec.st = 'on'; sec.unlock = new AbortController();
+  // (an iPhone lets a page speak only once it has spoken from a press)
+  if (wake && window.speechSynthesis) try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+  secDraw();
+  const off = (why) => { if (on()) secStop(why); return false; };
+  const ask = async (o) => { try { return await api('/api/secretary/news', o); } catch (e) { return { ok: false, data: {} }; } };
+  let r = await ask({ peek: true });
+  if (!on()) return false;
+  if (!r.ok) return off(!wake ? '' : r.status === 404 ? '看板還是舊的程式，重開看板後才有小秘書' : '看板沒有回應');
+  if (r.data.ear === 'none' || r.data.ear === 'installing') { off(''); if (wake) { view === 'settings' ? drawSettings() : $('setBtn') && $('setBtn').click(); setTimeout(() => { const h = $('setSec'); if (h) h.scrollIntoView({ block: 'start' }); }, 900); say(r.data.ear === 'none' ? '小秘書第一次用要先裝，在設定這一段按「安裝」' : '小秘書還在安裝', r.data.ear === 'none'); } return false; }
+  // one page of this browser listens: another one that has it - said, or (opened again by itself) waited for
+  const got = await new Promise((done) => {
+    navigator.locks.request('sb-secretary', wake ? { ifAvailable: true } : { signal: sec.unlock.signal }, (l) => { if (!l || !on()) { done(false); return; } done(true); return new Promise((free) => { sec.free = free; }); }).catch(() => done(false));
+  });
+  if (!got) return off(wake ? '小秘書已經在另一個分頁聽了' : '');
+  if (!wake && secKept('on', '') !== '1') return off('');
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { return off(e && e.name === 'NotFoundError' ? '找不到麥克風' : '瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風'); }
+  if (!on()) { stream.getTracks().forEach((t) => t.stop()); return false; }
+  sec.stream = stream; stream.getAudioTracks()[0].addEventListener('ended', () => off('麥克風被拔掉或關掉了，小秘書停了'));
+  // (it is this page that listens now: told to the board only from here on)
+  r = await ask({ wake: !!wake, page: sec.page }); if (!on()) return false;
+  if (!r.ok || r.data.ear === 'off') return off(wake ? '小秘書開不起來：' + ((r.data && r.data.why) || '看板沒有回應') : '');
+  secEar(stream); secKeep('on', '1'); sec.st = 'wait'; sec.q = []; sec.fails = 0;
+  sec.newsT = setInterval(secNews, 5000);
+  if (wake) secWake(); else secDraw();
+  return true;
+}
+function secStop(why, byYou) {
+  if (sec.st === 'off') return;
+  sec.run++; sec.turn++; sec.st = 'off'; if (byYou) secKeep('on', '');
+  api('/api/secretary/news', { bye: sec.page }).catch(() => {});
+  clearInterval(sec.newsT); clearTimeout(sec.napT); clearTimeout(sec.watch);
+  if (sec.unlock) sec.unlock.abort(); if (sec.free) { sec.free(); sec.free = null; }
+  if (sec.node) { sec.node.onaudioprocess = null; sec.node.disconnect(); sec.node = null; } if (sec.ac) { sec.ac.close().catch(() => {}); sec.ac = null; }
+  if (sec.stream) { sec.stream.getTracks().forEach((t) => t.stop()); sec.stream = null; }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  sec.q = []; sec.busy = sec.writing = sec.talking = sec.skipping = sec.shown = false; sec.ask = sec.tell = 0; sec.heard = sec.reply = sec.note = ''; secDraw();
+  if (why) say(why, !byYou);
+}
+/* the ear: sound a block at a time, a sentence cut out from what is louder than the room until it is quiet */
+function secEar(stream) {
+  let ac, src; try { ac = new AudioContext({ sampleRate: 16000 }); src = ac.createMediaStreamSource(stream); } catch (e) { if (ac) ac.close().catch(() => {}); ac = new AudioContext(); src = ac.createMediaStreamSource(stream); }
+  const size = ac.sampleRate <= 24000 ? 1024 : 2048, ms = size / ac.sampleRate * 1000, node = ac.createScriptProcessor(size, 1, 1);   // (not a worklet: the page's own rules let no script file in)
+  let pre = [], cur = null, loud = 0, quiet = 0, floor = 0.006, low = 1, skip = 0;
+  node.onaudioprocess = (e) => {
+    // (the mic of an input box is listening: those words are for the box)
+    if (voice.state) { pre = []; cur = null; loud = 0; if (sec.talking) { sec.talking = false; secDraw(); } return; }
+    const x = new Float32Array(e.inputBuffer.getChannelData(0)); let sum = 0; for (const v of x) sum += v * v; const v = Math.sqrt(sum / x.length), bar = Math.max(0.01, floor * 3), b = { x, v, n: sec.n++ }, awake = sec.st === 'listen';
+    // (you pressed while someone was talking: that sentence is not for it, to its end - told as the end of any other is while
+    // it waits, or 12 seconds of it; the panel says so meanwhile. The click of the mouse is no
+    // sentence: a sound too short to be told from one is not taken for talk under way)
+    if (sec.fresh) { sec.fresh = false; if (cur) skip = 12000; cur = null; pre = []; loud = 0; if (skip) { sec.skipping = true; secDraw(); } else if (awake) secHello(); }
+    if (skip > 0) { skip -= ms; quiet = v < bar ? quiet + ms : 0; if (quiet >= 600) skip = 0; if (skip <= 0 || !awake) { skip = 0; sec.skipping = false; if (awake) { secHello(); secNap(); } secDraw(); } return; }
+    // Every other chime (its name alone, pressed again, broken in on): decided here only, by what is heard up to now. You have
+    // begun already: none, and nothing of yours is cut. A sound just begun: seen first whether it is you
+    if (sec.cue) {
+      const yours = [...(cur || pre), b].filter((y) => y.n >= sec.from && y.v >= bar).length * ms;
+      if (!awake || sec.writing || sec.q.some((x) => x.start >= sec.from)) { sec.cue = false; secDraw(); }
+      // (a short 「好」 said whole while it still read: too short to count then, and yours all the same)
+      else if (cur ? yours : yours >= 100) { sec.cue = false; if (!cur) { cur = pre; pre = []; quiet = 0; low = 1; sec.talking = true; } secDraw(); }
+      else if (v < bar && (cur || !loud)) { sec.cue = false; cur = null; loud = 0; secHello(); }   // (cur: its own voice, over)
+    }
+    if (awake && b.n < sec.from) { pre = []; loud = 0; return; }   // (its own chime)
+    if (awake) { const to = (y) => y.n >= sec.from; if (cur && !to(cur[0])) cur = cur.filter(to); pre = pre.filter(to); }
+    if (!cur) {
+      pre.push(b); if (pre.length * ms > 500) pre.shift();
+      if (v < bar) { floor = floor * 0.95 + v * 0.05; loud = Math.max(0, loud - 1); return; }
+      if (++loud * ms < (awake ? 100 : 150)) return;   // (a short 「好」 is some 130 ms)
+      cur = pre; pre = []; quiet = 0; low = 1; if (awake) { sec.talking = true; secDraw(); }
+      return;
+    }
+    cur.push(b); low = Math.min(low, v); quiet = v < bar ? quiet + ms : 0;
+    const said = cur.filter((y) => y.v >= bar).length * ms >= 100; if (sec.talking !== (awake && said)) { sec.talking = awake && said; secDraw(); }
+    const long = cur.length * ms > (awake ? 60000 : 12000);
+    if (quiet < (awake ? 1200 : 600) && !long) return;
+    if (long) floor = Math.max(floor, low);   // (no quiet at all in it: a louder room, not a voice)
+    const blocks = cur.map((y) => y.x), start = cur[0].n; cur = null; loud = 0; sec.talking = false;
+    // (a long talk in the room is not a call; to you, awake, all of it is heard)
+    if (said && (!long || awake)) { sec.q.push({ blocks, rate: ac.sampleRate, start, end: sec.n }); if (sec.q.length > 4) sec.q.shift(); }
+    secDraw(); secHear();
+  };
+  src.connect(node); node.connect(ac.destination); sec.ac = ac; sec.node = node; sec.ms = ms;
+  // (a page opened again hears nothing until it is touched once)
+  if (ac.state === 'suspended') ac.resume().catch(() => {}); ac.onstatechange = secDraw;
+}
+for (const n of ['pointerdown', 'keydown']) addEventListener(n, () => { if (sec.ac && sec.ac.state === 'suspended') sec.ac.resume().catch(() => {}); }, { capture: true, passive: true });
+function secWav(blocks, rate) {
+  const n = blocks.reduce((a, b) => a + b.length, 0), out = new DataView(new ArrayBuffer(44 + n * 2)), str = (at, t) => { for (let i = 0; i < t.length; i++) out.setUint8(at + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
+  let k = 44; for (const b of blocks) for (const v of b) { out.setInt16(k, Math.max(-1, Math.min(1, v)) * 32767, true); k += 2; }
+  const u = new Uint8Array(out.buffer); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+async function secHear() {
+  if (sec.busy) return; sec.busy = true; const run = sec.run;
+  try {
+    while (sec.run === run && sec.q.length) {
+      const x = sec.q.shift(), awake = sec.st === 'listen' && x.start >= sec.from;   // (begun before it listened to you: only its name counts)
+      if (awake) { sec.writing = true; secDraw(); }
+      let r; try { r = await api('/api/secretary/hear', { audio: secWav(x.blocks, x.rate), awake }); } catch (e) { r = { ok: false, data: {} }; }
+      if (sec.run !== run) return;
+      sec.writing = false; const t = String((r.data && r.data.text) || '').trim(), words = /[\p{L}\p{N}]/u.test(t.replace(/[嗯呃啊喔哦欸唉]/g, ''));
+      if (!r.ok) {
+        // heard and not written out: said where you look; waiting for its name, only when it goes on (the board stopped)
+        if (awake || (r.data && r.data.called)) { secWake(true, x.end); sec.note = '沒聽清楚（' + ((r.data && r.data.error) || '看板沒有回應') + '），再說一次'; } else if (++sec.fails === 5) return secStop('小秘書聽不到了：' + ((r.data && r.data.error) || '看板沒有回應'));
+        secDraw(); continue;
+      }
+      sec.fails = 0;
+      if (awake) { if (sec.st !== 'listen') continue; if (words) secAsk(t); else secNap(); }
+      else if (r.data.called) { secWake(words, x.end); if (words) secAsk(t); }
+    }
+  } finally { if (sec.run === run) { sec.busy = false; secDraw(); } }
+}
+/* called; what you say, its answer */
+const secHush = () => { clearTimeout(sec.watch); sec.lines = []; sec.uttering = null; if (window.speechSynthesis) speechSynthesis.cancel(); };
+// from: the block it listens to you from - right after its name, when called by it: you may have gone on already
+function secWake(quietly, from) {
+  if (sec.st === 'speak') sec.tell = 0; else secRead();   // (broken in on while it told you something: told again later)
+  // pressed while it reads: its own voice dies away first, and only then does it say it listens (the chime, 「我在，請說」)
+  if (sec.st === 'speak' && from === undefined) { sec.turn++; secHush(); sec.shown = false; sec.heard = sec.reply = sec.note = ''; sec.ask = 0; secDraw(); return secListen(!quietly); }
+  // (pressed while it listens to you already: what you are saying goes on)
+  const was = sec.st === 'listen'; sec.turn++; secHush(); sec.st = 'listen'; sec.fresh = from === undefined && !was; if (!was || from !== undefined) sec.from = from === undefined ? sec.n : from;
+  sec.shown = false; sec.heard = sec.reply = sec.note = ''; sec.ask = 0;
+  sec.cue = !quietly && !sec.fresh; secNap(); secDraw();   // (the ear chimes, once it listens)
+}
+// You pressed, and it listens now: the chime (220 ms), and you from its end on - it is not to hear its own chime
+function secHello() { secChime(); sec.from = sec.n + Math.ceil(220 / sec.ms); secDraw(); }
+function secChime() { const ac = sec.ac; if (!ac || ac.state !== 'running') return; try { [660, 880].forEach((f, i) => { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * 0.09; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.08, t + 0.01); g.gain.linearRampToValueAtTime(0, t + 0.12); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.13); }); } catch (e) {} }
+// Nothing more said: it waits for its name again (longer when it asked you something)
+function secNap() {
+  clearTimeout(sec.napT); const turn = sec.turn;
+  const look = () => { if (sec.st !== 'listen' || sec.turn !== turn) return; if (sec.talking || sec.skipping || sec.writing || sec.busy) { sec.napT = setTimeout(look, 1500); return; } secRest(true); };
+  sec.napT = setTimeout(look, sec.ask ? 20000 : 9000);
+}
+// what it told by itself and did not read to its end is no question to you: a 「好」 is not for it (what you asked for
+// yourself is on the screen you asked from, all of it)
+function secUnheard() { if (sec.tell && sec.ask) { sec.ask = 0; sec.note = '沒有唸完，說「好」不會核准。要核准請到那個對話按'; } }
+// what it told by itself has got to you: read to its end, or put away by you
+function secRead() { const id = sec.tell; sec.tell = 0; if (id) api('/api/secretary/news', { read: id }).catch(() => {}); }
+// left: by itself, not by you. The panel stays, no longer listening, while a mouse is on it (you are reading), and with
+// something it told that could not be read aloud, until you put it away
+function secRest(left) {
+  const by = left !== true; if (by) secRead();
+  sec.turn++; secHush(); if (sec.st !== 'off') sec.st = 'wait'; sec.ask = 0; clearTimeout(sec.napT);
+  sec.shown = !by && !!sec.reply && (!!sec.tell || (matchMedia('(hover: hover)').matches && !!document.querySelector('.sec-panel:hover')) || !!document.querySelector('.sec-panel :focus-visible')); if (!sec.shown) sec.heard = sec.reply = sec.note = ''; secDraw();
+}
+async function secAsk(text) {
+  clearTimeout(sec.napT); const turn = ++sec.turn, ask = sec.ask; secRead();
+  if (/^(好了?|那)?[，,]?(沒事了?|沒有了|再見|掰掰|拜拜|謝謝你?|先這樣|結束|不用了?)[。.！!]*$/.test(text) && !ask) return secRest();
+  sec.ask = 0; sec.heard = text; sec.reply = sec.note = ''; sec.st = 'think'; secDraw();
+  let r; try { r = await api('/api/secretary/talk', { text, ask }); } catch (e) { r = { ok: false, data: {} }; }
+  if (sec.turn !== turn) return;
+  if (!r.ok) { const why = (r.data && r.data.error) || '看板沒有回應'; r = { data: { reply: '這句沒處理到：' + why, speak: '這句沒處理到。' } }; }
+  sec.reply = r.data.reply; sec.ask = r.data.ask || 0; secSpeak(r.data.speak || r.data.reply);
+}
+/* its voice; then it listens */
+// (a moment before it listens: the end of its own voice in the room, which is not yours. Broken in on, it is cut off at once:
+// what is heard in the last 200 ms of that moment is you)
+function secListen(chime) { const turn = sec.turn; setTimeout(() => { if (sec.turn !== turn || sec.st !== 'speak') return; sec.st = 'listen'; sec.from = sec.n - (chime ? Math.floor(200 / sec.ms) : 0); sec.cue = !!chime; secNap(); secDraw(); }, 350); }
+function secSpeak(text) {
+  const turn = sec.turn, sy = window.speechSynthesis; sec.st = 'speak'; secHush(); secDraw();
+  const lines = []; for (const x of String(text).match(/[^。！？!?；\n]+[。！？!?；]*/g) || []) for (let t = x.trim(); t; t = t.slice(100)) lines.push(t.slice(0, 100));   // (a voice over the network stops after some fifteen seconds)
+  sec.lines = lines; let aloud = true;
+  const done = () => { if (aloud) secRead(); else secUnheard(); secListen(); };
+  const next = () => {
+    if (sec.turn !== turn || sec.st !== 'speak' || sec.lines !== lines) return;
+    const t = lines.shift(), v = secVoice(); if (t && (!sy || !v)) aloud = false; if (!t || !aloud) return done();
+    const u = new SpeechSynthesisUtterance(t), rate = Number(secKept('rate', '1')) || 1; u.voice = v; u.lang = v.lang; u.rate = rate; sec.uttering = u;
+    const over = () => { if (sec.uttering !== u) return; sec.uttering = null; clearTimeout(sec.watch); next(); };
+    u.onend = over; u.onerror = () => { if (sec.uttering === u) aloud = false; over(); }; clearTimeout(sec.watch); sec.watch = setTimeout(() => { if (sec.uttering === u) { aloud = false; sy.cancel(); over(); } }, 6000 + t.length * 450 / rate);   // (one that never says it is done)
+    sy.speak(u);
+  };
+  next();
+}
+// Something it tells you by itself (what it handed out is done, or waits for your yes): when nothing else is going on
+async function secNews() {
+  const run = sec.run; let r; try { r = await api('/api/secretary/news', { page: sec.page }); } catch (e) { return; }
+  if (sec.run !== run || !r.ok) return;
+  if (r.data.ear === 'off' || r.data.ear === 'none') return secStop('小秘書聽不到了：' + (r.data.why || '聽名字的程式不見了'));
+  const x = (r.data.news || [])[0]; if (!x || sec.st !== 'wait' || sec.busy || sec.tell || voice.state) return;
+  const turn = ++sec.turn; sec.st = 'think'; sec.shown = false; sec.heard = sec.reply = sec.note = ''; secDraw();
+  try { r = await api('/api/secretary/news', { open: x.id }); } catch (e) { r = { ok: false }; }
+  if (sec.run !== run || sec.turn !== turn) return; const n = r.ok && r.data.opened; if (!n) return secRest(true);
+  sec.tell = n.id; sec.reply = n.text; sec.ask = n.ask || 0; secChime(); secSpeak(n.speak);
+}
+/* what you see: its button, and while it is awake a panel over the page */
+function secNow() {
+  if (sec.st === 'wait') return ['wait', '要再問，說「嘿，小秘書」'];
+  if (sec.st === 'listen') return sec.fresh || sec.cue ? ['listen', '…'] : sec.skipping ? ['listen', '等這句講完…'] : sec.writing ? ['think', '聽到了…'] : sec.talking ? ['hear', '聽你說…'] : ['listen', sec.ask ? '說「好」或「不要」' : sec.reply ? '還有嗎？直接說' : '我在，請說'];
+  return sec.st === 'think' ? ['think', '我看一下…'] : sec.reply ? ['speak', '說「嘿，小秘書」可以打斷我'] : ['listen', '…'];   // (no answer: just broken in on, not listening yet)
+}
+function secDraw() {
+  const b = $('secBtn'), on = sec.st !== 'off' && sec.st !== 'on', deaf = on && sec.ac && sec.ac.state === 'suspended';
+  if (b) { b.classList.toggle('on', on); b.title = deaf ? '小秘書：點一下畫面，它才開始聽' : on ? '小秘書在聽：說「嘿，小秘書」，或按這裡直接說' : '小秘書：用說的問看板的狀況、交代事情'; b.setAttribute('aria-label', b.title); }
+  const awake = sec.st === 'listen' || sec.st === 'think' || sec.st === 'speak' || sec.shown; let p = sec.panel;
+  if (!awake) { if (p) { p.remove(); sec.panel = null; } return; }
+  if (!p) {
+    p = sec.panel = el('div', 'sec-panel'); p.setAttribute('role', 'region'); p.setAttribute('aria-label', '小秘書');
+    const top = el('div', 'sec-top'), orb = el('span', 'sec-orb'), st = el('div', 'sec-st'), acts = el('div', 'sec-acts'); st.setAttribute('role', 'status'); orb.setAttribute('aria-hidden', 'true'); for (let i = 0; i < 4; i++) orb.append(el('i'));
+    const add = (cls, t, go) => { const x = el('button', 'btn ' + cls, t); x.type = 'button'; x.addEventListener('click', () => { x.blur(); go(); }); acts.append(x); };
+    add('sec-hush', '別唸了', () => { secUnheard(); secRead(); sec.turn++; secHush(); secListen(); }); add('sec-rest', '沒事了', () => secRest()); add('sec-off', '關掉', () => secStop('小秘書關掉了，不再聽', true));
+    top.append(orb, st, acts); p.append(top, el('div', 'sec-heard'), el('div', 'sec-reply')); document.body.append(p);
+    for (const n of ['pointerleave', 'focusout']) p.addEventListener(n, (e) => { if (sec.shown && !sec.tell && !(e.type === 'focusout' && p.contains(e.relatedTarget))) secRest(); });
+  }
+  const [look, words] = secNow(), q = (c) => p.querySelector(c), put = (c, t) => { const x = q(c); if (x.textContent !== t) x.textContent = t; x.hidden = !t; };
+  p.dataset.look = look; put('.sec-st', words); put('.sec-heard', sec.note || (sec.heard ? '你：' + sec.heard : '')); put('.sec-reply', sec.reply); q('.sec-hush').hidden = sec.st !== 'speak' || !sec.reply;
+}
+// the part of 設定: what it is, 安裝, on or off, its voice
+async function secSettings(box) {
+  const draw = async () => {
+    let r; try { r = await api('/api/secretary/news', { peek: true }); } catch (e) { r = { ok: false, data: {} }; } if (!box.isConnected) return;
+    box.textContent = ''; const line = () => { const l = el('div', 'line'); box.append(l); return l; };
+    if (!r.ok) return box.append(el('p', 'hint', r.status === 404 ? '看板還是舊的程式，重開後才有小秘書。' : '看板沒有回應'));
+    if (r.data.ear === 'none') {
+      if (r.data.why) box.append(el('p', 'hint', '上次沒裝成：' + r.data.why));
+      const b = el('button', 'btn primary', '安裝（下載約 45 MB）'); b.type = 'button'; line().append(b); box.append(el('p', 'hint', '裝在看板自己的資料夾，佔約 130 MB。第一次喊它時，另外會下載把話轉成字的模型，約 0.5 GB。'));
+      b.addEventListener('click', async () => { b.disabled = true; const x = await api('/api/secretary/install', {}); if (!x.ok) { b.disabled = false; return say((x.data && x.data.error) || '裝不了', true); } draw(); }); return;
+    }
+    if (r.data.ear === 'installing') { box.append(el('p', 'hint', '安裝中，約一分鐘…')); return setTimeout(draw, 2000); }
+    const l = line(), b = el('button', 'btn' + (sec.st === 'off' ? ' primary' : ''), sec.st === 'off' ? '打開小秘書' : '關掉小秘書'); if (r.data.why) box.append(el('p', 'hint', '上次停掉的原因：' + r.data.why)); b.type = 'button'; l.append(b);
+    b.addEventListener('click', async () => { if (sec.st === 'off') await secStart(true); else secStop('小秘書關掉了，不再聽', true); draw(); });
+    const pick = (name, list, now, key) => { const s = el('select'); s.setAttribute('aria-label', '小秘書的' + name); s.style.maxWidth = '100%'; for (const [v, t] of list) { const o = el('option', '', t); o.value = v; o.selected = v === now; s.append(o); } s.addEventListener('change', () => { secKeep(key, s.value); const v = secVoice(); if (v && sec.st !== 'speak') { const u = new SpeechSynthesisUtterance('這是我的聲音。'); u.voice = v; u.lang = v.lang; u.rate = Number(secKept('rate', '1')) || 1; speechSynthesis.speak(u); } }); l.append(s); };
+    const vs = secVoices(), v = secVoice(); if (vs.length) { pick('聲音', [['none', '不唸，只寫在畫面上']].concat(vs.map((x) => [x.voiceURI, x.name.replace(/^Microsoft /, '').replace(/ Online \(Natural\)/, '（自然）') + (x.localService ? '' : '（線上）')])), v ? v.voiceURI : 'none', 'voice'); pick('語速', SEC_RATES, secKept('rate', '1'), 'rate'); if (vs.some((x) => !x.localService)) box.append(el('p', 'hint', '標「線上」的聲音，要唸的文字會送到提供聲音的廠商。不選就只用這台裝置自己的聲音。')); }
+    else box.append(el('p', 'hint', '這個瀏覽器沒有中文的聲音，回答只會寫在畫面上。'));
+  };
+  await draw();
+}
+if (window.speechSynthesis) speechSynthesis.getVoices();   // (they come a moment after they are first asked for)
+
 // The mic on every box you type words in (asked 2026-12-04 and again 2026-12-08: 「每一個輸入框都應該要有一個麥克風」):
 // one mic for all of them, at the box's corner while the pointer is on the box or it has the caret - not put by hand into
 // each form, so a box added later has it too. The conversation's box and a question card's 其他 box keep their own.
@@ -13687,7 +13975,7 @@ function drawFoot() {
     if (voiceBusy(s.sessionId)) return say(voice.state === 'tidying' ? voiceWait() + '，好了再送' : '還在聽寫，先再按一次麥克風結束', true);
     const text = ta.value;
     // a command that does not work here is not sent: /doctor never answers and leaves the conversation stuck (2026-11-21)
-    if (isVoiceCmd(text, s.sessionId)) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); return voiceStart(s); }
+    if (isVoiceCmd(text, s.sessionId)) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); return void secStart(true); }
     const cmd0 = /^\/(\S+)/.exec(text.trim());
     if (cmd0 && NOT_ON_BOARD.has(cmd0[1].toLowerCase())) return say('/' + cmd0[1] + ' 在看板裡不能用（' + NOT_ON_BOARD.get(cmd0[1].toLowerCase()) + '）' + (REMOTE ? '，要在看板那台電腦的終端機用' : '。可以按上面的「移到終端機」到終端機用它'), true);
     const q = carry.get(s.sessionId);
@@ -13816,7 +14104,7 @@ function drawFoot() {
     const w = cmdAt(ta.value, ta.selectionStart), at = w ? w.at : 0;
     const end = at + cmdEnd(at ? ta.value.slice(at).split(/\n/)[0] : ta.value, ta.selectionStart - at, ((cmdCache.get(s.sessionId) || {}).commands || []).concat(BOARD_OWN)), put = '/' + c.name + ' ';
     // the board's own: done here, nothing to send - the word taken out, what is written around it kept
-    if (c.board) { ta.focus(); ta.setRangeText('', at, end, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); return voiceStart(s); }
+    if (c.board) { ta.focus(); ta.setRangeText('', at, end, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); return void secStart(true); }
     ta.focus(); ta.setSelectionRange(at, end);
     // put in as typing is, so Ctrl+Z takes it back
     let typed = false; try { typed = document.execCommand('insertText', false, put); } catch (e) {}
@@ -14122,7 +14410,7 @@ const NOT_ON_BOARD = new Map([['doctor', '它在看板裡不會回應，對話�
 // /voice is the terminal's own dictation: Claude Code does not have it in the board's conversations. Here it presses the
 // box's mic, whoever runs the conversation (asked 2026-12-29: typed, it said 沒有符合的指令). A command or skill of yours
 // with that name goes first (not on the first page: no list of commands is known there).
-const BOARD_OWN = [{ name: 'voice', board: true, description: '語音輸入：開始聽你說，說完再按一次麥克風（跟按輸入框的麥克風一樣）' }];
+const BOARD_OWN = [{ name: 'voice', board: true, description: '小秘書：用說的問看板的狀況、交代事情。開著時說「嘿，小秘書」就醒' }];
 function isVoiceCmd(text, sid) { return /^\/voice$/i.test(String(text || '').trim()) && !((cmdCache.get(sid) || {}).commands || []).some((c) => c.name.toLowerCase() === 'voice'); }
 // The command the caret is in: {at: where its "/" is, q: what is typed of it}. At the start of the message any of it, "/" alone
 // too; within it after a space or a mark (in "前端/UI", a path or an address it is not one), with a letter after it.
@@ -18290,6 +18578,7 @@ function voiceUnread() {
 }
 function unsavedWork() {
   if (pending.size) return true;                                    // an approval or a question form is open
+  if (sec.st === 'listen' || sec.st === 'think' || sec.st === 'speak') return true;   // 小秘書 is in the middle of it (waiting for its name, it comes back by itself)
   if (voice.state) return true;                                     // the mic listening, or its words being tidied: reloading ended it unseen and kept only the part in the box (2026-12-24)
   if (voiceUnread()) return true;
   if (heldAnywhere()) return true;                                  // pictures, files, words put aside: of any conversation, on this page alone
@@ -19218,6 +19507,9 @@ async function poll() {
   }
 }
 
+$('secBtn').addEventListener('click', () => { secStart(true); });
+// (on when this page was last here: it waits for its name again, if the microphone is already allowed)
+if (secKept('on', '') === '1' && navigator.permissions) navigator.permissions.query({ name: 'microphone' }).then((x) => { if (x.state === 'granted') secStart(false); }).catch(() => {});
 $('newBtn').addEventListener('click', () => drawHome());   // (the 新對話 page is gone: the first page is a new conversation)
 navSetup();
 navRoller();

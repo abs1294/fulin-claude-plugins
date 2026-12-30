@@ -50,11 +50,11 @@ const JOB_MAX = 20, JOB_KEEP_MS = 3 * 86400000;
 // the board never disagree on whether a card can be approved.
 const cardScopes = (p) => (Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : null);
 const lineCanApprove = (p) => { const sc = cardScopes(p); return !sc || sc.some((s) => s.id === 'once'); };
-const cardText = (p) => {
+const cardText = (p, cannot = 'LINE 不能核准') => {
   const sc = cardScopes(p), noAllow = !!sc && !sc.length, noOnce = !lineCanApprove(p);
   return [p.tool, p.where ? '在 ' + p.where : '', ...(Array.isArray(p.notes) ? p.notes : []),
     noAllow ? '注意：這一家沒有提供可核准的選項，這一步只能拒絕。'
-      : noOnce ? '注意：這張卡沒有「只核准這一次」的選項，LINE 不能核准，要到看板上選。' : '', p.text].filter(Boolean).join('\n');
+      : noOnce ? '注意：這張卡沒有「只核准這一次」的選項，' + cannot + '，要到看板上選。' : '', p.text].filter(Boolean).join('\n');
 };
 const CLAIM_TRIES = 5;           // wrong messages a claim code survives
 // Pictures you send (asked 2026-11-20: 「LINE小秘書吃得了圖片嗎」 - both: it looks at them, and hands them on to a
@@ -186,6 +186,7 @@ class Secretary {
     this.now = o.now || (() => Date.now());
     this.stateFile = o.stateFile || STATE;
     this.boardUrl = o.boardUrl || '';
+    this.words = { say: '回', cannot: 'LINE 不能核准' };   // how a yes is given here (lib/voicesec.js has its own)
     this.claim = o.claim;                    // (tests) instead of writing line.json
     this.misses = { code: '', n: 0 };        // wrong messages against the open claim code
     this.reload = o.reload;                  // -> the settings read again (while no one is bound yet)
@@ -349,7 +350,7 @@ class Secretary {
     if ((snap.places || []).length) L.push('', '可以開對話的資料夾：', ...snap.places.map((f) => '・' + f.cwd + (f.root ? '（工作區根目錄）' : f.titles.length ? ' 做過：' + f.titles.join('、') : '')));
     if (snap.asks.length) {
       L.push('', '等他核准的請求：');
-      for (const { s, p } of snap.asks) L.push('・對話 #' + s.n + ' 的請求 ' + p.requestId + '：' + (p.questions ? '問了他問題（' + p.questions.map((q) => cut(q.question, 60)).join('／') + '），要在看板上回答' : cut(cardText(p), 200)));
+      for (const { s, p } of snap.asks) L.push('・對話 #' + s.n + ' 的請求 ' + p.requestId + '：' + (p.questions ? '問了他問題（' + p.questions.map((q) => cut(q.question, 60)).join('／') + '），要在看板上回答' : cut(cardText(p, this.words.cannot), 200)));
     }
     return L.join('\n');
   }
@@ -393,8 +394,8 @@ class Secretary {
       if (!s || !q) return { error: '找不到那個等你核准的請求（可能已經處理掉了）' };
       if (q.p.questions) return { error: '這是它問你的問題，要選答案，請到看板上回答' + (this.boardUrl ? '：' + this.boardUrl : '') };
       // one LINE cannot approve is not offered as 核准 only to be refused by the board (review 2026-12-22)
-      if (a.allow === true && !lineCanApprove(q.p)) return { error: '這張卡 LINE 不能核准（沒有「只核准這一次」的選項），要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕可以跟我說' };
-      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准（只核准這一次）' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(cardText(q.p), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
+      if (a.allow === true && !lineCanApprove(q.p)) return { error: '這張卡 ' + this.words.cannot + '（沒有「只核准這一次」的選項），要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕可以跟我說' };
+      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准（只核准這一次）' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(cardText(q.p, this.words.cannot), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
     }
     return { error: '不認得的動作' };
   }
@@ -444,17 +445,17 @@ class Secretary {
         for (const p of await this.pendingOf(j.sid)) {
           if (j.told.includes(p.requestId)) continue;
           if (p.questions) { if (await told('「' + j.title + '」有問題要問你：\n' + p.questions.map((q) => '・' + q.question + (Array.isArray(q.options) ? '（' + q.options.map((o) => o.label || o).join('／') + '）' : '')).join('\n') + '\n要在看板上回答' + (this.boardUrl ? '：' + this.boardUrl : ''))) { j.told.push(p.requestId); this.save(); } else break; continue; }
-          const act = { type: 'answer', sid: j.sid, requestId: p.requestId, allow: true, job: true, lineCan: lineCanApprove(p), say: cut(cardText(p), 3000), at: this.now() };   // (no = refused, not left waiting)
+          const act = { type: 'answer', sid: j.sid, requestId: p.requestId, allow: true, job: true, lineCan: lineCanApprove(p), say: cut(cardText(p, this.words.cannot), 3000), at: this.now() };   // (no = refused, not left waiting)
           // one question at a time: something else already waits for your yes - told without taking its place
-          const free = !this.state.pending || this.now() - this.state.pending.at >= ASK_MS; 
+          const free = this.free();
           // asked first, then waiting for your yes: one you were never shown is not what a "yes" to something else says yes to
           // named by its number when it has one, else by its title - never a bare 「#」 (review 2026-12-22)
           const num = (this.state.nums || {})[j.sid], ref = num ? '#' + num : '「' + j.title + '」';
           if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (act.lineCan
-            ? (free ? '\n\n回「好」核准這一次，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 ' + ref + '」。')
+            ? (free ? '\n\n' + this.words.say + '「好」核准這一次，' + this.words.say + '「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 ' + ref + '」。')
             // one LINE cannot approve: say only what LINE can do with it (review 2026-12-22)
-            : (free ? '\n\n要拒絕就回「不要」（10 分鐘內有效）。' : '\n\n你前一件還沒回，這件要拒絕請跟我說「拒絕 ' + ref + '」。')))) break;
-          j.told.push(p.requestId); if (free) this.state.pending = Object.assign(act, { at: this.now() }); this.save();
+            : (free ? '\n\n要拒絕就' + this.words.say + '「不要」（10 分鐘內有效）。' : '\n\n你前一件還沒回，這件要拒絕請跟我說「拒絕 ' + ref + '」。')))) break;
+          j.told.push(p.requestId); if (free) this.hold(act); this.save();
         }
         continue;
       }
@@ -468,6 +469,9 @@ class Secretary {
       if (await told(j.said)) { j.open = false; delete j.said; delete j.saidOf; this.save(); }
     }
   }
+  // nothing waits for your yes; one asked of you just now does (lib/voicesec.js: only once it has been read aloud)
+  free() { return !this.state.pending || this.now() - this.state.pending.at >= ASK_MS; }
+  hold(act) { this.state.pending = Object.assign(act, { at: this.now() }); }
   // what came after the words handed out, up to the next turn of yours (what you add while it works is part of the same one; you may have gone on in it yourself: what it
   // answered to that is not what came of this); those words not found: after the last thing said
   replyTo(items, text) {
@@ -508,7 +512,7 @@ class Secretary {
     if (p && this.now() - p.at < ASK_MS) {
       if (/^(好|好的|好啊|ok|okay|yes|y|是|確定|執行|可以|做吧|go)[!！。.～~]*$/i.test(t)) {
         // a card LINE cannot approve stays waiting for a 不要 or the board (review 2026-12-22)
-        if (p.type === 'answer' && p.allow && p.lineCan === false) return '這張卡 LINE 不能核准，要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕就回「不要」。';
+        if (p.type === 'answer' && p.allow && p.lineCan === false) return '這張卡 ' + this.words.cannot + '，要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕就' + this.words.say + '「不要」。';
         this.state.pending = null; this.save(); return await this.act(p);
       }
       if (/^(不要|不用|取消|算了|no|n|不|先不要|別)[!！。.～~]*$/i.test(t)) { this.state.pending = null; this.save(); if (p.job) return await this.act(Object.assign({}, p, { allow: false })); return '好，取消了，沒有動任何東西。'; }
@@ -534,13 +538,16 @@ class Secretary {
     if (!plan) return r.reply;
     if (plan.error) return (r.reply ? r.reply + '\n\n' : '') + '（沒辦法做：' + plan.error + '）';
     this.state.pending = Object.assign(plan, { at: this.now() }); this.save();
-    return (r.reply ? r.reply + '\n\n' : '') + '要我這樣做嗎？\n' + plan.say + '\n\n回「好」就執行，回「不要」取消（10 分鐘內有效）。';
+    return (r.reply ? r.reply + '\n\n' : '') + '要我這樣做嗎？\n' + plan.say + '\n\n' + this.words.say + '「好」就執行，' + this.words.say + '「不要」取消（10 分鐘內有效）。';
   }
   async model(snap, t, extra) {
     // the pictures you sent lately go with it, so it can look at them (a file that cannot be read is left out)
     const imgs = []; for (const x of this.recentImages()) { try { imgs.push(this.imagesData([x])[0]); } catch (e) {} }
     const note = imgs.length ? '他最近傳了 ' + imgs.length + ' 張圖，附在這則訊息裡（依序是' + imgs.map((x, i) => '圖' + (i + 1)).join('、') + '）。他現在說的話可能是針對這些圖。' : '';
     const r = await this.ask(SYSTEM, this.prompt(snap, t, [extra, note].filter(Boolean).join('\n\n')), imgs);
+    // (the plan used up is said as it is, with when it is back: 「想不出來」 told you nothing - seen 2026-12-30)
+    const lim = /hit your .*limit|usage limit|out of usage credits/i.test(r.error || '') ? (/resets? ([^·\n(]+)/i.exec(r.error) || ['', '']) : null;
+    if (!r.ok && lim) throw new Error('Claude 的額度用完了' + (lim[1].trim() ? '，' + lim[1].trim() + ' 恢復' : ''));
     if (!r.ok) throw new Error('小秘書想不出來：' + zhErr(r.error, '想不出來，稍後再試'));
     const o = firstObject(r.text);
     if (!o || typeof o.reply !== 'string') return { reply: cut(r.text, 2000) || '（沒有回答）', action: null };
@@ -673,4 +680,4 @@ function pushError(r) {
   return 'LINE 沒有收下：' + why + '（回覆碼 ' + status + '）';
 }
 
-module.exports = { connected, push, _pushError: pushError, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };
+module.exports = { connected, push, _pushError: pushError, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, ASK_MS, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };

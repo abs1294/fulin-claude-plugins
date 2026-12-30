@@ -1,0 +1,107 @@
+'use strict';
+// The secretary you call by name (asked 2026-12-30: 「類似嘿 Siri 這樣子，直接把你叫醒，然後問你一些狀況…就跟你做 LINE
+// 秘書是一樣的」): you say 「嘿，小秘書」 to the board's page and ask about everything on the board, or hand something out.
+//
+// Its mind is the LINE secretary's (lib/line.js Secretary): the same view of the board, the same things it can do, and
+// the same rule - what changes something is done only after your yes. Its memory is its own (voice-state.json): a yes
+// said here is never a yes to something asked in LINE, and it works without LINE set up.
+//
+// Its ears are on this computer (server.js /api/secretary/hear): a keyword spotter waits for the name (lib/nameear.js),
+// and only what is said once it is called is written out, by Whisper. What is said in the room meanwhile never leaves this
+// computer and is not kept.
+const os = require('os'), path = require('path');
+const Line = require('./line');
+
+const STATE = path.join(os.homedir(), '.claude', 'session-board', 'voice-state.json');
+const NAME = '小秘書';
+const NEWS_MS = 12 * 3600000, NEWS_MAX = 20;
+const SPOKEN = 220;   // about 45 seconds read out; the rest is on the screen
+
+// Is its name called, and what is said after it. The name as Whisper hears it, too (小蜜書, 小祕書). With a 嘿 it may come
+// anywhere; without one only at the beginning - 「那個小秘書壞了」 is about it, not to it.
+const CALLED = '小\\s*[秘祕蜜密咪米泌]\\s*[書书]';
+const HEY = '(?:嘿+|嗨|黑|欸|誒|诶|哎|喂|hey|hi)';
+function called(text) {
+  const t = String(text || ''), m = new RegExp(HEY + '[\\s,，、。.!！]*' + CALLED, 'i').exec(t) || new RegExp('^[\\s,，、。.!！]*' + CALLED, 'i').exec(t);
+  return m ? { rest: t.slice(m.index + m[0].length).replace(/^[\s,，、。.!！?？]+/, '').trim() } : null;
+}
+// A yes or a no as it is said aloud, in the words the secretary's own check knows (lib/line.js think)
+function answer(text) {
+  const t = String(text || '').replace(/[\s,，、。.!！~～]+/g, '');
+  if (/^(好+|好的|好啊|好喔|好哦|好吧|對|對啊|是|是的|可以|可以啊|沒問題|確定|執行|做吧|就這樣做?|好就這樣做?|好你做吧|好執行|OK|okay|yes)$/i.test(t)) return '好';
+  if (/^(不+|不要|不用|不用了|不要了|先不要|先不用|取消|算了|不行|不可以|別|no)$/i.test(t)) return '不要';
+  return String(text || '').trim();
+}
+// What is read aloud of an answer: no numbers, marks, paths or addresses, and not all of a long one
+function spoken(reply) {
+  let t = String(reply || '').replace(/（10 分鐘內有效[^）]*）/g, '')
+    .replace(/https?:\/\/[^\s）)」]+/g, '').replace(/#\d+\s*/g, '')
+    // (a path is said by its last part - only what is surely one: 「12/30 先別刪/先停」 is not, and lost its first half - review 2026-12-30)
+    .replace(/[A-Za-z]:[\\/](?:[^\\/\s「」（），。：]+[\\/])*/g, '').replace(/[\\/]?(?:[\w.@~-]+[\\/]){2,}(?=[^\\/\s「」（），。：]*\.[A-Za-z]\w{0,4}(?!\w))/g, '')
+    .replace(new RegExp(CALLED, 'g'), '我').replace(/[*_`~#>|]+/g, '').replace(/\p{Extended_Pictographic}|\uFE0F/gu, '')
+    .split(/\n+/).map((x) => x.replace(/^[\s・•\-]+/, '').trim()).filter(Boolean).map((x) => (/[。！？!?：:，,；;]$/.test(x) ? x : x + '。')).join('');
+  if (t.length <= SPOKEN) return t;
+  const ask = /(說「好」[^。]*。)$/.exec(t), room = SPOKEN - (ask ? ask[1].length : 0) - 10;
+  const head = t.slice(0, room), k = Math.max(...['。', '！', '？', '；'].map((c) => head.lastIndexOf(c)));
+  return (k > 40 ? head.slice(0, k + 1) : head + '…') + '其他的寫在畫面上。' + (ask ? ask[1] : '');
+}
+const ALOUD = [
+  '【這次他是用說的，你的 reply 會唸給他聽】',
+  '- 他的話由語音辨識轉成，可能有同音錯字，照上下文理解；真的聽不懂就問一句。',
+  '- reply 用口語，兩三句內講完，先講結論。提到對話只說標題，不說 #編號；不用條列符號、括號、網址、完整路徑。',
+  '- 問「有哪些」時先說總數，再講最要緊的兩三個，問他要不要聽其他的。',
+  '- 不要提到 LINE；交代出去的事做完，會用說的告訴他。',
+].join('\n');
+
+class VoiceSecretary extends Line.Secretary {
+  constructor(o = {}) {
+    super(Object.assign({ config: {}, stateFile: STATE }, o, { line: async () => ({ status: 200, json: {} }) }));
+    if (!Array.isArray(this.state.news)) this.state.news = [];
+    if (!this.state.asks || typeof this.state.asks !== 'object') this.state.asks = {};
+    this.state.pending = null;
+    this.words = { say: '說', cannot: '不能用說的核准' };   // (put in as it is written, never changed in it afterwards: what is to be sent is shown as it goes out - review 2026-12-30)
+  }
+  // what the one it is made from would send to LINE by itself (something handed out is done, or waits for a yes): kept
+  // until the page has read it aloud
+  async say(text) {
+    this.state.newsId = (this.state.newsId || 0) + 1;
+    this.state.news = this.news().concat([{ id: this.state.newsId, text: String(text), speak: spoken(text), at: this.now() }]).slice(-NEWS_MAX); this.save();
+    return { status: 200, json: {} };
+  }
+  // An approval something handed out waits for goes with its own words, and becomes what a 「好」 answers only when the page
+  // reads them to you (open). Put there as soon as it was found, a 「好」 to another question approved what you had never
+  // been told (review 2026-12-30)
+  free() { return true; }
+  hold(act) { const n = this.state.news[this.state.news.length - 1]; if (n) n.act = act; }
+  open(id) {
+    const n = this.news().find((x) => x.id === id); if (!n) return null;
+    return { id: n.id, text: n.text, speak: n.speak, ask: this.keep(n.act && Object.assign({}, n.act, { at: this.now() })) };
+  }
+  // Each thing that waits for your yes is kept by itself, under a number; the page gives back the number of what it has just
+  // read to you, and that one alone is what a 「好」 is for. Put away, broken in on, asked on another device: the number is
+  // not given, and nothing is done. (One place for all of them let one device's yes reach what another was told - review 2026-12-30)
+  keep(act) {
+    const l = this.state.asks; for (const k of Object.keys(l)) if (this.now() - l[k].at >= Line.ASK_MS) delete l[k];
+    let id = 0; if (act) { id = this.state.askId = (this.state.askId || 0) + 1; l[id] = act; } this.save(); return id;
+  }
+  news(read) {
+    const was = this.state.news.length;
+    this.state.news = this.state.news.filter((x) => this.now() - x.at < NEWS_MS && x.id !== read);
+    if (this.state.news.length !== was) this.save();
+    return this.state.news;
+  }
+  model(snap, t, extra) { return super.model(snap, t, [extra, ALOUD].filter(Boolean).join('\n\n')); }
+  // what you said -> { reply, speak, ask }; ask: the number of what waits for your yes, 0: nothing does. One at a time, with what it looks after (follow)
+  talk(text, ask) {
+    const at = this.now(), t = answer(String(text || '').slice(0, 2000));
+    const go = async () => {
+      this.state.pending = this.state.asks[ask] || null; delete this.state.asks[ask]; this.save();
+      let out; try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + (/[\u4e00-\u9fff]/.test(String(e.message)) ? e.message : '這次沒有處理成功，稍後再試') + '。'; }
+      this.remember('me', t); this.remember('you', out);
+      const p = this.state.pending; this.state.pending = null; return { reply: out, speak: spoken(out), ask: this.keep(p) };
+    };
+    const r = this.queue.then(go); this.queue = r.catch(() => {}); return r;
+  }
+}
+
+module.exports = { VoiceSecretary, called, answer, spoken, NAME, STATE };

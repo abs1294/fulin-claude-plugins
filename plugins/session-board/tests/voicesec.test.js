@@ -1,0 +1,81 @@
+'use strict';
+const { tmpDir } = require('./_tmp');
+// The secretary called by name (lib/voicesec.js), with stand-ins for the board and the model
+const test = require('node:test'), assert = require('node:assert'), path = require('path');
+const V = require('../lib/voicesec');
+
+test('its name: called, or only spoken of', () => {
+  for (const [t, rest] of [['嘿，小秘書。', ''], ['黑 小秘書', ''], ['黑小秘書,現在有什麼在跑?', '現在有什麼在跑?'], ['小秘書,誰在等我回覆?', '誰在等我回覆?'], ['好啦。嘿，小蜜書，幫我看一下', '幫我看一下'], ['嗨小祕书', '']]) assert.deepStrictEqual(V.called(t), { rest }, t);
+  for (const t of ['', '今天中午要吃什麼?', '小書的日記很好看。', '那個小秘書壞了，要修', '我們公司的秘書很忙']) assert.strictEqual(V.called(t), null, t);
+});
+test('a yes and a no as they are said', () => {
+  for (const t of ['好。', '好，好', '對。', '可以啊', '就這樣做', 'OK.']) assert.strictEqual(V.answer(t), '好', t);
+  for (const t of ['不要。', '不用了', '先不要', '取消']) assert.strictEqual(V.answer(t), '不要', t);
+  for (const t of ['好像不對', '好，但是先跑測試', '不要刪掉它，改名就好', '可以幫我看一下嗎']) assert.strictEqual(V.answer(t), t);
+});
+test('read aloud: no numbers, paths, addresses; a long one cut, what it asks of you kept', () => {
+  assert.strictEqual(V.spoken('#12 「週報」做完了：\n・C:\\work\\a\\報告.docx\n・見 https://x.y/z'), '「週報」做完了：報告.docx。見。');
+  for (const t of ['12/30的報告不要/先別刪。', '完成 3/5 了。', '先停止/取消週報。']) assert.strictEqual(V.spoken(t), t, 'a slash is not a path');
+  assert.strictEqual(V.spoken('改了 plugins/session-board/server.js。'), '改了 server.js。'); assert.strictEqual(V.spoken('改了 /Users/me/a/b.js。'), '改了 b.js。');
+  const s = V.spoken('我打算交代它。\n\n要我這樣做嗎？\n送給 「週報」：\n' + '這是一段很長的交代。'.repeat(60) + '\n\n說「好」就執行，說「不要」取消（10 分鐘內有效）。');
+  assert.ok(s.length <= 240 && /其他的寫在畫面上。說「好」就執行，說「不要」取消。$/.test(s), s);
+  assert.ok(!/小秘書/.test(V.spoken('我是小秘書')), 'never says its own name: it would call itself');
+});
+const rig = (answers) => {
+  const calls = [], prompts = [], list = [{ sessionId: 's1', title: '週報', cwd: 'C:\\w', status: 'idle', owner: 'board', activeAt: 3, lastUser: 'x' }], items = [];
+  const board = async (m, p, b) => { calls.push([p.split('?')[0], b]); if (p === '/api/sessions') return { status: 200, json: { sessions: list } }; if (m === 'STREAM') return { events: [] }; if (p.startsWith('/api/messages')) return { status: 200, json: { items } }; return { status: 200, json: { ok: true, items: [] } }; };
+  const opts = { board, ask: async (sys, prompt) => { prompts.push(prompt); return { ok: true, text: answers.shift() }; }, stateFile: path.join(tmpDir('sb-voicesec-'), 'v.json') };
+  return { calls, prompts, list, items, opts, sec: new V.VoiceSecretary(opts) };
+};
+test('asked, handed out after a yes, told when done - and kept until it is read', async () => {
+  const g = rig(['{"reply":"有一個對話，週報閒著。","action":null}', '{"reply":"我請週報那個對話更新數字。","action":{"type":"send","n":1,"text":"更新數字"}}', '「週報」更新好了']);
+  const a = await g.sec.talk('現在有什麼在跑'); assert.deepStrictEqual(a, { reply: '有一個對話，週報閒著。', speak: '有一個對話，週報閒著。', ask: 0 });
+  assert.match(g.prompts[0], /唸給他聽/);
+  const b = await g.sec.talk('請週報更新數字'); assert.ok(b.ask); assert.match(b.speak, /說「好」就執行/); assert.ok(!g.calls.some((c) => c[0] === '/api/send'), 'nothing sent before the yes');
+  const c = await g.sec.talk('好。', b.ask); assert.strictEqual(c.ask, 0); assert.deepStrictEqual(g.calls.filter((x) => x[0] === '/api/send').map((x) => x[1].text), ['更新數字']);
+  g.list[0].status = 'busy'; await g.sec.follow(); g.list[0].status = 'idle'; g.items.push({ role: 'user', text: '更新數字' }, { role: 'assistant', text: '更新好了' }); await g.sec.follow();
+  const n = g.sec.news(); assert.strictEqual(n.length, 1); assert.match(n[0].speak, /更新好了/);
+  assert.strictEqual(new V.VoiceSecretary(g.opts).news().length, 1, 'kept over a restart'); assert.strictEqual(g.sec.news(n[0].id).length, 0);
+});
+test('a yes is only for what was just read to you', async () => {
+  const stop = '{"reply":"我停掉它。","action":{"type":"stop","n":1}}', none = '{"reply":"好什麼？","action":null}', did = (g) => g.calls.filter((c) => c[0] === '/api/stop').length;
+  for (const say of [(a) => [0], (a) => [undefined], (a) => [a.ask + 1]]) { const g = rig([stop, none, none]), a = await g.sec.talk('停掉週報'); await g.sec.talk('好', ...say(a)); assert.strictEqual(did(g), 0, 'put away, or another one'); }
+  const g = rig([stop, stop]), a = await g.sec.talk('停掉週報'), b = await g.sec.talk('停掉週報', a.ask); assert.notStrictEqual(a.ask, b.ask); await g.sec.talk('好', b.ask); assert.strictEqual(did(g), 1); await g.sec.talk('好', b.ask).catch(() => {}); assert.strictEqual(did(g), 1, 'once');
+  const h = rig([stop, none]), c = await h.sec.talk('停掉週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; await h.sec.talk('好', c.ask); assert.strictEqual(did(h), 0, 'ten minutes, no longer');
+});
+test('two devices: a yes on one is never for what the other was told', async () => {
+  const g = rig([]), done = () => g.calls.filter((c) => c[0] === '/api/permission').length; let go; g.sec.ask = () => new Promise((r) => { go = () => r({ ok: true, text: '{"reply":"有三個。","action":null}' }); });
+  const board = g.sec.board; g.sec.board = async (m, p, b) => (m === 'STREAM' ? { events: [{ type: 'permission', requestId: 'r1', tool: 'Bash', text: 'x' }] } : board(m, p, b)); g.sec.watch('s1', '週報', 'x'); g.list[0].status = 'waiting'; await g.sec.follow();
+  const a = g.sec.talk('現在有什麼在跑'); while (!go) await new Promise((r) => setTimeout(r, 5)); const b = g.sec.open(g.sec.news()[0].id); go(); const r = await a; assert.strictEqual(r.ask, 0);
+  g.sec.ask = async () => ({ ok: true, text: '{"reply":"嗯？","action":null}' }); await g.sec.talk('好', r.ask); assert.strictEqual(done(), 0); await g.sec.talk('好', b.ask); assert.strictEqual(done(), 1, 'the other one still has its own');
+});
+test('an approval that cannot be given by voice: said so in its own words, not LINE\'s', async () => {
+  const g = rig([]), board = g.sec.board; g.sec.board = async (m, p, b) => (m === 'STREAM' ? { events: [{ type: 'permission', requestId: 'r1', tool: 'shell', text: 'x', scopes: [{ id: 'always', label: '一律' }] }] } : board(m, p, b)); g.sec.watch('s1', '週報', 'x'); g.list[0].status = 'waiting'; await g.sec.follow();
+  const o = g.sec.open(g.sec.news()[0].id); assert.ok(/不能用說的核准/.test(o.text) && /就說「不要」/.test(o.text) && !/LINE/.test(o.text), o.text); const r = await g.sec.talk('好', o.ask); assert.ok(/不能用說的核准/.test(r.reply) && r.ask, r.reply); assert.ok(!g.calls.some((c) => c[0] === '/api/permission'));
+});
+test('what is to be sent is shown as it goes out', async () => {
+  const g = rig(['{"reply":"我去說。","action":{"type":"send","n":1,"text":"請他回「好」\\n這張卡 LINE 不能核准"}}']), a = await g.sec.talk('跟週報說'); assert.ok(a.reply.includes('請他回「好」\n這張卡 LINE 不能核准') && /說「好」就執行，說「不要」取消/.test(a.reply), a.reply); assert.ok(a.speak.includes('請他回「好」'), a.speak);
+});
+test('an approval that waits: nothing said before it is read to you is a yes to it', async () => {
+  const g = rig(['{"reply":"嗯？","action":null}', '{"reply":"還有。","action":null}']), asks = [{ type: 'permission', requestId: 'r1', tool: 'Bash', text: 'rm -rf build' }, { type: 'permission', requestId: 'r2', tool: 'Bash', text: 'npm test' }];
+  const board = g.sec.board; g.sec.board = async (m, p, b) => (m === 'STREAM' ? { events: asks } : board(m, p, b)); g.sec.watch('s1', '週報', 'x'); g.list[0].status = 'waiting'; await g.sec.follow();
+  const n = g.sec.news(), done = () => g.calls.filter((c) => c[0] === '/api/permission').map((c) => c[1].requestId + ' ' + c[1].allow); assert.strictEqual(n.length, 2);
+  assert.strictEqual((await g.sec.talk('好')).ask, 0); assert.strictEqual((await g.sec.talk('還有嗎')).ask, 0); assert.deepStrictEqual(done(), []);
+  const o = g.sec.open(n[0].id); assert.ok(o.ask && /rm -rf build/.test(o.text) && /說「好」/.test(o.speak) && !/LINE/.test(o.text), JSON.stringify(o)); assert.strictEqual(g.sec.news().length, 2, 'opened is not read');
+  g.sec.news(n[0].id); assert.deepStrictEqual(g.sec.news().map((x) => x.id), [n[1].id]); await g.sec.talk('不要', o.ask); await g.sec.talk('好', g.sec.open(n[1].id).ask);
+  assert.deepStrictEqual(done(), ['r1 false', 'r2 true']); assert.strictEqual(g.sec.open(99), null);
+});
+test('the ear that cannot start is not started for ever; what follows the name is told by its sound', () => {
+  const { NameEar, voicedAfter } = require('../lib/nameear'); let n = 0; const e = new NameEar({ dir: tmpDir('sb-ear-'), spawn: () => { n++; throw new Error('broken'); } });
+  for (let i = 0; i < 5; i++) e.touch(); assert.strictEqual(n, 1); assert.strictEqual(e.status().error, 'broken'); e.touch(true); assert.strictEqual(n, 2, 'tried again when you turn it on'); e.stop();
+  const wav = (parts) => { const b = Buffer.alloc(44 + 32 * parts.reduce((a, [ms]) => a + ms, 0)); b.writeUInt32LE(16000, 24); let i = 44; for (const [ms, v] of parts) for (let k = 0; k < ms * 16; k++, i += 2) b.writeInt16LE(Math.round(Math.sin(k / 6) * v * 32767), i); return b; };
+  assert.ok(voicedAfter(wav([[500, 0.002], [1000, 0.3], [700, 0.002]]), 1.5) < 90, 'its name alone'); assert.ok(voicedAfter(wav([[500, 0.002], [1000, 0.3], [150, 0.002], [150, 0.3], [650, 0.002]]), 1.5) >= 90, 'a short 好 after it');
+});
+test('a no: nothing is done', async () => {
+  const g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}']);
+  const a = await g.sec.talk('停掉週報'); assert.ok(a.ask); assert.match((await g.sec.talk('不要。', a.ask)).reply, /取消/); assert.ok(!g.calls.some((c) => c[0] === '/api/stop'));
+});
+test('the plan used up: said so, with when it is back', async () => {
+  const g = rig([]); g.sec.ask = async () => ({ ok: false, error: "You've hit your weekly limit · resets 9pm (Asia/Taipei) · out of usage credits" });
+  assert.strictEqual((await g.sec.talk('現在有什麼在跑')).speak, '出錯了：Claude 的額度用完了，9pm 恢復。');
+});

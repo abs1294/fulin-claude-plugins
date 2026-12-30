@@ -105,6 +105,7 @@ const Agents = require('./lib/agents');
 const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
+const VoiceSec = require('./lib/voicesec');
 const WhisperLib = require('./lib/whisper');
 const Vocab = require('./lib/vocab');
 const Push = require('./lib/push');
@@ -631,6 +632,21 @@ function createServer(token, port, deps = {}) {
   const tidy = deps.tidy || new TidyLib.Tidy();
   // (settings read when used: PREFS is defined below)
   const whisper = deps.whisper || new WhisperLib.LocalWhisper({ settings: () => ({ model: pref('whisperModel'), precision: pref('whisperPrecision'), idleMin: pref('whisperIdleMin') }) });
+  // The secretary called by name (lib/voicesec.js): the ear that waits for the name (lib/nameear.js) costs next to
+  // nothing; the Whisper that writes out what you then say is started once called, on the graphics card if there is one
+  // (whatever the mic's setting is), and gone 5 minutes after the last thing said
+  const nameEar = deps.nameEar || new (require('./lib/nameear').NameEar)();
+  const secPages = new Map();   // the pages that listen for the secretary's name -> when last heard of
+  const askEar = deps.askEar || new WhisperLib.LocalWhisper({ settings: () => ({ model: 'small', precision: 'int8', idleMin: 5 }) });
+  let voiceSec = deps.voiceSec || null;
+  const voiceSecretary = () => {
+    if (voiceSec) return voiceSec;
+    const L = require('./lib/line');
+    voiceSec = new VoiceSec.VoiceSecretary({ board: L._boardApi(port, token), ask: L._claudeAsk() });
+    // what it handed out is looked after, one at a time with what you say to it
+    if (!deps.noTimers) { let busy = false; const t = setInterval(() => { if (busy) return; busy = true; voiceSec.queue = voiceSec.queue.then(() => voiceSec.follow()).catch(() => {}).then(() => { busy = false; }); }, 8000); if (t.unref) t.unref(); }
+    return voiceSec;
+  };
   // where the mic's own words come from besides you: this board's conversations' titles and folders (lib/vocab.js autoTerms)
   // The mic's words are a project's (lib/vocab.js; asked 2026-11-22, not one set for every folder): the folder of the
   // conversation (sid), or a folder given that the board knows. Its own words come from that folder's conversations only.
@@ -3313,7 +3329,7 @@ function createServer(token, port, deps = {}) {
 
       if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^application\/json/.test(String(req.headers['content-type'] || ''))) return send(res, 415, { error: 'json only' });
-      let body = await readBody(req, p === '/api/send' || p === '/api/upload' ? 48 * 1024 * 1024 : p === '/api/transcribe' ? 36 * 1024 * 1024 : p === '/api/claudemd/save' ? 26 * 1024 * 1024 : undefined);   // a message may carry pictures; an upload, a file; a save (直接編輯), a whole file up to 4 MB as JSON - escaped, up to 6 bytes a character
+      let body = await readBody(req, p === '/api/send' || p === '/api/upload' ? 48 * 1024 * 1024 : p === '/api/transcribe' ? 36 * 1024 * 1024 : p === '/api/secretary/hear' ? 8 * 1024 * 1024 : p === '/api/claudemd/save' ? 26 * 1024 * 1024 : undefined);   // a message may carry pictures; an upload, a file; a save (直接編輯), a whole file up to 4 MB as JSON - escaped, up to 6 bytes a character
       const sid = typeof body.sessionId === 'string' ? body.sessionId : '';
 
       // What happens on this computer's screen is not done for a request from another computer: nobody is there to see it.
@@ -3856,6 +3872,50 @@ function createServer(token, port, deps = {}) {
         if (config.value('voiceEngine', 'browser') !== 'local') return send(res, 200, { ok: true, skipped: true });
         whisper.warm().catch(() => {});
         return send(res, 200, { ok: true, status: whisper.status() });
+      }
+      // The secretary called by name. hear: a sentence from the room -> while it waits for its name only whether it was
+      // called (and what came after it); what else was said is not given back. talk: what you said to it -> its answer.
+      // news: what it has to tell you by itself; asked every few seconds, it keeps the ear
+      if (p === '/api/secretary/hear') {
+        const audio = Buffer.from(typeof body.audio === 'string' ? body.audio : '', 'base64');
+        if (audio.length < 100 || audio.toString('latin1', 0, 4) !== 'RIFF' || audio.readUInt32LE(24) < 8000 || audio.readUInt32LE(24) > 192000) return send(res, 400, { ok: false, error: '錄音的格式不支援' });
+        let at = 0;
+        if (body.awake !== true) {
+          const c = await nameEar.check(audio); if (!c.ok) return send(res, 502, { ok: false, error: c.error });
+          if (c.at === null || c.at === undefined) return send(res, 200, { ok: true, called: false, text: '' });
+          askEar.warm().catch(() => {});
+          if (require('./lib/nameear').voicedAfter(audio, c.at) < 90) return send(res, 200, { ok: true, called: true, text: '' });   // (its name alone)
+          at = c.at;
+        }
+        const called = body.awake !== true;
+        let r = await askEar.transcribe(audio, 'wav', [VoiceSec.NAME]), c = r.ok ? VoiceSec.called(r.text) : null;
+        // called, and its name not in what was written (Whisper leaves it out at times): only what came after the name is to it,
+        // so that part is written out by itself - what was said in the room before it is not given back
+        if (called && r.ok && !c) { r = await askEar.transcribe(require('./lib/nameear').fromAt(audio, at), 'wav', []); if (r.ok) r.text = String(r.text || '').replace(/^\s*(?:[秘祕密蜜]\s*[書书]|[書书](?=[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w)|$))(?:[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w))*/, ''); }
+        if (!r.ok) return send(res, 502, { ok: false, called, error: r.error });
+        return send(res, 200, { ok: true, called: called || !!c, text: c ? c.rest : r.text });
+      }
+      if (p === '/api/secretary/talk') {
+        const text = String(body.text || '').trim(); if (!text) return send(res, 400, { ok: false, error: '沒有內容' });
+        return send(res, 200, Object.assign({ ok: true }, await voiceSecretary().talk(text, Number(body.ask) || 0)));
+      }
+      if (p === '/api/secretary/news') {
+        // page: one that listens; bye: it does no more - the last one gone, nothing is kept running for it
+        for (const [k, at] of secPages) if (Date.now() - at > 180000) secPages.delete(k);
+        if (body.bye) { secPages.delete(String(body.bye)); if (!secPages.size) { nameEar.stop(); askEar.stop(); } return send(res, 200, { ok: true }); }
+        if (body.page) secPages.set(String(body.page).slice(0, 60), Date.now());
+        // read: this one has been read to its end, or put away by you
+        if (Number(body.read)) { voiceSecretary().news(Number(body.read)); return send(res, 200, { ok: true }); }
+        // (peek: only looked at, by 設定; wake: you turned it on just now)
+        let st = nameEar.status(); if (!body.peek && st.state !== 'none' && st.state !== 'installing') { nameEar.touch(body.wake === true); st = nameEar.status(); }
+        // open: this one is being read to you now - from here on a 「好」 answers it
+        if (Number(body.open)) return send(res, 200, { ok: true, opened: voiceSecretary().open(Number(body.open)) });
+        return send(res, 200, { ok: true, ear: st.state, why: st.error || '', news: voiceSecretary().news().map((x) => ({ id: x.id })) });
+      }
+      // its parts downloaded (you pressed 安裝): answered at once, news tells how it goes
+      if (p === '/api/secretary/install') {
+        const pr = await askEar.probe(true); if (!pr.ok) return send(res, 409, { ok: false, error: '要先裝 faster-whisper（在終端機跑 pip install faster-whisper，Mac 用 pip3）：' + String(pr.error || '') });
+        nameEar.install().catch(() => {}); return send(res, 200, { ok: true, ear: nameEar.status().state });
       }
       // What was said, heard by OpenAI's transcription instead of the browser (the setting voiceEngine): the recording,
       // your words as keywords, the conversation's name as the prompt. -> {ok, text} | {ok:false, error}
@@ -4976,7 +5036,7 @@ function createServer(token, port, deps = {}) {
   // when the outcome changes. -> a function that runs one try now (and returns its promise)
   let remoteTimer = null;
   server.cmdUse = cmdUse;
-  server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); });
+  server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); if (nameEar.close) nameEar.close(); if (askEar.stop) askEar.stop(); });
   server.keepRemote = (every, say) => {
     let said = '', busy = false;
     const once = async () => {
