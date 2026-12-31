@@ -13364,7 +13364,7 @@ const SEC_SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusab
 // st: off | wait (for its name) | listen | think | speak. run: one time it is on; turn: one thing said and its answer
 // n: blocks of sound so far; from: the block it began to listen to you at - what was said before that is not to it, only its
 // name counts there. ask: the number of what waits for your yes. tell: what it tells by itself, not yet read to its end
-const sec = { st: 'off', run: 0, turn: 0, q: [], busy: false, n: 0, from: 0, heard: '', reply: '', note: '', ask: 0, tell: 0, talking: false };
+const sec = { st: 'off', run: 0, turn: 0, q: [], busy: false, n: 0, from: 0, heard: '', reply: '', note: '', ask: 0, tell: 0, talking: false, near: 0, skips: 0, blank: 0, held: 0, again: false, askFrom: 0, cut: null, due: 0, no: false, later: [], asked: '' };
 const secKept = (k, d) => { try { return localStorage.getItem('sb.sec.' + k) || d; } catch (e) { return d; } };
 const secKeep = (k, v) => { try { localStorage.setItem('sb.sec.' + k, v); } catch (e) {} };
 const SEC_RATES = [['0.85', '慢'], ['1', '一般'], ['1.25', '快'], ['1.5', '很快']];
@@ -13400,7 +13400,7 @@ async function secStart(wake) {
   });
   if (!got) return off(wake ? '小秘書已經在另一個分頁聽了' : '');
   if (!wake && secKept('on', '') !== '1') return off('');
-  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: { ideal: 'all' }, noiseSuppression: true, autoGainControl: true } }); }
   catch (e) { return off(e && e.name === 'NotFoundError' ? '找不到麥克風' : '瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風'); }
   if (!on()) { stream.getTracks().forEach((t) => t.stop()); return false; }
   sec.stream = stream; stream.getAudioTracks()[0].addEventListener('ended', () => off('麥克風被拔掉或關掉了，小秘書停了'));
@@ -13421,49 +13421,74 @@ function secStop(why, byYou) {
   if (sec.node) { sec.node.onaudioprocess = null; sec.node.disconnect(); sec.node = null; } if (sec.ac) { sec.ac.close().catch(() => {}); sec.ac = null; }
   if (sec.stream) { sec.stream.getTracks().forEach((t) => t.stop()); sec.stream = null; }
   if (window.speechSynthesis) speechSynthesis.cancel();
-  sec.q = []; sec.busy = sec.writing = sec.talking = sec.skipping = sec.shown = false; sec.ask = sec.tell = 0; sec.heard = sec.reply = sec.note = ''; secDraw();
+  sec.q = []; sec.busy = sec.writing = sec.talking = sec.skipping = sec.shown = false; sec.ask = sec.tell = sec.held = 0; sec.later = []; sec.heard = sec.reply = sec.note = ''; secDraw();
   if (why) say(why, !byYou);
 }
 /* the ear: sound a block at a time, a sentence cut out from what is louder than the room until it is quiet */
 function secEar(stream) {
   let ac, src; try { ac = new AudioContext({ sampleRate: 16000 }); src = ac.createMediaStreamSource(stream); } catch (e) { if (ac) ac.close().catch(() => {}); ac = new AudioContext(); src = ac.createMediaStreamSource(stream); }
   const size = ac.sampleRate <= 24000 ? 1024 : 2048, ms = size / ac.sampleRate * 1000, node = ac.createScriptProcessor(size, 1, 1);   // (not a worklet: the page's own rules let no script file in)
-  let pre = [], cur = null, loud = 0, quiet = 0, floor = 0.006, low = 1, skip = 0;
+  let pre = [], cur = null, loud = 0, quiet = 0, floor = 0.006, low = 1, skip = 0, top = [], room = 0, most = 0; const heard = [];
+  // Music that goes on (asked 2026-12-31): how loud the room is, from the last 8 seconds it waited. Talk has gaps, music has
+  // none: the level it is under a quarter of the time is near nothing for one, and not far below its loudest for the other.
+  // Not from your own words: called, it is what it was before you began (was). Awake, only downwards: the music paused
+  let was = [0, 0], calm = [];
+  const roomIs = (v) => {
+    if (sec.st !== 'wait') { calm.push(v); if (calm.length * ms > 1500) { calm.shift(); const m = Math.max(...calm); if (m * 2.5 < room) { room = m * 2.5; most = m; } } return; }
+    calm = [];
+    heard.push(v); if (heard.length * ms > 8000) heard.shift(); if (heard.length % 8 && heard.length * ms < 7900) return; if (heard.length * ms < 2000) return;
+    const l = [...heard].sort((a, b) => a - b), at = (p) => l[Math.floor((l.length - 1) * p)]; most = at(0.9); room = Math.min(at(0.25) * 2.5, most * 1.3);
+  };
+  // what you say from here on is after you pressed. calm: there was a quiet between
+  const armed = (calm) => { sec.cut = null; sec.askFrom = sec.n; if (!calm && sec.ask) { sec.held = sec.ask; sec.ask = 0; sec.again = false; secDraw(); } };
   node.onaudioprocess = (e) => {
     // (the mic of an input box is listening: those words are for the box)
     if (voice.state) { pre = []; cur = null; loud = 0; if (sec.talking) { sec.talking = false; secDraw(); } return; }
-    const x = new Float32Array(e.inputBuffer.getChannelData(0)); let sum = 0; for (const v of x) sum += v * v; const v = Math.sqrt(sum / x.length), bar = Math.max(0.01, floor * 3), b = { x, v, n: sec.n++ }, awake = sec.st === 'listen';
+    const x = new Float32Array(e.inputBuffer.getChannelData(0)); let sum = 0; for (const v of x) sum += v * v; const v = Math.sqrt(sum / x.length), b = { x, v, n: sec.n++ }, awake = sec.st === 'listen', open = awake || sec.st === 'think';   // (open: while it thinks too - what it thinks about may turn out to be a song's, and this yours)
+    if (sec.room) { [room, most] = sec.room; sec.room = null; } roomIs(v);
+    // (not so high that your own voice, as loud as when you called it, is under it - and never under the music itself)
+    const bar = Math.max(0.01, Math.min(room || floor * 3, sec.near ? Math.max(sec.near * 0.6, most * 1.1) : 1));
+    // You pressed while something waits for your yes: what sounds right then - a word half said in a video, the click of the
+    // mouse - is no yes. It listens after a tenth of a second of quiet; none in 1.5 seconds (music, talk that goes on): it
+    // listens all the same, and a yes takes its name - to begin in the middle of a sound would make half a word a whole one
+    if (sec.cut && !cur && skip <= 0) {
+      if (sec.cut === true) sec.cut = { hush: 0, left: 1500 };
+      const c = sec.cut; pre = []; loud = 0; c.left -= ms; c.hush = v < bar ? c.hush + ms : 0; if (c.hush >= 100 || c.left <= 0) armed(c.hush >= 100); return;
+    }
     // (you pressed while someone was talking: that sentence is not for it, to its end - told as the end of any other is while
     // it waits, or 12 seconds of it; the panel says so meanwhile. The click of the mouse is no
-    // sentence: a sound too short to be told from one is not taken for talk under way)
-    if (sec.fresh) { sec.fresh = false; if (cur) skip = 12000; cur = null; pre = []; loud = 0; if (skip) { sec.skipping = true; secDraw(); } else if (awake) secHello(); }
-    if (skip > 0) { skip -= ms; quiet = v < bar ? quiet + ms : 0; if (quiet >= 600) skip = 0; if (skip <= 0 || !awake) { skip = 0; sec.skipping = false; if (awake) { secHello(); secNap(); } secDraw(); } return; }
+    // sentence: a sound too short to be told from one is not taken for talk under way. Something waits for your yes: the quiet is counted
+    // from the press on - before it, low music over a word just said was taken for quiet too)
+    if (sec.fresh) { sec.fresh = false; if (cur) { skip = 12000; if (sec.cut) quiet = 0; } cur = null; pre = []; loud = 0; if (skip) { sec.skipping = true; secDraw(); } else if (awake) secHello(); }
+    if (skip > 0) { skip -= ms; quiet = v < bar ? quiet + ms : 0; if (quiet >= 600) skip = 0; if (skip <= 0 || !awake) { skip = 0; sec.skipping = false; if (sec.cut) armed(quiet >= 600); if (awake) { secHello(); secNap(); } secDraw(); } return; }
     // Every other chime (its name alone, pressed again, broken in on): decided here only, by what is heard up to now. You have
     // begun already: none, and nothing of yours is cut. A sound just begun: seen first whether it is you
     if (sec.cue) {
       const yours = [...(cur || pre), b].filter((y) => y.n >= sec.from && y.v >= bar).length * ms;
       if (!awake || sec.writing || sec.q.some((x) => x.start >= sec.from)) { sec.cue = false; secDraw(); }
       // (a short 「好」 said whole while it still read: too short to count then, and yours all the same)
-      else if (cur ? yours : yours >= 100) { sec.cue = false; if (!cur) { cur = pre; pre = []; quiet = 0; low = 1; sec.talking = true; } secDraw(); }
+      else if (cur ? yours : yours >= 100) { sec.cue = false; if (!cur) { cur = pre; pre = []; quiet = 0; low = 1; top = []; sec.talking = true; } secDraw(); }
       else if (v < bar && (cur || !loud)) { sec.cue = false; cur = null; loud = 0; secHello(); }   // (cur: its own voice, over)
     }
     if (awake && b.n < sec.from) { pre = []; loud = 0; return; }   // (its own chime)
-    if (awake) { const to = (y) => y.n >= sec.from; if (cur && !to(cur[0])) cur = cur.filter(to); pre = pre.filter(to); }
+    if (awake) { const to = (y) => y.n >= sec.from; if (cur && !to(cur[0])) { cur = cur.filter(to); top = []; } pre = pre.filter(to); }
     if (!cur) {
       pre.push(b); if (pre.length * ms > 500) pre.shift();
       if (v < bar) { floor = floor * 0.95 + v * 0.05; loud = Math.max(0, loud - 1); return; }
-      if (++loud * ms < (awake ? 100 : 150)) return;   // (a short 「好」 is some 130 ms)
-      cur = pre; pre = []; quiet = 0; low = 1; if (awake) { sec.talking = true; secDraw(); }
+      if (++loud * ms < (open ? 100 : 150)) return;   // (a short 「好」 is some 130 ms)
+      cur = pre; pre = []; quiet = 0; low = 1; top = []; was = [room, most]; if (awake) { sec.talking = true; secDraw(); }
       return;
     }
-    cur.push(b); low = Math.min(low, v); quiet = v < bar ? quiet + ms : 0;
+    // over: quiet, or no louder than the music was and far below what was just said (its loudest third of a second, not one bang)
+    top.push(v); top.sort((a, c) => c - a); if (top.length * ms > 330) top.pop();
+    cur.push(b); low = Math.min(low, v); quiet = v < bar || (v < most * 1.5 && v < top[top.length - 1] * 0.3) ? quiet + ms : 0;
     const said = cur.filter((y) => y.v >= bar).length * ms >= 100; if (sec.talking !== (awake && said)) { sec.talking = awake && said; secDraw(); }
-    const long = cur.length * ms > (awake ? 60000 : 12000);
-    if (quiet < (awake ? 1200 : 600) && !long) return;
-    if (long) floor = Math.max(floor, low);   // (no quiet at all in it: a louder room, not a voice)
+    const long = cur.length * ms > (open ? 60000 : 12000);
+    if (quiet < (open ? 1200 : 600) && !long) return;
+    if (long) { floor = Math.max(floor, low); if (awake) room = Math.max(room, low * 3); }   // (no quiet at all in it: a louder room, not a voice)
     const blocks = cur.map((y) => y.x), start = cur[0].n; cur = null; loud = 0; sec.talking = false;
     // (a long talk in the room is not a call; to you, awake, all of it is heard)
-    if (said && (!long || awake)) { sec.q.push({ blocks, rate: ac.sampleRate, start, end: sec.n }); if (sec.q.length > 4) sec.q.shift(); }
+    if (said && (!long || open)) { sec.q.push({ blocks, rate: ac.sampleRate, start, end: sec.n, room: was }); if (sec.q.length > 4) sec.q.shift(); }
     secDraw(); secHear();
   };
   src.connect(node); node.connect(ac.destination); sec.ac = ac; sec.node = node; sec.ms = ms;
@@ -13489,14 +13514,21 @@ async function secHear() {
       sec.writing = false; const t = String((r.data && r.data.text) || '').trim(), words = /[\p{L}\p{N}]/u.test(t.replace(/[嗯呃啊喔哦欸唉]/g, ''));
       if (!r.ok) {
         // heard and not written out: said where you look; waiting for its name, only when it goes on (the board stopped)
-        if (awake || (r.data && r.data.called)) { secWake(true, x.end); sec.note = '沒聽清楚（' + ((r.data && r.data.error) || '看板沒有回應') + '），再說一次'; } else if (++sec.fails === 5) return secStop('小秘書聽不到了：' + ((r.data && r.data.error) || '看板沒有回應'));
+        if (awake || (r.data && r.data.called)) { if (awake && sec.ask) sec.held = sec.ask; secWake(true, x.end); sec.note = '沒聽清楚（' + ((r.data && r.data.error) || '看板沒有回應') + '），再說一次'; } else if (++sec.fails === 5) return secStop('小秘書聽不到了：' + ((r.data && r.data.error) || '看板沒有回應'));
         secDraw(); continue;
       }
       sec.fails = 0;
-      if (awake) { if (sec.st !== 'listen') continue; if (words) secAsk(t); else secNap(); }
-      else if (r.data.called) { secWake(words, x.end); if (words) secAsk(t); }
+      if (awake) { if (sec.st !== 'listen') continue; if (words) secSaid(t, r.data, x); else if (r.data.called && (sec.ask || sec.held)) { sec.held = sec.held || sec.ask; sec.ask = 0; secNap(); secDraw(); } else if (sec.ask || sec.held) secHold(sec.ask || sec.held); else if (!sec.blank++) secNap(); }   // (no words: music, a noise - listened longer once, not for ever.)
+      else if (r.data.called) { secNear(x, r.data.at); sec.room = x.room; secWake(words, x.end); if (words) secSaid(t, r.data, x); }
+      // (said while it thought about a sentence before: yours after all, when that one turns out to be a song's)
+      else if (x.start >= sec.from && sec.st === 'think') { sec.later.push(x); if (sec.later.length > 4) sec.later.shift(); } else if (x.start >= sec.from && sec.st === 'listen') secBack(x);
     }
   } finally { if (sec.run === run) { sec.busy = false; secDraw(); } }
+}
+// how loud you called it (at: where in the recording its name was over, in seconds)
+function secNear(x, at) {
+  const each = x.blocks[0].length / x.rate, l = x.blocks.slice(Math.max(0, Math.floor((at - 1) / each)), Math.ceil(at / each) + 1).map((y) => Math.sqrt(y.reduce((a, v) => a + v * v, 0) / y.length)).sort((a, b) => a - b);
+  if (l.length) sec.near = l[Math.floor((l.length - 1) * 0.9)];
 }
 /* called; what you say, its answer */
 const secHush = () => { clearTimeout(sec.watch); sec.lines = []; sec.uttering = null; if (window.speechSynthesis) speechSynthesis.cancel(); };
@@ -13507,7 +13539,9 @@ function secWake(quietly, from) {
   if (sec.st === 'speak' && from === undefined) { sec.turn++; secHush(); sec.shown = false; sec.heard = sec.reply = sec.note = ''; sec.ask = 0; secDraw(); return secListen(!quietly); }
   // (pressed while it listens to you already: what you are saying goes on)
   const was = sec.st === 'listen'; sec.turn++; secHush(); sec.st = 'listen'; sec.fresh = from === undefined && !was; if (!was || from !== undefined) sec.from = from === undefined ? sec.n : from;
-  sec.shown = false; sec.heard = sec.reply = sec.note = ''; sec.ask = 0;
+  sec.shown = false; sec.heard = sec.reply = sec.note = ''; const asks = was && from === undefined ? sec.ask : 0; sec.ask = 0; sec.again = false; if (sec.held || asks) sec.reply = sec.asked;
+  if (from === undefined && (sec.held || asks)) { sec.askFrom = sec.n; sec.cut = true; sec.ask = sec.held || asks; sec.held = 0; sec.again = true; }
+  sec.skips = sec.blank = 0; sec.later = [];   // (held: what waits for your yes since something else was heard. You pressed: what is said from then on is yours. Called: anyone can have said its name)
   sec.cue = !quietly && !sec.fresh; secNap(); secDraw();   // (the ear chimes, once it listens)
 }
 // You pressed, and it listens now: the chime (220 ms), and you from its end on - it is not to hear its own chime
@@ -13516,7 +13550,7 @@ function secChime() { const ac = sec.ac; if (!ac || ac.state !== 'running') retu
 // Nothing more said: it waits for its name again (longer when it asked you something)
 function secNap() {
   clearTimeout(sec.napT); const turn = sec.turn;
-  const look = () => { if (sec.st !== 'listen' || sec.turn !== turn) return; if (sec.talking || sec.skipping || sec.writing || sec.busy) { sec.napT = setTimeout(look, 1500); return; } secRest(true); };
+  const look = () => { if (sec.st !== 'listen' || sec.turn !== turn) return; if (sec.talking || sec.skipping || sec.writing || sec.busy) { sec.napT = setTimeout(look, 1500); return; } if (sec.held || (sec.again && sec.ask)) secHold(sec.held || sec.ask); else secRest(true); };
   sec.napT = setTimeout(look, sec.ask ? 20000 : 9000);
 }
 // what it told by itself and did not read to its end is no question to you: a 「好」 is not for it (what you asked for
@@ -13528,22 +13562,52 @@ function secRead() { const id = sec.tell; sec.tell = 0; if (id) api('/api/secret
 // something it told that could not be read aloud, until you put it away
 function secRest(left) {
   const by = left !== true; if (by) secRead();
-  sec.turn++; secHush(); if (sec.st !== 'off') sec.st = 'wait'; sec.ask = 0; clearTimeout(sec.napT);
+  sec.turn++; secHush(); if (sec.st !== 'off') sec.st = 'wait'; sec.ask = sec.held = 0; clearTimeout(sec.napT);
   sec.shown = !by && !!sec.reply && (!!sec.tell || (matchMedia('(hover: hover)').matches && !!document.querySelector('.sec-panel:hover')) || !!document.querySelector('.sec-panel :focus-visible')); if (!sec.shown) sec.heard = sec.reply = sec.note = ''; secDraw();
+}
+// Sentences not looked at as yours yet, in the order they were said
+function secBack(...l) { sec.q.push(...l); sec.q.sort((a, b) => a.start - b.start); }
+// (left, only: the board says how long it still waits, and whether it can be approved by voice at all or refused only)
+function secAsks(d) { sec.ask = d.ask || 0; sec.askFrom = 0; sec.due = Date.now() + (d.left === undefined ? 600000 : d.left) - 3000; sec.no = d.only === 'no'; }
+// What it asked waits on the screen while something else is heard (a song, a video, no words at all): from then on only a yes
+// in one sentence with its name, or after you pressed, is for it - the next 「好」 may be the video's. Until the board forgets it (due)
+function secHold(id) {
+  const left = sec.due - Date.now(); if (left <= 0) return secRest();
+  clearTimeout(sec.napT); clearTimeout(sec.heldT); sec.turn++; sec.held = id; sec.ask = 0; sec.later = []; sec.heard = sec.note = ''; sec.reply = sec.asked; sec.shown = true; sec.st = 'wait';
+  sec.heldT = setTimeout(() => { if (sec.held === id && sec.st === 'wait') secRest(); }, left); secDraw();
+}
+// Words to it (d: what the board heard, x: when). A yes or no is for what it asked when it has its name in the same sentence, or
+// when it was said after it asked, or you pressed, and nothing else was heard since; any other may be anyone's, and what is
+// asked waits on. Something else than a yes or no is a new question: answered, it takes the place of what waited (as in LINE)
+const SEC_BYE = /^(好了?|那)?[，,]?(沒事了?|沒有了|再見|掰掰|拜拜|謝謝你?|先這樣|結束|不用了?)[。.！!]*$/;
+function secSaid(t, d, x) {
+  if (sec.held && d.called && d.yesNo) { sec.ask = sec.held; sec.held = 0; }
+  if (sec.held && !d.called && (d.yesNo || SEC_BYE.test(t))) return secHold(sec.held);
+  if (sec.ask && !d.called && d.yesNo && x.start < sec.askFrom) return secNap();
+  return secAsk(t);
 }
 async function secAsk(text) {
   clearTimeout(sec.napT); const turn = ++sec.turn, ask = sec.ask; secRead();
-  if (/^(好了?|那)?[，,]?(沒事了?|沒有了|再見|掰掰|拜拜|謝謝你?|先這樣|結束|不用了?)[。.！!]*$/.test(text) && !ask) return secRest();
+  if (SEC_BYE.test(text) && !ask) return secRest();
   sec.ask = 0; sec.heard = text; sec.reply = sec.note = ''; sec.st = 'think'; secDraw();
   let r; try { r = await api('/api/secretary/talk', { text, ask }); } catch (e) { r = { ok: false, data: {} }; }
   if (sec.turn !== turn) return;
+  // (a song, a video: not to it. Nothing asked: it goes on listening, to what you said meanwhile too; the third time it waits for its name)
+  if (r.ok && r.data.ignored) {
+    const later = sec.later; sec.later = [];
+    if (r.data.ask) { secAsks(r.data); return secHold(sec.ask); }
+    if (sec.held) return secHold(sec.held);
+    if (++sec.skips > 2) return secRest();
+    sec.st = 'listen'; sec.heard = sec.reply = ''; secBack(...later); secNap(); secDraw(); return secHear();
+  }
+  sec.skips = sec.held = 0; sec.later = [];
   if (!r.ok) { const why = (r.data && r.data.error) || '看板沒有回應'; r = { data: { reply: '這句沒處理到：' + why, speak: '這句沒處理到。' } }; }
-  sec.reply = r.data.reply; sec.ask = r.data.ask || 0; secSpeak(r.data.speak || r.data.reply);
+  sec.reply = sec.asked = r.data.reply; secAsks(r.data); sec.again = false; secSpeak(r.data.speak || r.data.reply);
 }
 /* its voice; then it listens */
 // (a moment before it listens: the end of its own voice in the room, which is not yours. Broken in on, it is cut off at once:
 // what is heard in the last 200 ms of that moment is you)
-function secListen(chime) { const turn = sec.turn; setTimeout(() => { if (sec.turn !== turn || sec.st !== 'speak') return; sec.st = 'listen'; sec.from = sec.n - (chime ? Math.floor(200 / sec.ms) : 0); sec.cue = !!chime; secNap(); secDraw(); }, 350); }
+function secListen(chime) { const turn = sec.turn; setTimeout(() => { if (sec.turn !== turn || sec.st !== 'speak') return; sec.st = 'listen'; sec.blank = 0; sec.from = sec.n - (chime ? Math.floor(200 / sec.ms) : 0); sec.cue = !!chime; secNap(); secDraw(); }, 350); }
 function secSpeak(text) {
   const turn = sec.turn, sy = window.speechSynthesis; sec.st = 'speak'; secHush(); secDraw();
   const lines = []; for (const x of String(text).match(/[^。！？!?；\n]+[。！？!?；]*/g) || []) for (let t = x.trim(); t; t = t.slice(100)) lines.push(t.slice(0, 100));   // (a voice over the network stops after some fifteen seconds)
@@ -13564,16 +13628,17 @@ async function secNews() {
   const run = sec.run; let r; try { r = await api('/api/secretary/news', { page: sec.page }); } catch (e) { return; }
   if (sec.run !== run || !r.ok) return;
   if (r.data.ear === 'off' || r.data.ear === 'none') return secStop('小秘書聽不到了：' + (r.data.why || '聽名字的程式不見了'));
-  const x = (r.data.news || [])[0]; if (!x || sec.st !== 'wait' || sec.busy || sec.tell || voice.state) return;
+  const x = (r.data.news || [])[0]; if (!x || sec.st !== 'wait' || sec.busy || sec.tell || sec.held || voice.state) return;
   const turn = ++sec.turn; sec.st = 'think'; sec.shown = false; sec.heard = sec.reply = sec.note = ''; secDraw();
   try { r = await api('/api/secretary/news', { open: x.id }); } catch (e) { r = { ok: false }; }
   if (sec.run !== run || sec.turn !== turn) return; const n = r.ok && r.data.opened; if (!n) return secRest(true);
-  sec.tell = n.id; sec.reply = n.text; sec.ask = n.ask || 0; secChime(); secSpeak(n.speak);
+  sec.tell = n.id; sec.reply = sec.asked = n.text; sec.skips = 0; secAsks(n); sec.again = false; secChime(); secSpeak(n.speak);
 }
 /* what you see: its button, and while it is awake a panel over the page */
 function secNow() {
-  if (sec.st === 'wait') return ['wait', '要再問，說「嘿，小秘書」'];
-  if (sec.st === 'listen') return sec.fresh || sec.cue ? ['listen', '…'] : sec.skipping ? ['listen', '等這句講完…'] : sec.writing ? ['think', '聽到了…'] : sec.talking ? ['hear', '聽你說…'] : ['listen', sec.ask ? '說「好」或「不要」' : sec.reply ? '還有嗎？直接說' : '我在，請說'];
+  const held = sec.no ? '要拒絕就說「嘿，小秘書，不要」' : '要答應就說「嘿，小秘書，好」'; if (sec.st === 'wait' && sec.held) return ['wait', held];
+  if (sec.st === 'wait' && !sec.held) return ['wait', '要再問，說「嘿，小秘書」'];
+  if (sec.st === 'listen') return sec.fresh || sec.cue ? ['listen', '…'] : sec.skipping ? ['listen', '等這句講完…'] : sec.writing ? ['think', '聽到了…'] : sec.talking ? ['hear', '聽你說…'] : sec.held ? ['listen', held] : ['listen', sec.ask ? (sec.no ? '要拒絕就說「不要」' : '說「好」或「不要」') : sec.reply ? '還有嗎？直接說' : '我在，請說'];
   return sec.st === 'think' ? ['think', '我看一下…'] : sec.reply ? ['speak', '說「嘿，小秘書」可以打斷我'] : ['listen', '…'];   // (no answer: just broken in on, not listening yet)
 }
 function secDraw() {
@@ -13587,7 +13652,7 @@ function secDraw() {
     const add = (cls, t, go) => { const x = el('button', 'btn ' + cls, t); x.type = 'button'; x.addEventListener('click', () => { x.blur(); go(); }); acts.append(x); };
     add('sec-hush', '別唸了', () => { secUnheard(); secRead(); sec.turn++; secHush(); secListen(); }); add('sec-rest', '沒事了', () => secRest()); add('sec-off', '關掉', () => secStop('小秘書關掉了，不再聽', true));
     top.append(orb, st, acts); p.append(top, el('div', 'sec-heard'), el('div', 'sec-reply')); document.body.append(p);
-    for (const n of ['pointerleave', 'focusout']) p.addEventListener(n, (e) => { if (sec.shown && !sec.tell && !(e.type === 'focusout' && p.contains(e.relatedTarget))) secRest(); });
+    for (const n of ['pointerleave', 'focusout']) p.addEventListener(n, (e) => { if (sec.shown && !sec.tell && !sec.held && !(e.type === 'focusout' && p.contains(e.relatedTarget))) secRest(); });
   }
   const [look, words] = secNow(), q = (c) => p.querySelector(c), put = (c, t) => { const x = q(c); if (x.textContent !== t) x.textContent = t; x.hidden = !t; };
   p.dataset.look = look; put('.sec-st', words); put('.sec-heard', sec.note || (sec.heard ? '你：' + sec.heard : '')); put('.sec-reply', sec.reply); q('.sec-hush').hidden = sec.st !== 'speak' || !sec.reply;

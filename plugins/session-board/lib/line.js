@@ -563,7 +563,7 @@ class Secretary {
     // the pictures you sent lately go with it, so it can look at them (a file that cannot be read is left out)
     const imgs = []; for (const x of this.recentImages()) { try { imgs.push(this.imagesData([x])[0]); } catch (e) {} }
     const note = imgs.length ? '他最近傳了 ' + imgs.length + ' 張圖，附在這則訊息裡（依序是' + imgs.map((x, i) => '圖' + (i + 1)).join('、') + '）。他現在說的話可能是針對這些圖。' : '';
-    const r = await this.ask(SYSTEM, this.prompt(snap, t, [extra, note].filter(Boolean).join('\n\n')), imgs);
+    const r = await this.ask(this.system || SYSTEM, this.prompt(snap, t, [extra, note].filter(Boolean).join('\n\n')), imgs);
     // (the plan used up is said as it is, with when it is back: 「想不出來」 told you nothing - seen 2026-12-30)
     const lim = /hit your .*limit|usage limit|out of usage credits/i.test(r.error || '') ? (/resets? ([^·\n(]+)/i.exec(r.error) || ['', '']) : null;
     if (!r.ok && lim) throw new Error('Claude 的額度用完了' + (lim[1].trim() ? '，' + lim[1].trim() + ' 恢復' : ''));

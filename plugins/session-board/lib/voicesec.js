@@ -28,10 +28,12 @@ function called(text) {
 // A yes or a no as it is said aloud, in the words the secretary's own check knows (lib/line.js think)
 function answer(text) {
   const t = String(text || '').replace(/[\s,，、。.!！~～]+/g, '');
-  if (/^(好+|好的|好啊|好喔|好哦|好吧|對|對啊|是|是的|可以|可以啊|沒問題|確定|執行|做吧|就這樣做?|好就這樣做?|好你做吧|好執行|OK|okay|yes)$/i.test(t)) return '好';
-  if (/^(不+|不要|不用|不用了|不要了|先不要|先不用|取消|算了|不行|不可以|別|no)$/i.test(t)) return '不要';
+  if (/^(好+|好的|好啊|好喔|好哦|好吧|對|對啊|是|是的|可以|可以啊|沒問題|確定|執行|做吧|就這樣做?|好就這樣做?|好你做吧|好執行|OK|okay|yes|y|go)$/i.test(t)) return '好';
+  if (/^(不+|不要|不用|不用了|不要了|先不要|先不用|取消|算了|不行|不可以|別|no|n)$/i.test(t)) return '不要';
   return String(text || '').trim();
 }
+// A yes or a no and nothing else. The page asks here and has no list of its own: its own was shorter (review 2026-12-31)
+const yesNo = (text) => /^(好|不要)$/.test(answer(text));
 // What is read aloud of an answer: no numbers, marks, paths or addresses, and not all of a long one
 function spoken(reply) {
   let t = String(reply || '').replace(/（10 分鐘內有效[^）]*）/g, '')
@@ -53,12 +55,19 @@ const ALOUD = [
   '- 不要提到 LINE；交代出去的事做完，會用說的告訴他。',
 ].join('\n');
 
+// One more thing it can say, beside those in the LINE secretary's own rules: that was not said to me
+const IGNORE = ['', '除了上面的 action，另外還有一個：',
+  '- {"type":"ignore"} 這句不是對你說的。他常在旁邊放音樂或影片，收進來的可能不是他的話。整句明顯是歌詞、詞曲或字幕資訊、影片旁白、別人閒聊，而且不是在問你或交代你：只輸出 {"reply":"","action":{"type":"ignore"}}，不要回應它。只要有可能是對你說的（包括「好」「不要」、短句、聽不太懂的話），就照常回答。',
+].join('\n');
+// What the model writes by itself on music, word for word (seen 2026-12-31), at times as sure as of real words
+const invented = (text) => /^(?:(?:作?[詞词]|作?曲|[詞词]曲|[編编]曲)[\s:：]*李宗[盛聖圣][\s，,。.]*)+$/.test(String(text || '').trim());
+
 class VoiceSecretary extends Line.Secretary {
   constructor(o = {}) {
     super(Object.assign({ config: {}, stateFile: STATE }, o, { line: async () => ({ status: 200, json: {} }) }));
     if (!Array.isArray(this.state.news)) this.state.news = [];
     if (!this.state.asks || typeof this.state.asks !== 'object') this.state.asks = {};
-    this.state.pending = null;
+    this.state.pending = null; this.system = Line.SYSTEM + '\n' + IGNORE;
     this.words = { say: '說', cannot: '不能用說的核准' };   // (put in as it is written, never changed in it afterwards: what is to be sent is shown as it goes out - review 2026-12-30)
   }
   // what the one it is made from would send to LINE by itself (something handed out is done, or waits for a yes): kept
@@ -75,7 +84,7 @@ class VoiceSecretary extends Line.Secretary {
   hold(act) { const n = this.state.news[this.state.news.length - 1]; if (n) n.act = act; }
   open(id) {
     const n = this.news().find((x) => x.id === id); if (!n) return null;
-    return { id: n.id, text: n.text, speak: n.speak, ask: this.keep(n.act && Object.assign({}, n.act, { at: this.now() })) };
+    return Object.assign({ id: n.id, text: n.text, speak: n.speak }, this.asked(n.act && Object.assign({}, n.act, { at: this.now() })));
   }
   // Each thing that waits for your yes is kept by itself, under a number; the page gives back the number of what it has just
   // read to you, and that one alone is what a 「好」 is for. Put away, broken in on, asked on another device: the number is
@@ -84,24 +93,33 @@ class VoiceSecretary extends Line.Secretary {
     const l = this.state.asks; for (const k of Object.keys(l)) if (this.now() - l[k].at >= Line.ASK_MS) delete l[k];
     let id = 0; if (act) { id = this.state.askId = (this.state.askId || 0) + 1; l[id] = act; } this.save(); return id;
   }
+  // what the page is told of it: its number, how long it still waits (ms), and only: it can be refused by voice, not approved
+  asked(act) {
+    const ask = this.keep(act); if (!ask) return { ask };
+    return Object.assign({ ask, left: act.at + Line.ASK_MS - this.now() }, act.type === 'answer' && act.allow && act.lineCan === false ? { only: 'no' } : {});
+  }
   news(read) {
     const was = this.state.news.length;
     this.state.news = this.state.news.filter((x) => this.now() - x.at < NEWS_MS && x.id !== read);
     if (this.state.news.length !== was) this.save();
     return this.state.news;
   }
-  model(snap, t, extra) { return super.model(snap, t, [extra, ALOUD].filter(Boolean).join('\n\n')); }
-  // what you said -> { reply, speak, ask }; ask: the number of what waits for your yes, 0: nothing does. One at a time, with what it looks after (follow)
+  async model(snap, t, extra) {
+    const r = await super.model(snap, t, [extra, ALOUD].filter(Boolean).join('\n\n'));
+    if (r.action && r.action.type === 'ignore') throw Object.assign(new Error('not to it'), { ignored: true }); return r;
+  }
+  // what you said -> { reply, speak, ask }, or { ignored, ask }: a song or a talk in the room, not to it - nothing is
+  // answered or remembered, and what waited for your yes still does. ask: the number of what waits for your yes, 0: nothing does. One at a time, with what it looks after (follow)
   talk(text, ask) {
     const at = this.now(), t = answer(String(text || '').slice(0, 2000));
     const go = async () => {
-      this.state.pending = this.state.asks[ask] || null; delete this.state.asks[ask]; this.save();
-      let out; try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + (/[\u4e00-\u9fff]/.test(String(e.message)) ? e.message : '這次沒有處理成功，稍後再試') + '。'; }
+      const was = this.state.asks[ask] || null; this.state.pending = was; delete this.state.asks[ask]; this.save();
+      let out; try { out = await this.think(t, at); } catch (e) { if (e.ignored) { this.state.pending = null; return Object.assign({ ignored: true }, this.asked(was && this.now() - was.at < Line.ASK_MS ? was : null)); } out = '出錯了：' + (/[\u4e00-\u9fff]/.test(String(e.message)) ? e.message : '這次沒有處理成功，稍後再試') + '。'; }
       this.remember('me', t); this.remember('you', out);
-      const p = this.state.pending; this.state.pending = null; return { reply: out, speak: spoken(out), ask: this.keep(p) };
+      const p = this.state.pending; this.state.pending = null; return Object.assign({ reply: out, speak: spoken(out) }, this.asked(p));
     };
     const r = this.queue.then(go); this.queue = r.catch(() => {}); return r;
   }
 }
 
-module.exports = { VoiceSecretary, called, answer, spoken, NAME, STATE };
+module.exports = { VoiceSecretary, called, answer, yesNo, spoken, invented, NAME, STATE };

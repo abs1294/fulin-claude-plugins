@@ -11,6 +11,8 @@ test('its name: called, or only spoken of', () => {
 test('a yes and a no as they are said', () => {
   for (const t of ['好。', '好，好', '對。', '可以啊', '就這樣做', 'OK.']) assert.strictEqual(V.answer(t), '好', t);
   for (const t of ['不要。', '不用了', '先不要', '取消']) assert.strictEqual(V.answer(t), '不要', t);
+  for (const t of ['好喔', '沒問題', '不用了。', 'go', '好，執行']) assert.ok(V.yesNo(t), t);
+  for (const t of ['週報發給誰', '好，但是先跑測試', '']) assert.ok(!V.yesNo(t), t);
   for (const t of ['好像不對', '好，但是先跑測試', '不要刪掉它，改名就好', '可以幫我看一下嗎']) assert.strictEqual(V.answer(t), t);
 });
 test('read aloud: no numbers, paths, addresses; a long one cut, what it asks of you kept', () => {
@@ -51,7 +53,7 @@ test('two devices: a yes on one is never for what the other was told', async () 
 });
 test('an approval that cannot be given by voice: said so in its own words, not LINE\'s', async () => {
   const g = rig([]), board = g.sec.board; g.sec.board = async (m, p, b) => (m === 'STREAM' ? { events: [{ type: 'permission', requestId: 'r1', tool: 'shell', text: 'x', scopes: [{ id: 'always', label: '一律' }] }] } : board(m, p, b)); g.sec.watch('s1', '週報', 'x'); g.list[0].status = 'waiting'; await g.sec.follow();
-  const o = g.sec.open(g.sec.news()[0].id); assert.ok(/不能用說的核准/.test(o.text) && /就說「不要」/.test(o.text) && !/LINE/.test(o.text), o.text); const r = await g.sec.talk('好', o.ask); assert.ok(/不能用說的核准/.test(r.reply) && r.ask, r.reply); assert.ok(!g.calls.some((c) => c[0] === '/api/permission'));
+  const o = g.sec.open(g.sec.news()[0].id); assert.ok(/不能用說的核准/.test(o.text) && /就說「不要」/.test(o.text) && !/LINE/.test(o.text), o.text); const r = await g.sec.talk('好', o.ask); assert.ok(/不能用說的核准/.test(r.reply) && r.ask, r.reply); assert.deepStrictEqual([o.only, r.only], ['no', 'no'], 'the page is told: to be refused only'); assert.ok(!g.calls.some((c) => c[0] === '/api/permission'));
 });
 test('what is to be sent is shown as it goes out', async () => {
   const g = rig(['{"reply":"我去說。","action":{"type":"send","n":1,"text":"請他回「好」\\n這張卡 LINE 不能核准"}}']), a = await g.sec.talk('跟週報說'); assert.ok(a.reply.includes('請他回「好」\n這張卡 LINE 不能核准') && /說「好」就執行，說「不要」取消/.test(a.reply), a.reply); assert.ok(a.speak.includes('請他回「好」'), a.speak);
@@ -70,6 +72,29 @@ test('the ear that cannot start is not started for ever; what follows the name i
   for (let i = 0; i < 5; i++) e.touch(); assert.strictEqual(n, 1); assert.strictEqual(e.status().error, 'broken'); e.touch(true); assert.strictEqual(n, 2, 'tried again when you turn it on'); e.stop();
   const wav = (parts) => { const b = Buffer.alloc(44 + 32 * parts.reduce((a, [ms]) => a + ms, 0)); b.writeUInt32LE(16000, 24); let i = 44; for (const [ms, v] of parts) for (let k = 0; k < ms * 16; k++, i += 2) b.writeInt16LE(Math.round(Math.sin(k / 6) * v * 32767), i); return b; };
   assert.ok(voicedAfter(wav([[500, 0.002], [1000, 0.3], [700, 0.002]]), 1.5) < 90, 'its name alone'); assert.ok(voicedAfter(wav([[500, 0.002], [1000, 0.3], [150, 0.002], [150, 0.3], [650, 0.002]]), 1.5) >= 90, 'a short 好 after it');
+});
+test('what the model writes by itself on music is no words', () => {
+  for (const t of ['詞曲 李宗盛', '作詞：李宗盛 作曲：李宗盛', '詞曲 李宗盛 編曲 李宗盛']) assert.ok(V.invented(t), t);
+  for (const t of ['', '好', '幫我找李宗盛的歌', '詞曲 李宗盛是誰']) assert.ok(!V.invented(t), t);
+});
+test('music is told from speech all of it or not at all: a part left out could turn a no into a yes', (t) => {
+  const { spawnSync } = require('child_process'), fs = require('fs'), dir = tmpDir('sb-whisper-'); fs.mkdirSync(path.join(dir, 'faster_whisper'));
+  fs.writeFileSync(path.join(dir, 'faster_whisper', '__init__.py'), "import json\nclass S:\n    def __init__(s, t, p): s.text, s.no_speech_prob = t, p\nclass WhisperModel:\n    def __init__(s, *a, **k): pass\n    def transcribe(s, path, **k): return (S(*x) for x in json.loads(path)), None\n");
+  const ask = (segs, speech) => JSON.stringify({ id: 1, path: JSON.stringify(segs), speech }), mixed = [['好，', 0.1], ['先不要', 0.7]], music = [['詞曲 李宗盛', 0.75], ['字', 0.8]];
+  const bin = ['python', 'python3'].find((b) => { const x = spawnSync(b, ['-c', 'print(1)'], { encoding: 'utf8', windowsHide: true }); return !x.error && x.status === 0; });
+  if (!bin) return t.skip('no Python here');
+  const r = spawnSync(bin, ['-X', 'utf8', require('../lib/whisper').SCRIPT, 'serve', '{"precision":"cpu"}'], { input: [ask(mixed, true), ask(music, true), ask(music, false)].join('\n') + '\n', encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { PYTHONPATH: dir, PYTHONUTF8: '1' }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(r.stdout.trim().split('\n').slice(1).map((l) => JSON.parse(l).text), ['好，先不要', '', '詞曲 李宗盛字']);
+});
+test('a song in the room is not to it: not answered, not remembered, and what waits for a yes still does', async () => {
+  const ignore = '{"reply":"","action":{"type":"ignore"}}', g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore, ignore]), a = await g.sec.talk('停掉週報'), had = g.sec.state.history.length;
+  const b = await g.sec.talk('我們一起走過的那些日子', a.ask); assert.strictEqual(b.ignored, true); assert.ok(b.ask && !b.reply && b.only === undefined); assert.strictEqual(g.sec.state.history.length, had);
+  assert.ok(!g.calls.some((c) => c[0] === '/api/stop')); await g.sec.talk('好', b.ask); assert.strictEqual(g.calls.filter((c) => c[0] === '/api/stop').length, 1);
+  assert.deepStrictEqual(await g.sec.talk('風一樣消失在夕陽裡'), { ignored: true, ask: 0 });
+  { const k = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore]), t0 = 1e12; let t = t0; k.sec.now = () => t; const x = await k.sec.talk('停掉週報'); t += 240000; const y = await k.sec.talk('一句歌詞', x.ask); assert.deepStrictEqual([x.left, y.left], [600000, 360000], 'how long it still waits: from when it was asked'); }
+  const h = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore]), c = await h.sec.talk('停掉週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; assert.strictEqual((await h.sec.talk('一句歌詞', c.ask)).ask, 0, 'ten minutes, no longer');
+  assert.match(h.sec.system, /"type":"ignore"/);
 });
 test('a no: nothing is done', async () => {
   const g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}']);

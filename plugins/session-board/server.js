@@ -3930,16 +3930,17 @@ function createServer(token, port, deps = {}) {
           const c = await nameEar.check(audio); if (!c.ok) return send(res, 502, { ok: false, error: c.error });
           if (c.at === null || c.at === undefined) return send(res, 200, { ok: true, called: false, text: '' });
           askEar.warm().catch(() => {});
-          if (require('./lib/nameear').voicedAfter(audio, c.at) < 90) return send(res, 200, { ok: true, called: true, text: '' });   // (its name alone)
+          if (require('./lib/nameear').voicedAfter(audio, c.at) < 90) return send(res, 200, { ok: true, called: true, at: c.at, text: '' });   // (its name alone)
           at = c.at;
         }
         const called = body.awake !== true;
-        let r = await askEar.transcribe(audio, 'wav', [VoiceSec.NAME]), c = r.ok ? VoiceSec.called(r.text) : null;
+        let r = await askEar.transcribe(audio, 'wav', [VoiceSec.NAME], { speech: true }), c = r.ok ? VoiceSec.called(r.text) : null;
         // called, and its name not in what was written (Whisper leaves it out at times): only what came after the name is to it,
         // so that part is written out by itself - what was said in the room before it is not given back
-        if (called && r.ok && !c) { r = await askEar.transcribe(require('./lib/nameear').fromAt(audio, at), 'wav', []); if (r.ok) r.text = String(r.text || '').replace(/^\s*(?:[秘祕密蜜]\s*[書书]|[書书](?=[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w)|$))(?:[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w))*/, ''); }
+        if (called && r.ok && !c) { r = await askEar.transcribe(require('./lib/nameear').fromAt(audio, at), 'wav', [], { speech: true }); if (r.ok) r.text = String(r.text || '').replace(/^\s*(?:[秘祕密蜜]\s*[書书]|[書书](?=[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w)|$))(?:[\s,，、。!！?？:：;；…⋯—–~～·・]|\.(?!\w))*/, ''); }
         if (!r.ok) return send(res, 502, { ok: false, called, error: r.error });
-        return send(res, 200, { ok: true, called: called || !!c, text: c ? c.rest : r.text });
+        if (VoiceSec.invented(c ? c.rest : r.text)) { r.text = ''; if (c) c.rest = ''; }
+        const text = c ? c.rest : r.text; return send(res, 200, Object.assign({ ok: true, called: called || !!c, at, text }, VoiceSec.yesNo(text) ? { yesNo: true } : {}));
       }
       if (p === '/api/secretary/talk') {
         const text = String(body.text || '').trim(); if (!text) return send(res, 400, { ok: false, error: '沒有內容' });

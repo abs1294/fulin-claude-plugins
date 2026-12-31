@@ -18,6 +18,7 @@ try:
 except Exception:
     pass
 
+NO_SPEECH = 0.65
 MODELS = ['large-v3', 'large-v3-turbo', 'medium', 'small']
 
 
@@ -86,6 +87,13 @@ def serve(opts):
             rid = req.get('id')
             t = time.time()
             segs, info = m.transcribe(req['path'], language='zh', initial_prompt=req.get('prompt') or None, vad_filter=True)
+            # speech: nothing, when none of it is surely someone speaking (all of it or nothing: with a part left out,
+            # 「好，先不要」 could become 「好」). Music alone is written out as 「詞曲 李宗盛」 (seen 2026-12-31) - and
+            # told apart by its own no_speech_prob: 0.71-0.86 for music, 0.61 at most for
+            # a voice over music, a short 「好」 too (small)
+            segs = list(segs)
+            if req.get('speech') and all(s.no_speech_prob >= NO_SPEECH for s in segs):
+                segs = []
             text = ''.join(s.text for s in segs).strip()
             say({'id': rid, 'ok': True, 'text': text, 'ms': int((time.time() - t) * 1000)})
         except Exception as e:

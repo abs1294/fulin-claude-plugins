@@ -112,7 +112,8 @@ class LocalWhisper {
     return this.ready;
   }
   // a recording written out: its bytes and kind ('webm', 'mp4', ...) and the person's words -> {ok, text, ms} | {ok:false, error}
-  async transcribe(audio, ext, words) {
+  // o.speech: what is not surely someone speaking (music) is left out of it
+  async transcribe(audio, ext, words, o = {}) {
     try { await this.warm(); } catch (e) { return { ok: false, error: String(e.message || e) }; }
     const p = this.p; if (!p) return { ok: false, error: 'Whisper 程序沒有在跑' };
     // (a name nobody can guess, made new - 'wx' fails on anything already there, a link too - readable by you only: a
@@ -127,7 +128,7 @@ class LocalWhisper {
       if (t.unref) t.unref();
       const w = (o) => { clearTimeout(t); done(o); }; w.p = p;
       this.waiting.set(id, w);
-      try { p.stdin.write(JSON.stringify({ id, path: file, prompt: promptFor(words) }) + '\n'); } catch (e) { this.waiting.delete(id); clearTimeout(t); done({ ok: false, error: '送不進 Whisper 程序' }); }
+      try { p.stdin.write(JSON.stringify({ id, path: file, prompt: promptFor(words), speech: !!o.speech }) + '\n'); } catch (e) { this.waiting.delete(id); clearTimeout(t); done({ ok: false, error: '送不進 Whisper 程序' }); }
     });
     this.drop(file);
     if (this.p === p) this.touch();
