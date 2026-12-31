@@ -224,7 +224,7 @@ test('waiting on you and done for you to look at are told apart: amber and blue,
 
 // the mic's words kept as given, so what you change before sending is offered to be remembered (voiceFinish, go)
 const voicePart = ({ tidy = true, target = null } = {}) => {
-  const a = page.indexOf('async function voiceFinish()'), b = page.indexOf('// The mic on every box', a);
+  const a = page.indexOf('async function voiceFinish()'), b = page.indexOf('\n}\n', a) + 3;   // (that function only: what comes after it is another's)
   assert.ok(a > 0 && b > a, 'voiceFinish is there');
   const g = { setTimeout, clearTimeout, AbortController, TextDecoder, TextEncoder, JSON, Promise, TOKEN: 't', put: null };
   g.voice = { sid: 'S', state: 'listening', rec: null, mode: 'browser', target, heard: '哥特 push 一下', base: '先', tail: '好', failed: '', alts: [] };
