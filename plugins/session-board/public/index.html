@@ -1818,6 +1818,10 @@
   .peek-head .s { font-size: var(--fs-sm); color: var(--dim); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
   .peek-body { flex: 1; min-height: 0; overflow: auto; }
   .peek-body iframe { width: 100%; height: 100%; border: 0; display: block; }
+  /* A PDF is shown at the browser's own size, not the text size: Chrome's PDF viewer measures its scrolling with the page's
+     zoom and draws the pages without it, so at 1.3 the picture stood at the last page while the counter said 47 of 61 and
+     the rest of the scrolling did nothing (2026-12-31). The viewer has its own zoom buttons. */
+  .peek-body iframe:not(.htmlview) { zoom: calc(1 / var(--z, 1)); }
   .peek-body img { max-width: 100%; display: block; margin: 16px auto; }
   .peek-body pre { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .peek-body .msg { padding: 16px 20px; margin: 0; }
