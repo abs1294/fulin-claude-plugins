@@ -10988,7 +10988,7 @@ function schedForm(s) {
   const sel = el('select'); sel.style.maxWidth = '100%';
   const opts = sessions.filter((x) => x.cwd && !x.hidden);
   if (s.target === 'session' && s.sessionId && !opts.some((x) => x.sessionId === s.sessionId)) { const o = el('option', '', (s.sessionTitle || s.sessionId.slice(0, 8)) + '（現在沒開著）'); o.value = s.sessionId; o.dataset.cwd = s.cwd; o.dataset.title = s.sessionTitle || ''; sel.append(o); }
-  for (const x of opts) { const o = el('option', '', (x.folder || '') + ' · ' + (x.title || x.sessionId.slice(0, 8)).slice(0, 60)); o.value = x.sessionId; o.dataset.cwd = x.cwd; o.dataset.title = x.title || ''; sel.append(o); }
+  for (const x of opts) { const o = el('option', '', (x.folder || '') + ' · ' + (x.title || x.sessionId.slice(0, 8)).slice(0, 60)); o.value = x.sessionId; o.dataset.cwd = x.cwd; o.dataset.title = ownTitle(x); sel.append(o); }
   if (s.sessionId) sel.value = s.sessionId;
   const fb = el('select'); for (const [k, label] of [['notify', '只通知我（建議）'], ['fork', '開一個分身在看板跑，不動原本的'], ['takeover', '把它搬到看板來跑（終端機那個會被結束）']]) { const o = el('option', '', label); o.value = k; fb.append(o); } fb.value = st.fallback;
   const whereLine = el('div');
@@ -13243,10 +13243,12 @@ setInterval(() => voiceTermsLoad(), 600000);
 // The conversation the words were said in, for the tidying to put misheard English words, commands and names right
 // (the recognizer listens for Chinese: "git" comes back as 哥特; asked 2026-11-20): its title, its folder, the last few
 // messages on screen.
+// its title without the words not sent yet, which stand in for one in the list: what is kept or leaves this page
+const ownTitle = (s) => (s.ownTitle === undefined ? s.title : s.ownTitle) || '';
 function voiceContext(sid) {
   const s = sessions.find((x) => x.sessionId === sid);
   const recent = active === sid ? (items || []).filter((i) => (i.role === 'user' || i.role === 'assistant') && i.text).slice(-6).map((i) => String(i.text).slice(0, 400)) : [];
-  return s ? { sid, cwd: s.cwd || '', title: s.title || '', folder: s.folder || '', recent } : { sid, recent };
+  return s ? { sid, cwd: s.cwd || '', title: ownTitle(s), folder: s.folder || '', recent } : { sid, recent };
 }
 // The other way to hear (the setting 「誰來聽」: OpenAI 轉錄): the browser records, and what was said is written out by
 // OpenAI's transcription once you finish, with your words as keywords (server.js /api/transcribe). No words as you

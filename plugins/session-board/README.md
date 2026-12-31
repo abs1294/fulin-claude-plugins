@@ -401,7 +401,7 @@ auto 模式擋下某個動作時，對話裡那張卡片和輸入框上方的提
 | `lib/inbox/` | 收件：`store.js`（入庫、路由、分派）、`sources/`（每個來源一個檔：`gmail.js`、`slack.js`、`teams.js`，由 `sources/index.js` 列出）、`teams-localdb.js`（讀 Teams 本機快取）、`text.js`（HTML 轉文字、Snappy 解壓）、`index.js`（設定、排程、連接 Gmail） |
 | `lib/db.js` | SQLite 資料庫（設定、每月用量、標題） |
 | `hooks/hooks.json`、`scripts/session-end-hook.js` | SessionEnd hook：記下 session 是怎麼結束的 |
-| `scripts/peer-wake-hook.js` | UserPromptSubmit／PreToolUse(SendMessage) hook：傳話給睡著的看板對話前，請看板叫醒它（`/api/peer-wake`）並等它登記好；PostToolUse(ListAgents) hook：補上睡著的看板對話（`/api/peer-asleep`） |
+| `scripts/peer-wake-hook.js` | UserPromptSubmit／PreToolUse(SendMessage) hook：傳話給睡著的看板對話前，請看板叫醒它（`/api/peer-wake`）並等它登記好（登記檔還在、收件通道已經不在的，不算開著）；PostToolUse(ListAgents) hook：補上睡著的看板對話（`/api/peer-asleep`） |
 | `lib/keep.js`、`lib/autostart.js`、`scripts/proc-cmdline.ps1` | 常駐與關機後還原、開機自動啟動、讀取 session 的啟動指令 |
 | `lib/files.js` | 對話裡提到的檔案：是否存在、種類、Office 轉 PDF 的快取 |
 | `public/index.html` | 頁面 |

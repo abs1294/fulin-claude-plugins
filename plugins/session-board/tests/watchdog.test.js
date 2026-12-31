@@ -71,6 +71,11 @@ function rig(sessions, endings, settings) {
 }
 const MIN = 60000;
 
+test('told by its own title, not by what is typed in it and not sent', async () => {
+  const r = rig([{ sessionId: 'a', title: '草稿：秘密', ownTitle: '新對話', status: 'busy', owner: 'board', activeAt: 1000 }], {}, { stuck: true, stuckMinutes: 10 });
+  await r.dog.tick(1000 + 11 * MIN); assert.match(r.told[0], /可能卡住：新對話/); assert.ok(!/秘密/.test(r.told[0] + r.mem));
+});
+
 test('stuck: told once per standstill, never acted on; a session that moves again can be reported again', async () => {
   const s = { sessionId: 'a', title: '建置', status: 'busy', owner: 'terminal', activeAt: 1000 };
   const r = rig([s], {}, { stuck: true, stuckMinutes: 10 });

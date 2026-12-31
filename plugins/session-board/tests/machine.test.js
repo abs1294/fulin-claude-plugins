@@ -21,6 +21,10 @@ const make = (o = {}) => {
   return c;
 };
 
+test('a conversation\'s row is not called by what you have typed in it and not sent', () => {
+  const g = require('../lib/machine').group([{ pid: 5, ppid: 1, name: 'claude.exe', mem: 1, cpu: 0, at: 1 }], [{ sessionId: 'abcdefgh-1', pid: 5, title: '草稿：秘密', ownTitle: '' }], 1);
+  assert.strictEqual(g[0].name, '對話「abcdefgh」');
+});
 test('memory: told after a minute over the point, with who uses most; closed when it has eased; not again within half an hour', async () => {
   const c = make(); c.ram = 85; await c.run(60); assert.strictEqual(c.opened.length, 0, 'not yet a minute'); assert.strictEqual(c.asks, 0, 'who it is: not asked before');
   await c.run(10); assert.strictEqual(c.opened.length, 1); assert.strictEqual(c.asks, 1);

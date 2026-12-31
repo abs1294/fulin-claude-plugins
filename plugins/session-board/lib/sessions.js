@@ -38,6 +38,13 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// A conversation's title without the words not sent yet, which stand in for one in the list (server.js sessions()): what is
+// kept, or told to anyone but you at the page (a schedule, LINE, a phone's notice, the daily reports, another conversation)
+const ownTitle = (s) => (s.ownTitle === undefined ? s.title : s.ownTitle) || '';
+// The same for a title that is only text by now: kept before 0.114.3, or sent by a page opened before it. A guess - you may
+// have named one so yourself - so only where nothing better says (titleSent in server.js, title_own in lib/schedule.js, load in lib/line.js)
+const sentTitle = (t) => (typeof t !== 'string' || /^(草稿：|暫存：|還沒送出：\d+ 個附件$)/.test(t) ? '' : t);
+
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
 }
@@ -425,7 +432,7 @@ function buildSessions(opts = {}, now = Date.now()) {
   return out.sort(compareSessions);
 }
 
-module.exports = {
+module.exports = { ownTitle, sentTitle,
   DEFAULTS, STALE_MS, sidKey, encodeCwd, pidAlive, readRegistry, lastTitles, cachedTitles, primeTitles, setCodes, lastTurnAt, lastModel, clearedAt,
   findTranscript, readSummary, lastMessages, gitBranch, groupOf, groupUnknown, WRITING_MS, compareSessions, buildSessions,
 };

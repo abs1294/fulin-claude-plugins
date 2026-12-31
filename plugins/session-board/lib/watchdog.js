@@ -36,6 +36,7 @@
 //      quota() -> {fiveHour: {pct, resetsAt} | null, sevenDay: …} (optional)
 const fs = require('fs');
 const { queuedSaid, offMain } = require('./history');
+const { ownTitle } = require('./sessions');
 
 const DEFAULTS = { stuck: true, stuckMinutes: 10, limitResume: false, errorRetry: false, modelSwitch: true, switchTo: 'opus' };
 const TAIL = 256 * 1024;
@@ -155,7 +156,7 @@ function ending(file) {
 }
 
 const clock = (t) => new Date(t).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-const nameOf = (s) => String(s.title || s.name || s.sessionId || '').slice(0, 40) || '（沒有名稱）';
+const nameOf = (s) => String(ownTitle(s) || s.name || s.sessionId || '').slice(0, 40) || '（沒有名稱）';
 
 class Watchdog {
   constructor(ops) { this.ops = ops; this.busy = false; this.ends = new Map(); /* session -> {key, value}: a transcript is read again only when it has changed */ }

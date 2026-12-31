@@ -10,6 +10,36 @@ const H = require('../scripts/peer-wake-hook');
 
 const NAME = 'fulin-claude-plugins-59794583';
 
+test('an entry left behind, its number another program\'s now, is nobody: the send is held until the one woken is there (2026-12-24)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-')), at = process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-left-' + process.pid : path.join(dir, 's');
+  const send = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', session_id: 'me', tool_input: { to, message: 'hi' } });
+  const o = { liveNames: () => H.liveNames(dir), leftBehind: (ids) => H.leftBehind(ids, dir), liveAddrs: () => H.liveAddrs(dir), waitMs: 80, stepMs: 10, board: async () => ({ found: [{ name: NAME, sessionId: 's', state: 'waking' }] }) };
+  const inbox = require('net').createServer((s) => { s.on('error', () => {}); s.end(); });
+  fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, sessionId: 's', name: NAME, messagingSocketPath: at }));
+  try {
+    assert.match(await H.run(send(NAME), o), /還沒登記好/, 'not taken for open');
+    assert.match(await H.run(send('uds:' + at), Object.assign({}, o, { board: async () => ({ found: [{ name: NAME, sessionId: 's', state: 'waking', asked: 'uds:' + at }] }) })), /還沒登記好/, 'nor by its address');
+    await new Promise((r) => inbox.listen(at, r));
+    assert.strictEqual(await H.run(send(NAME), o), '', 'its inbox is there: let go'); assert.strictEqual(await H.run(send('uds:' + at), o), '');
+  } finally { inbox.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an old name of one that runs under another now is not one to send to (review 2026-12-31)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-')), pipe = (n) => process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-two-' + n + process.pid : path.join(dir, n);
+  const inbox = require('net').createServer((s) => { s.on('error', () => {}); s.end(); }), OLD = 'old-59794583';
+  // (the old one is read last: its name is not taken for the session's)
+  fs.writeFileSync(path.join(dir, '1.json'), JSON.stringify({ pid: process.pid, sessionId: 's', name: NAME, messagingSocketPath: pipe('n') }));
+  fs.writeFileSync(path.join(dir, '2.json'), JSON.stringify({ pid: process.pid, sessionId: 's', name: OLD, messagingSocketPath: pipe('o') }));
+  const o = { liveNames: () => H.liveNames(dir), leftBehind: (ids) => H.leftBehind(ids, dir), waitMs: 80, stepMs: 10, board: async () => ({ found: [{ name: NAME, sessionId: 's', state: 'up', asked: OLD }] }) };
+  try {
+    await new Promise((r) => inbox.listen(pipe('n'), r));
+    const out = await H.run({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', session_id: 'me', tool_input: { to: OLD, message: 'hi' } }, o);
+    assert.match(out, new RegExp('它的名字是 ' + NAME)); assert.ok(!out.includes('它的名字是 ' + OLD));
+    fs.writeFileSync(path.join(dir, '2.json'), JSON.stringify({ pid: process.pid, sessionId: 's', name: NAME, messagingSocketPath: pipe('o') }));
+    assert.strictEqual((await H.leftBehind(['s'], dir)).size, 0, 'the same name, one entry of it alive: there');
+  } finally { inbox.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('partsOf: only what is around "-" and 8 of an id is sent to the board (which says which names, if any)', () => {
   assert.strictEqual(H.partsOf('沒有名字，commit 442ff7a、x-ABCDEF12、x-1234567'), '', 'nothing of that form: the board is not asked');
   assert.strictEqual(H.partsOf('跟 ' + NAME + ' 說'), '跟 ' + NAME + ' 說');
@@ -69,7 +99,7 @@ test('run: UserPromptSubmit tells Claude it is up; PreToolUse holds the send unt
   const send = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to, message: 'hi' } });
   assert.strictEqual(await H.run(send(NAME), { liveNames: world([], 2, [NAME]), board, stepMs: 10 }), '', 'up in time: let the send go');
   assert.strictEqual(await H.run(send(NAME + ' [7c75ec]'), { liveNames: world([NAME], 0, []), board }), '', 'a listed name with its ref');
-  assert.strictEqual(await H.run(send('uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab'), { liveAddrs: () => new Set(['uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab']), board: () => { throw new Error('not asked'); } }), '', 'the address of one that is running');
+  assert.strictEqual(await H.run(send('uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab'), { liveAddrs: () => new Set(['uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab']), inboxGone: async () => false, board: () => { throw new Error('not asked'); } }), '', 'the address of one that is running');
   const held = JSON.parse(await H.run(send(NAME), { liveNames: world([], 1e9, []), board, stepMs: 10, waitMs: 60 }));
   assert.strictEqual(held.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(held.hookSpecificOutput.permissionDecisionReason, /還沒送出/);
@@ -100,7 +130,7 @@ test('run: asked for by what is not its name (its id, a name made from its id, t
   // the one it is sent to is one whole name, not words to find a name in (review 2026-12-31)
   const sent = []; await H.run(send('接手 ' + NAME + ' 的事'), { liveNames: world([], 0, []), board: async (q) => { sent.push(q); return { found: [] }; } });
   assert.deepStrictEqual(sent, [{ text: '接手 ' + NAME + ' 的事', whole: true }]);
-  assert.strictEqual(await H.run(send(ADDR), { liveAddrs: () => new Set([ADDR]), board: () => { throw new Error('not asked'); } }), '', 'the address of one running: let through');
+  assert.strictEqual(await H.run(send(ADDR), { liveAddrs: () => new Set([ADDR]), inboxGone: async () => false, board: () => { throw new Error('not asked'); } }), '', 'the address of one running: let through');
   assert.strictEqual(await H.run(send(ADDR), { liveAddrs: () => new Set(), liveNames: world([], 0, []), board: async () => ({ found: [] }) }), '', 'nobody known by it: Claude Code says so itself');
   const p = JSON.parse(await H.run({ hook_event_name: 'UserPromptSubmit', prompt: '跟 ' + MADE + ' 說' }, { board: board(MADE, 'up'), liveNames: world([REAL], 0, []) }));
   assert.ok(p.hookSpecificOutput.additionalContext.includes('to 要填 ' + REAL));

@@ -12,6 +12,14 @@ const tmp = () => { const d = tmpDir('sb-sched-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const at = (y, m, d, h, n) => new Date(y, m - 1, d, h, n, 0, 0).getTime();
 
+test('a title that was what you had typed and not sent is not given back by a schedule kept before (0.114.3)', () => {
+  const f = path.join(tmp(), 's.db'), S = new Schedules(f), id = 'fcddb7be-012a-460b-bb6e-4ca9c9f93b75';
+  const v = (t) => clean({ kind: 'daily', at: '9:05', target: 'session', sessionId: id, cwd: 'C:\\work', prompt: 'x', sessionTitle: t }).value;
+  const { sentTitle } = require('../lib/sessions');
+  assert.deepStrictEqual(['草稿：秘密', '暫存：秘密', '還沒送出：2 個附件', '草稿整理', '還沒送出：原因', undefined].map(sentTitle), ['', '', '', '草稿整理', '還沒送出：原因', '']);
+  S.save(v('草稿：合約審閱')); assert.deepStrictEqual(S.list().map((x) => x.sessionTitle), ['草稿：合約審閱'], 'named so by you: kept');
+  S.db.exec('UPDATE schedule SET title_own = 0'); assert.deepStrictEqual(S.list().map((x) => x.sessionTitle), [''], 'kept before');
+});
 test('what is saved is checked: time, date, weekdays, hours, where and what', () => {
   const ok = { kind: 'daily', at: '9:05', target: 'folder', cwd: 'C:\\work', prompt: '整理昨天的進度\n第二行' };
   const v = clean(ok).value;

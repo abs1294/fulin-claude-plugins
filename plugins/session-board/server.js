@@ -657,7 +657,7 @@ function createServer(token, port, deps = {}) {
       if (o && typeof o.sid === 'string' && o.sid) { const x = sessions().find((y) => y.sessionId === o.sid.slice(0, 80)); const c = channels.get(o.sid.slice(0, 80)); cwd = (x && x.cwd) || (c && c.cwd) || ''; }
       if (!cwd && o && typeof o.cwd === 'string' && o.cwd && knownFolder(o.cwd)) cwd = o.cwd;
     } catch (e) { cwd = ''; }
-    const sources = !cwd ? [] : sessions().filter((x) => x.cwd && fitKey(String(x.cwd)) === fitKey(cwd)).flatMap((x) => [x.title, x.folder]).concat([path.basename(cwd)]);
+    const sources = !cwd ? [] : sessions().filter((x) => x.cwd && fitKey(String(x.cwd)) === fitKey(cwd)).flatMap((x) => [S.ownTitle(x), x.folder]).concat([path.basename(cwd)]);
     return { cwd, file: Vocab.fileFor(cwd), sources };
   };
   // your OpenAI API key, for the transcription (settings page); kept in this computer's board folder, never shown back
@@ -1519,7 +1519,7 @@ function createServer(token, port, deps = {}) {
   // title: told by those, nobody knew which one it was - 2026-11-24).
   const working = () => {
     const a = channels.active(); if (!a.length) return a;
-    let t = new Map(); try { t = new Map(sessions().map((s) => [s.sessionId, s.title])); } catch (e) {}
+    let t = new Map(); try { t = new Map(sessions().map((s) => [s.sessionId, S.ownTitle(s)])); } catch (e) {}
     return a.map((x) => Object.assign({}, x, { title: t.get(x.sessionId) || x.title }));
   };
   // What stands in the way of a restart asked for by conversations (asked 2026-12-05: 「不要被你自己卡住」 - a conversation
@@ -1750,6 +1750,8 @@ function createServer(token, port, deps = {}) {
   const dms = new Map();
   const defaultMode = (dir, anew) => { const at = dir || path.join(os.homedir(), '.claude'), hit = dms.get(at); if (hit && !anew && Date.now() - hit.at < 5000) return hit.v; const v = settingsMode(path.join(at, 'settings.json')); dms.set(at, { at: Date.now(), v }); return v; };
   const find = (sid) => { fresh(); return sessions().find((x) => x.sessionId === sid); };
+  // a title a page sent: one that reads as what is typed and not sent (a page opened before 0.114.3) gives way to the conversation's own
+  const titleSent = (sid, t) => { t = typeof t === 'string' ? t : ''; if (S.sentTitle(t)) return t; const s = sid && find(sid); return s ? S.ownTitle(s) : ''; };
   // For a read (a conversation's messages, figures, compactions, a step, a picture, its changes - they use its id and
   // folder, which do not change): the list as it is kept, at most a second old; only one not on it - made a moment ago -
   // is looked for on a new list. find() throws the kept list away each time: measured 2026-12-24 with 97 conversations,
@@ -1996,7 +1998,7 @@ function createServer(token, port, deps = {}) {
   const cap = new AutoCap({ read: () => config.value('autoSends', {}), write: (v) => config.setValue('autoSends', v),
     stopped: (sid) => notices.openList().some((n) => n.key === 'auto-cap:' + sid),
     stop: (sid, n, again) => {
-      const c = channels.get(sid), s = cache.list.find((x) => x.sessionId === sid), name = (c && c.title) || (s && s.title) || sid.slice(0, 8);
+      const c = channels.get(sid), s = cache.list.find((x) => x.sessionId === sid), name = (c && c.title) || (s && S.ownTitle(s)) || sid.slice(0, 8);
       const text = '看板在一小時內已經自動送了 ' + n + ' 則訊息給它，次數不正常，先停下來免得一直耗用額度。你自己送的訊息不受影響。看過對話確定沒問題後，把這則通知按掉，看板才會恢復自動送。';
       if (!again) { try { (deps.tell || tell)('看板停止自動送訊息：' + name, text, sid); } catch (e) {} }
       // (no sessionId: a notice of a session is put away by itself when that session ends)
@@ -2062,7 +2064,9 @@ function createServer(token, port, deps = {}) {
   // terminal opened with it, a /rename, a collaboration - and written down then: see lib/codes.js remember)
   const codeOf = (sid0) => { const sid = inPlaceOf(sid0), kept = Codes.kept(config.value, sid, config.setValue); if (kept) return kept; const f = Codes.fixed(sid, cwdOf(sid)); return f ? Codes.remember(config.value, config.setValue, sid, f) : ''; };
   // runs in a terminal now, not on the board (/api/peer-wake, /api/peer-asleep): reached there
-  const liveIds = () => new Set(S.readRegistry(S.DEFAULTS.sessionsDir).filter((r) => !channels.deadPids.has(r.pid) && S.pidAlive(r.pid)).map((r) => r.sessionId));
+  // of these ids, those open somewhere now: registered, the process there, and its inbox too (lib/peersock.js)
+  // (one begun a moment ago is, though it may not listen yet; starting = false: those that listen)
+  const openNow = (ids, starting) => { const want = new Set(ids); return require('./lib/peersock').present(S.readRegistry(S.DEFAULTS.sessionsDir).filter((r) => want.has(r.sessionId) && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid)), starting); };
   const folderKey = (d) => { const p = d ? path.resolve(d) : ''; return process.platform === 'win32' ? p.toLowerCase() : p; };
   // known by its name to others - a member of a collaboration under way, or one whose name was written down (one that went on
   // under another id): what tells a terminal session's /clear (trackCollabNames). Not every session has a name of its own
@@ -2329,7 +2333,7 @@ function createServer(token, port, deps = {}) {
     stopped: (k) => notices.openList().some((n) => n.key === 'collab-brief:' + k),
     stop: (k) => {
       const [cid, sid] = k.split(':'), s = cache.list.find((x) => x.sessionId === sid);
-      notices.open({ key: 'collab-brief:' + k, kind: 'board', title: '合作 #' + cid + ' 的說明一直要重送，已經停下來', text: '對話「' + ((s && s.title) || sid.slice(0, 8)) + '」短時間內一直被要求再收一次同一份合作說明，看板已停止自動送給它，免得一直叫醒它、耗用額度。常見原因是這台電腦還開著另一個舊版看板或預覽版。把那一個關掉後，把這則通知按掉就會恢復。' });
+      notices.open({ key: 'collab-brief:' + k, kind: 'board', title: '合作 #' + cid + ' 的說明一直要重送，已經停下來', text: '對話「' + ((s && S.ownTitle(s)) || sid.slice(0, 8)) + '」短時間內一直被要求再收一次同一份合作說明，看板已停止自動送給它，免得一直叫醒它、耗用額度。常見原因是這台電腦還開著另一個舊版看板或預覽版。把那一個關掉後，把這則通知按掉就會恢復。' });
     },
   });
   if (!deps.noTimers) {
@@ -2543,7 +2547,7 @@ function createServer(token, port, deps = {}) {
   if (seedErrors.length) notices.open({ key: 'verify-seed', kind: 'limit', update: true, title: '上次驗證留下的種子拿不掉', text: seedErrors.join('；').slice(0, 800) });
   try { notices.close('board-restart', 'restarted'); } catch (e) {}   // it did start again, whoever did it
   if (deps.fellBack) { restartLog('the new one (' + deps.fellBack + ') did not come up; this one was started again in its place'); restartTell('看板沒有換成新版：新的看板起不來', '要換成 ' + deps.fellBack + '，起不來，所以換回 ' + VERSION + '。原因記在 ~/.claude/session-board/server.log。'); }
-  const titleOf = (sid, fallback) => { try { fresh(); const s = sessions().find((x) => x.sessionId === sid); return (s && s.title) || fallback || ''; } catch (e) { return fallback || ''; } };
+  const titleOf = (sid, fallback) => { try { fresh(); const s = sessions().find((x) => x.sessionId === sid); return (s && S.ownTitle(s)) || fallback || ''; } catch (e) { return fallback || ''; } };
   // 1. Conversations the board runs: told by lib/chat.js the moment their state changes or they are taken off.
   channels.onStatus = (c, from, to) => { if (bySecretary().has(c.sessionId)) return; if (channels.isEmpty && channels.isEmpty(c)) return; notices.status({ sessionId: c.sessionId, title: c.title || '新對話' }, from, to); };
   channels.onGone = (sid) => { notices.gone(sid); };
@@ -2598,7 +2602,7 @@ function createServer(token, port, deps = {}) {
     fresh();
     const r = await Digest.build({ inbox: on ? inbox.inbox : null, poll: on ? () => inbox.poll() : null, gmail, ask: deps.digestAsk || LineLib._claudeAsk({}),
       talks: async (since) => {
-        const open = sessions().filter((s) => !s.programHidden && (s.saidAt || 0) >= since).map((s) => ({ at: s.saidAt, cwd: s.cwd || '', folder: s.folder || '', title: s.title || '', last: s.lastUser || '' }));
+        const open = sessions().filter((s) => !s.programHidden && (s.saidAt || 0) >= since).map((s) => ({ at: s.saidAt, cwd: s.cwd || '', folder: s.folder || '', title: S.ownTitle(s), last: s.lastUser || '' }));
         const past = (await Past.listAsync({ projectsDir: S.DEFAULTS.projectsDir, limit: 120, exclude: new Set(sessions().map((s) => s.sessionId)), hide: (d) => inHiddenFolder(d.cwd) || (pref('hideProgramSessions') && pastProgram(d, boardStarted())), names: customTitles() })).items.filter((x) => x.at >= since).map((x) => ({ at: x.at, cwd: x.cwd, folder: x.folder, title: x.title, last: x.last }));
         return open.concat(past).sort((a, b) => b.at - a.at);
       },
@@ -2610,7 +2614,7 @@ function createServer(token, port, deps = {}) {
           return out.split(/\r?\n/).filter(Boolean).map((t) => ({ folder: path.basename(cwd), text: t }));
         }))).flat();
       },
-      waiting: async () => sessions().filter((s) => !s.hidden && !s.programHidden && (s.status === 'waiting' || (s.status === 'idle' && s.resultAt > s.seenAt))).map((s) => ({ title: String(s.title || '').slice(0, 60), folder: s.folder || '', what: s.status === 'waiting' ? '等你核准或回答' : '做完了，你還沒看' })),
+      waiting: async () => sessions().filter((s) => !s.hidden && !s.programHidden && (s.status === 'waiting' || (s.status === 'idle' && s.resultAt > s.seenAt))).map((s) => ({ title: (S.ownTitle(s) || '新對話').slice(0, 60), folder: s.folder || '', what: s.status === 'waiting' ? '等你核准或回答' : '做完了，你還沒看' })),
       schedules: async () => { const end = new Date(); end.setHours(23, 59, 59, 999); return schedules.list().filter((s) => s.enabled && s.target !== 'digest' && s.next && s.next <= end.getTime()).sort((a, b) => a.next - b.next).map((s) => ({ name: s.name, time: new Date(s.next).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) })); },
     });
     const p = await (deps.linePush || LineLib.push)(r.text);
@@ -3385,12 +3389,12 @@ function createServer(token, port, deps = {}) {
           else if (text && x.byId && !names.has(x.byId) && alone(x.byId) && oneOf((y) => y.byId === x.byId)) hits.push(Object.assign(x, { asked: x.byId }));
           else if (x === byIdHit) hits.push(Object.assign(x, { asked: id }));
         }
-        const live = hits.length ? liveIds() : new Set();
+        const ids = hits.map((x) => x.c.sessionId), live = await openNow(ids), hears = await openNow(ids, false);
         const found = hits.slice(0, 5).map((hit) => {
           const c = hit.c, at = Object.assign({ name: hit.name, sessionId: c.sessionId }, addr ? { asked: addr } : hit.asked ? { asked: hit.asked } : {});
           if (isTurnProvider(c.provider)) return Object.assign(at, { state: 'none', why: '它是 ' + (PROVIDER_WORD[c.provider] || c.provider) + ' 對話，SendMessage 只到得了 Claude 對話' });   // (at work or not)
           if (c.proc) return Object.assign(at, { state: 'up' });
-          if (live.has(c.sessionId)) return Object.assign(at, { state: 'none' });   // runs in a terminal now: reached there
+          if (live.has(c.sessionId)) return Object.assign(at, { state: hears.has(c.sessionId) ? 'none' : 'up' });   // runs in a terminal now: reached there (up: once it listens - the hook waits)
           const why = !fs.existsSync(c.cwd) ? '它的資料夾不在了（' + c.cwd + '）' : channels.isEmpty(c) ? '它還沒有任何內容' : '';
           if (why) return Object.assign(at, { state: 'none', why });
           if (c._recycling && c._recycling.exitCode === null && !c._recycling.signalCode) return Object.assign(at, { state: 'ending' });
@@ -3406,8 +3410,9 @@ function createServer(token, port, deps = {}) {
       // and those of a folder left out in the settings. -> { asleep: [{name, title, cwd, at}], more }
       if (p === '/api/peer-asleep') {
         const from = typeof body.from === 'string' ? body.from : '', near = folderKey(typeof body.cwd === 'string' ? body.cwd : '');
-        const live = liveIds(), titles = new Map(sessions().map((s) => [s.sessionId, s.ownTitle])), sec = bySecretary();
-        const all = channels.list().filter((c) => c.sessionId !== from && !c.boardInternal && !sec.has(c.sessionId) && !inHiddenFolder(c.cwd) && !isTurnProvider(c.provider) && !c.proc && !channels.isEmpty(c) && !live.has(c.sessionId) && fs.existsSync(c.cwd))
+        const titles = new Map(sessions().map((s) => [s.sessionId, S.ownTitle(s)])), sec = bySecretary();
+        const shut = channels.list().filter((c) => c.sessionId !== from && !c.boardInternal && !sec.has(c.sessionId) && !inHiddenFolder(c.cwd) && !isTurnProvider(c.provider) && !c.proc && !channels.isEmpty(c) && fs.existsSync(c.cwd)), live = await openNow(shut.map((c) => c.sessionId));
+        const all = shut.filter((c) => !live.has(c.sessionId))
           .map((c) => ({ name: codeOf(c.sessionId), title: String(titles.get(c.sessionId) || c.title || '').replace(/\s+/g, ' ').slice(0, 60), cwd: c.cwd, at: Math.max(c.lastResultAt || 0, c.createdAt || 0) })).filter((x) => x.name)
           .sort((x, y) => (folderKey(y.cwd) === near) - (folderKey(x.cwd) === near) || y.at - x.at);
         return send(res, 200, { ok: true, asleep: all.slice(0, 20), more: Math.max(0, all.length - 20) });
@@ -3980,7 +3985,7 @@ function createServer(token, port, deps = {}) {
         { const vo = vocabOf({ sid: body.context && body.context.sid, cwd: body.context && body.context.cwd }); if (vo.file) for (const t of Vocab.terms(vo.sources, 100, vo.file)) fd.append('keywords[]', t); }
         for (const l of ['zh', 'en']) fd.append('languages[]', l);
         const cx = body.context && typeof body.context === 'object' ? body.context : {};
-        const prompt = [cx.title, cx.folder].filter((x) => typeof x === 'string' && x).join(' / ').slice(0, 300);
+        const prompt = [titleSent(cx.sid, cx.title), cx.folder].filter((x) => typeof x === 'string' && x).join(' / ').slice(0, 300);
         if (prompt) fd.append('prompt', '對話：' + prompt);
         try {
           const r = await (deps.fetch || fetch)('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + key }, body: fd });
@@ -3997,7 +4002,7 @@ function createServer(token, port, deps = {}) {
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
         // the conversation it is said in, to put misheard English words and names right (lib/tidy.js withContext); bounded
         const cx = body.context && typeof body.context === 'object' ? body.context : null;
-        const context = cx ? { sid: String(cx.sid || '').slice(0, 80), title: String(cx.title || '').slice(0, 200), folder: String(cx.folder || '').slice(0, 200), recent: (Array.isArray(cx.recent) ? cx.recent : []).slice(-6).map((x) => String(x || '').slice(0, 600)),
+        const context = cx ? { sid: String(cx.sid || '').slice(0, 80), title: titleSent(cx.sid, cx.title).slice(0, 200), folder: String(cx.folder || '').slice(0, 200), recent: (Array.isArray(cx.recent) ? cx.recent : []).slice(-6).map((x) => String(x || '').slice(0, 600)),
           alts: (Array.isArray(cx.alts) ? cx.alts : []).slice(0, 20).map((a) => (Array.isArray(a) ? a : []).slice(0, 4).map((x) => String(x || '').slice(0, 300))) } : null;
         // and this person's words and the corrections learned from them (lib/vocab.js)
         // (of the conversation's project only: another project's names are noise to it)
@@ -4538,7 +4543,7 @@ function createServer(token, port, deps = {}) {
         if (!S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '它還沒有對話內容，沒有東西可以複製' });
         const c = channels.create(s.cwd, crypto.randomUUID());
         { const from = channels.get(s.sessionId); if (from && from.authTold) c.authTold = from.authTold.slice(); }   // (what it was told stands in the copy too: lib/chat.js _keptBlock)
-        c.forkOf = s.sessionId; c.title = ('分身：' + ((s.ownTitle === undefined ? s.title : s.ownTitle) || '')).slice(0, 60);
+        c.forkOf = s.sessionId; c.title = ('分身：' + S.ownTitle(s)).slice(0, 60);
         keepGroup(s.sessionId, c.sessionId);   // beside the one it was copied from
         if (channels._save) channels._save();
         fresh();
@@ -4688,7 +4693,8 @@ function createServer(token, port, deps = {}) {
         if (!c.ok) return send(res, 400, { ok: false, error: c.error });
         if (c.value.target === 'digest') { const d = ownDigest(); if (!d || Number(body.id) !== d.id) return send(res, 400, { ok: false, error: '每天上班統整在收件頁打開，這裡只改它的時間' }); }
         else if (body.id && (schedules.get(body.id) || {}).target === 'digest') return send(res, 400, { ok: false, error: '每天上班統整不能改成別的排程' });
-        if (c.value.target === 'session' && !c.value.sessionTitle) { const s = find(c.value.sessionId); if (s) c.value.sessionTitle = s.title || ''; }
+        // (closed since: the title kept with it stays)
+        if (c.value.target === 'session') { const was = body.id ? schedules.get(body.id) : null; c.value.sessionTitle = titleSent(c.value.sessionId, c.value.sessionTitle) || (was && was.sessionId === c.value.sessionId ? was.sessionTitle : ''); }
         if (c.value.target === 'goal' && (!isOn('goal2') || !(await goal2.list()).installed)) return send(res, 400, { ok: false, error: '這台電腦沒有裝 goal2，不能交辦 goal' });
         if (c.value.agent && !channels.roles(c.value.cwd).some((r) => r.name === c.value.agent)) return send(res, 400, { ok: false, error: '這個資料夾沒有「' + c.value.agent + '」這個角色' });
         return send(res, 200, { ok: true, id: schedules.save(c.value, body.id) });
@@ -5057,7 +5063,7 @@ function createServer(token, port, deps = {}) {
       if (!deps.noTimers) { saidIndex.at = 0; await saidIndex.refresh(); }   // what was said since the last look is in it too
       const known = boardStarted(), sec = bySecretary(), given = customTitles(), m = new Map();
       for (const x of (await Past.listAsync({ projectsDir: S.DEFAULTS.projectsDir, days: 0, limit: 5000 })).items) if (!sec.has(x.sessionId) && !inHiddenFolder(x.cwd) && !pastProgram(x, known)) m.set(x.sessionId, { title: given[x.sessionId] || x.title, cwd: x.cwd, folder: x.folder });
-      for (const s of sessions()) { if (s.secretary || s.folderHidden || s.byProgram) m.delete(s.sessionId); else m.set(s.sessionId, { title: s.ownTitle === undefined ? s.title : s.ownTitle, cwd: s.cwd, folder: s.folder }); }
+      for (const s of sessions()) { if (s.secretary || s.folderHidden || s.byProgram) m.delete(s.sessionId); else m.set(s.sessionId, { title: S.ownTitle(s), cwd: s.cwd, folder: s.folder }); }
       dayAbout = m;
       // what the board itself sent into a conversation (a schedule, a health check, the secretary) was not said by you
       let runs = []; try { runs = schedules.runs(2000); } catch (e) {}
@@ -5066,6 +5072,7 @@ function createServer(token, port, deps = {}) {
     },
     about: (sid) => dayAbout.get(sid) || null,
   });
+  server.daily = daily;
   // sites of this computer's localhost, for a device that has the board open through Tailscale (lib/localweb.js)
   const localWeb = deps.localWeb || new LocalWeb({ ip: () => (remote ? remote.ip : ''), names: () => (remote && remote.name ? [remote.name, remote.name.split('.')[0]] : []), allows: (a) => gate.allows(a), never: [Number(port), LineLib.PORT] });
   server.localWeb = localWeb;

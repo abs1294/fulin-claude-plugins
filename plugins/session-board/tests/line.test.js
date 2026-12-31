@@ -42,6 +42,34 @@ function rig(answers, o = {}) {
 }
 const hook = async (r, raw, sig) => { const code = r.sec.hook(raw, sig === undefined ? sign(raw) : sig); await r.sec.queue; return code; };
 
+test('what you have typed and not sent, standing in for a title in the list, is not told', async () => {
+  const r = rig([{ reply: '好', action: null }]); r.sessions.push({ sessionId: 's9', title: '草稿：還沒送出的秘密', ownTitle: '', cwd: 'C:\\work\\X', status: 'idle', owner: 'board', activeAt: 9000 });
+  await hook(r, body(ev('現在有什麼'))); assert.ok(r.prompts.length && !/還沒送出的秘密/.test(JSON.stringify(r.prompts)), JSON.stringify(r.prompts).slice(0, 400)); assert.match(JSON.stringify(r.prompts), /沒有標題/);
+});
+test('kept before 0.114.3, where what was typed and not sent can be anywhere for a title: only what has none of it is taken', async () => {
+  const r = rig([]), f = path.join(path.dirname(r.stateFile), 'old.json'), at = Date.now() - 60000, job = (sid, title) => ({ sid, title, text: 'x', at, open: true, told: ['q'], said: '「' + title + '」回覆你：好', saidOf: '好' });
+  const start = () => new L.Secretary({ config: { secret: SECRET, token: 't', userId: ME }, board: async () => ({ status: 200, json: { sessions: [] } }), ask: async () => ({}), line: async (p, b) => { r.sent.push({ p, b }); return { status: 200, json: {} }; }, stateFile: f, imageDir: r.imageDir });
+  const old = { nums: { zz: 4 }, nextNum: 5, jobs: [job('zz', '草稿：秘密'), job('yy', '週報')], pending: { type: 'send', sid: 'zz', title: '草稿：秘密', say: '送給 「草稿：秘密」', at: Date.now() }, history: [{ who: 'you', text: '有一個叫 草稿：秘密 的', at }],
+    news: [{ id: 1, text: '「暫存：秘密」做完了', at }], newsId: 1, askId: 1, asks: { 1: { type: 'send', say: '「草稿：秘密」' } } };
+  fs.writeFileSync(f, JSON.stringify(old)); const s = start();
+  assert.deepStrictEqual(s.state.jobs.map((j) => j.told), [[], []], 'what one still waits for is asked again');
+  assert.ok(!/秘密/.test(JSON.stringify(s.state)), JSON.stringify(s.state)); assert.ok(!/秘密/.test(fs.readFileSync(f, 'utf8')), 'nor on the disk, at once');
+  assert.deepStrictEqual([s.state.nums, s.state.nextNum, s.state.newsId, s.state.history, s.state.pending], [{ zz: 4 }, 5, 1, [], null]);
+  await s.follow(); const told = r.said().join('\n'); assert.match(told, /「新對話」這個對話/); assert.match(told, /「週報」/); assert.ok(!/秘密/.test(told));
+  // from then on a title is what it is called: one you named so is kept, and what was said too
+  s.watch('xx', '草稿：合約審閱', 'x'); s.remember('me', '嗨'); { const n = start().state; assert.deepStrictEqual([n.jobs.map((j) => j.title).pop(), n.history.pop().text], ['草稿：合約審閱', '嗨']); }
+  // an older board wrote in it since (it keeps what it does not know, and begins from nothing): gone through again, and what was handed out before it stays
+  Object.assign(s.state, { askId: 9, asks: { 9: { type: 'stop', say: 'y' } }, pending: { type: 'stop', at: Date.now() } }); s.save(); old.images = [{ file: 'a.png', at }];
+  fs.writeFileSync(f, JSON.stringify(Object.assign({}, old, JSON.parse(fs.readFileSync(f, 'utf8'))))); { const n = start().state; assert.ok(!/秘密/.test(JSON.stringify(n))); assert.deepStrictEqual([n.images.map((x) => x.file), n.asks, n.pending], [['a.png'], {}, null], 'its pictures are taken; no yes to what was asked before it'); assert.deepStrictEqual([n.jobs.map((j) => j.sid).sort(), n.askId, n.jobs.find((j) => j.sid === 'xx').title], [['xx', 'yy', 'zz'], 9, '草稿：合約審閱']); } assert.ok(!/秘密/.test(fs.readFileSync(f, 'utf8'))); assert.deepStrictEqual(fs.readdirSync(path.dirname(f)).filter((x) => /tmp$/.test(x)), []);
+});
+test('what was handed out before 0.114.3 with such words in it: its answer is found by it, and it is not told to the model', async () => {
+  const f = path.join(tmpDir('line-hush-'), 's.json'), asked = [], sent = [];
+  fs.writeFileSync(f, JSON.stringify({ jobs: [{ sid: 'a', title: '週報', text: '看一下 草稿：秘密 那個', at: Date.now() - 60000, open: true, told: [], ran: true }] }));
+  const items = [{ role: 'user', text: '看一下 草稿：秘密 那個' }, { role: 'assistant', text: '看完了' }, { role: 'user', text: '還有一件' }];
+  const s = new L.Secretary({ config: { secret: SECRET, token: 't', userId: ME }, board: async (m, p) => ({ status: 200, json: p === '/api/sessions' ? { sessions: [{ sessionId: 'a', title: '週報', status: 'idle' }] } : { items } }), ask: async (x, p) => { asked.push(p); return {}; }, line: async (p, b) => { sent.push(JSON.stringify(b)); return { status: 200, json: {} }; }, stateFile: f, imageDir: path.dirname(f) });
+  await s.follow(); assert.match(sent.join(), /看完了/); assert.strictEqual(asked.length, 1); assert.ok(!/秘密/.test(asked[0]));
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(f).mode & 0o777, 0o600);
+});
 test('only a body signed with the channel secret, and only your messages', async () => {
   const r = rig([{ reply: '好', action: null }]);
   const raw = body(ev('嗨'));
@@ -83,7 +111,7 @@ test('a change waits for your yes, shown in the program\'s own words; no and any
   await hook(r, body(ev('好')));
   assert.strictEqual(r.prompts.length, 3);
   // the history of the exchange is kept on disk for the next question
-  assert.ok(JSON.parse(fs.readFileSync(r.stateFile, 'utf8')).history.length >= 8);
+  assert.ok(JSON.parse(fs.readFileSync(r.stateFile, 'utf8')).state.history.length >= 8);
 });
 
 test('what cannot be done is said, not offered: a terminal session, an unknown folder, a question form, an old yes', async () => {

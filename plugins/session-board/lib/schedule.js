@@ -24,6 +24,7 @@
 
 const DB = require('./db');
 const Rule = require('./rule');
+const { sentTitle } = require('./sessions');
 
 const KINDS = ['once', 'daily', 'weekly', 'monthly', 'every', 'custom'];
 const LAST = 32;   // in a monthly schedule's days: the last day of the month
@@ -57,6 +58,8 @@ function migrate(db) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'goal'").get()) db.exec("ALTER TABLE schedule ADD COLUMN goal TEXT NOT NULL DEFAULT ''");
   // agent: the role the new conversation is started as (target 'folder' only); '' = an ordinary conversation.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'agent'").get()) db.exec("ALTER TABLE schedule ADD COLUMN agent TEXT NOT NULL DEFAULT ''");
+  // title_own: session_title is the conversation's own title; 0 = kept before 0.114.3, when it could be what was typed and not sent
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'title_own'").get()) db.exec('ALTER TABLE schedule ADD COLUMN title_own INTEGER NOT NULL DEFAULT 0');
   // rule: a custom one's rule, as JSON (lib/rule.js)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'rule'").get()) db.exec("ALTER TABLE schedule ADD COLUMN rule TEXT NOT NULL DEFAULT ''");
   db.exec(`CREATE TABLE IF NOT EXISTS schedule_run (id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER NOT NULL, name TEXT NOT NULL, due_at INTEGER NOT NULL,
@@ -150,7 +153,7 @@ class Schedules {
   get db() { const db = DB.open(this.file); migrate(db); return db; }
   _row(r) {
     return { id: r.id, name: r.name, kind: r.kind, at: r.at, date: r.date, days: r.days, everyHours: r.every_hours, target: r.target, cwd: r.cwd, sessionId: r.session_id,
-      sessionTitle: r.session_title, prompt: r.prompt, fallback: r.fallback, skipPermissions: !!r.skip_permissions, enabled: !!r.enabled, createdAt: r.created_at, updatedAt: r.updated_at, lastDue: r.last_due || 0, agent: r.agent || '', goal: r.goal || '', rule: (() => { try { return r.rule ? JSON.parse(r.rule) : null; } catch (e) { return null; } })() };
+      sessionTitle: r.title_own ? r.session_title : sentTitle(r.session_title), prompt: r.prompt, fallback: r.fallback, skipPermissions: !!r.skip_permissions, enabled: !!r.enabled, createdAt: r.created_at, updatedAt: r.updated_at, lastDue: r.last_due || 0, agent: r.agent || '', goal: r.goal || '', rule: (() => { try { return r.rule ? JSON.parse(r.rule) : null; } catch (e) { return null; } })() };
   }
   list(now = Date.now()) {
     return this.db.prepare('SELECT * FROM schedule ORDER BY id').all().map((r) => { const s = this._row(r); s.next = s.enabled ? nextRun(s, now) : 0; return s; });
@@ -161,7 +164,7 @@ class Schedules {
     // a rule's count starts at the save that changed the rule (lib/rule.js stamp)
     if (v.rule) { const old = id ? this.get(id) : null; v = Object.assign({}, v, { rule: Rule.stamp(v.rule, old && old.kind === 'custom' ? old.rule : null, now) }); }
     const args = [v.name, v.kind, v.at, v.date, v.days, v.everyHours, v.target, v.cwd, v.sessionId, v.sessionTitle, v.prompt, v.fallback, v.skipPermissions ? 1 : 0, v.enabled ? 1 : 0, now];
-    const role = (n) => { this.db.prepare('UPDATE schedule SET agent = ?, goal = ?, rule = ? WHERE id = ?').run(v.agent || '', v.goal || '', v.rule ? JSON.stringify(v.rule) : '', n); return n; };
+    const role = (n) => { this.db.prepare('UPDATE schedule SET agent = ?, goal = ?, rule = ?, title_own = 1 WHERE id = ?').run(v.agent || '', v.goal || '', v.rule ? JSON.stringify(v.rule) : '', n); return n; };
     if (id && this.get(id)) {
       this.db.prepare('UPDATE schedule SET name=?, kind=?, at=?, date=?, days=?, every_hours=?, target=?, cwd=?, session_id=?, session_title=?, prompt=?, fallback=?, skip_permissions=?, enabled=?, updated_at=? WHERE id=?').run(...args, Number(id));
       return role(Number(id));

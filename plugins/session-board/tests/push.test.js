@@ -118,6 +118,10 @@ test('how long nobody has touched this computer can be read here (or is said not
   if (process.platform === 'win32' || process.platform === 'darwin') assert.notStrictEqual(v, null, 'Windows and macOS can tell');
 });
 
+test('what you have typed and not sent is not in a phone\'s notice', async () => {
+  const got = [], p = new P.Pusher({ file: tmp(), startAt: 1, idle: async () => P.AWAY_MS + 1, send: async (sub, m) => { got.push(m.title); return { ok: true, status: 201 }; } });
+  p.add(phone().sub, 'x'); await p.tick([{ sessionId: 'a', group: 'yours', since: 5, title: '草稿：秘密', ownTitle: '', folder: 'work' }]); assert.deepStrictEqual(got, ['work']);
+});
 test('only what the list shows: not one the settings leave off (the secretary, a folder not listed); hidden and shown again is not new', async () => {
   const file = tmp(), got = [];
   const p = new P.Pusher({ file, startAt: 1, idle: async () => P.AWAY_MS + 1, send: async (sub, m) => { got.push(m.sid); return { ok: true, status: 201 }; } });

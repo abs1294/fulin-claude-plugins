@@ -22,6 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const { inboxGone, present } = require('../lib/peersock');
 
 const WAIT_MS = 30000;
 const STEP_MS = 250;
@@ -53,6 +54,20 @@ function liveNames(dir = SESSIONS_DIR, alive = pidAlive) {
     try { const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (j && typeof j.name === 'string' && j.name && alive(j.pid)) out.set(j.name, j.sessionId); } catch (e) {}
   }
   return out;
+}
+
+// Of these ids, the names whose every entry is one left behind (lib/peersock.js: the pid is another program's now), as
+// keyOf(name, id): one session can have an old entry by another name beside the one it runs under now
+const keyOf = (name, id) => name + '\n' + id;
+async function leftBehind(ids, dir = SESSIONS_DIR, alive = pidAlive) {
+  const want = new Set(ids), of = []; if (!want.size) return new Set();
+  let files = []; try { files = fs.readdirSync(dir); } catch (e) { return new Set(); }
+  for (const f of files) {
+    if (!/^\d+\.json$/.test(f)) continue;
+    try { const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); if (j && want.has(j.sessionId) && alive(j.pid)) of.push(j); } catch (e) {}
+  }
+  const keys = of.map((j) => keyOf(j.name, j.sessionId)), here = await present(of.map((j, i) => ({ sessionId: keys[i], messagingSocketPath: j.messagingSocketPath })), false);
+  return new Set(keys.filter((k) => !here.has(k)));
 }
 
 // the addresses of the live sessions' inboxes
@@ -99,7 +114,12 @@ async function wakeAndWait(ask, o = {}) {
   let all = await look();
   // (its last process is still going: started once that has gone, so asked again)
   while (all.some((x) => x.state === 'ending') && Date.now() < until) { await sleep((o.stepMs || STEP_MS) * 2); all = await look(); }
-  const reg = (o.liveNames || liveNames)(), first = new Set(reg.values());
+  // who is there, of those asked for (an entry left behind is nobody)
+  const there = async () => {
+    const m = (o.liveNames || liveNames)(), at = new Set(m.values()), old = await (o.leftBehind || leftBehind)(all.map((x) => x.sessionId).filter((id) => at.has(id)));
+    return new Map([...m].filter(([n, id]) => !old.has(keyOf(n, id))));
+  };
+  const reg = await there(), first = new Set(reg.values());
   const cant = all.filter((x) => x.state === 'none' && x.why && !first.has(x.sessionId)).map((x) => ({ name: x.name, why: String(x.why) }));
   // (one running goes by the name it registered - in a terminal it can be another than the board's - and asked for by that
   // one, it is reached)
@@ -108,11 +128,10 @@ async function wakeAndWait(ask, o = {}) {
   const also = Object.assign({}, cant.length ? { cant } : {}, renamed.length ? { renamed } : {});
   const found = all.filter((x) => x.state !== 'none');
   const ids = new Map(found.map((x) => [x.sessionId, x.name]));
-  const live = () => new Set((o.liveNames || liveNames)().values());
   for (const id of [...ids.keys()]) if (first.has(id)) ids.delete(id);
   if (!ids.size) return Object.assign({ woken: [], late: [], none: true }, also);
   for (;;) {
-    const now = live(), late = [...ids].filter(([id]) => !now.has(id)).map(([, n]) => n);
+    const now = new Set((await there()).values()), late = [...ids].filter(([id]) => !now.has(id)).map(([, n]) => n);
     if (!late.length) return Object.assign({ woken: [...ids.values()], late: [] }, also);
     if (Date.now() >= until) return Object.assign({ woken: [...ids].filter(([id]) => now.has(id)).map(([, n]) => n), late }, also);
     await sleep(o.stepMs || STEP_MS);
@@ -136,7 +155,7 @@ async function run(input, o = {}) {
     const stop = (why) => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
     const addr = /^uds:/i.test(to);
     if (/^[a-z]+:/i.test(to) && !addr) return '';   // bridge:… and the like: not on this computer
-    if (addr && (o.liveAddrs || liveAddrs)().has(to)) return '';   // the address of a session that is running
+    if (addr && (o.liveAddrs || liveAddrs)().has(to) && !(await (o.inboxGone || inboxGone)(to.slice(4)))) return '';   // the address of a session that is running
     const r = await wakeAndWait(addr ? { addr: to, from: String(input.session_id || '') } : ID_RE.test(to) ? { id: to } : partsOf(to) ? { text: to, whole: true } : '', o);
     const other = (r.renamed || [])[0], name = other ? other.name : to;
     if (r.cant) return stop('這則還沒送出：看板叫不起 ' + r.cant[0].name + '，' + r.cant[0].why + '。把這個原因告訴使用者。');
@@ -158,7 +177,7 @@ async function run(input, o = {}) {
   return '';
 }
 
-module.exports = { partsOf, liveNames, liveAddrs, wakeAndWait, run };
+module.exports = { partsOf, liveNames, leftBehind, liveAddrs, wakeAndWait, run };
 
 if (require.main === module) {
   let raw = '';

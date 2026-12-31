@@ -18,6 +18,7 @@
 //
 // Nothing is written but the notices (lib/notices.js) and when each was last told, and for how long it was over (the setting machineState).
 const os = require('os');
+const { ownTitle } = require('./sessions');
 
 const EVERY = 5000, HOLD = { ram: 60000, cpu: 120000 }, EASE = 60000, EASE_BY = 5, AGAIN = 30 * 60000, RAM_EVERY_MAC = 15000, FULL = 95, FULL_HOLD = 15000, FULL_AGAIN = 10 * 60000, SLEPT = 5 * 60000, REWRITE = 60000, WHO_EVERY = 2 * 60000, WHO_OLD = 10 * 60000, BACK = 15000;
 const DEFAULTS = { on: true, ram: 85, cpu: 85 };
@@ -46,7 +47,7 @@ function group(procs, sessions, own, slack = 0) {
     let g = null, x = p;
     for (let i = 0; x && i < 40; i++) {
       const s = root.get(x.pid);
-      if (s) { g = { key: 's:' + s.sessionId, name: '對話「' + String(s.title || s.sessionId.slice(0, 8)).slice(0, 30) + '」', sessionId: s.sessionId }; break; }
+      if (s) { g = { key: 's:' + s.sessionId, name: '對話「' + String(ownTitle(s) || s.sessionId.slice(0, 8)).slice(0, 30) + '」', sessionId: s.sessionId }; break; }
       if (x.pid === own) { g = { key: 'board', name: '看板', sessionId: '' }; break; }
       const up = by.get(x.ppid);
       // (a parent that started after its child is another process, given the number of the one that ended)

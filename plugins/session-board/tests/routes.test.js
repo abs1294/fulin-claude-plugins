@@ -37,6 +37,7 @@ const T1 = uuid(1), T2 = uuid(2), PAST = uuid(3), PAST2 = uuid(4);
 // ── what stands in for the outside world ──
 const did = [];                                   // every outward action asked for, in order
 const explained = [];                             // the prompts the 說明 of a harness suggestion was asked with
+const secEars = { at: null, text: '', wrote: 0, stopped: 0, whisper: true };   // the secretary's ears, stand-ins
 let lineOn = false; const pushed = [];              // LINE: connected or not, what was pushed
 const procs = [];                                 // Claude processes "started"
 const fakeSpawn = (bin, args, opts) => {
@@ -128,7 +129,11 @@ test.before(async () => {
   inbox = new InboxService({ fetch: async () => ({ ok: false, status: 500, json: async () => ({}) , text: async () => '' }), triageRun: async () => ({ ok: true, items: [] }) });
   const monthly = new Monthly({ run: (exe, args, opts, cb) => cb(null, JSON.stringify({ ok: true, month: args[1], computedAt: Date.now(), daysInMonth: 30, total: { cost: 12.5, tok: 1000 }, files: 1, sessions: [], roles: [], days: [], models: [], projects: [] })) });
   port = await freePort();
-  server = createServer(TOKEN, port, { refreshQuota: async () => { quotaAsks++; return { ok: true, asked: quotaAsks === 1, at: 1795803261984, tried: 1795803259666 }; }, recFetch: async () => ({ ok: false, status: 404 }), recAsk: async () => ({ ok: false }), drawLook: async () => ({ ok: true, text: '橘色', turns: 2, tokens: 5 }), drawAsk: async () => ({ ok: true, tokens: 9, text: [1, 2].map((r) => '<svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="' + r + '" fill="#f90"/></svg>').join('') }), lineConnected: () => lineOn, linePush: async (t) => { pushed.push(t); return pushed.length > 1 ? { ok: false, error: 'LINE 沒有收下（429）' } : { ok: true }; }, digestAsk: async () => ({ ok: true, text: '{"items":[]}' }), channels, keeper, inbox, monthly, ruleAsk, calFetch, pluginsInstalled: () => ({ harness: { name: 'harness', installs: [{ scope: 'user', project: '' }] }, goal2: { name: 'goal2', installs: [] } }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), remoteInfo: async () => ({ ok: false, why: 'test' }), setupRun: (bin, args, o, cb) => { setupRuns.push(args.join(' ')); cb(null, args[0] === '--version' ? '2.1.330 (Claude Code)' : 'installed', ''); }, noTimers: true, out, tell: (t, x) => did.push('tell ' + t), peer: async () => ({ ok: true }), peerCheck: async () => true, locateRoots: async () => [path.join(HOME, 'Videos'), path.join(HOME, 'Desktop')] });
+  server = createServer(TOKEN, port, {
+    nameEar: { status: () => ({ state: 'ready' }), touch() {}, stop() { secEars.stopped++; }, check: async () => ({ ok: true, at: secEars.at }), install: async () => ({ ok: true }) },
+    askEar: { probe: async () => ({ ok: secEars.whisper, error: 'no module' }), warm: async () => {}, stop() {}, transcribe: async () => { secEars.wrote++; return secEars.text === null ? { ok: false, error: 'x' } : { ok: true, text: secEars.text }; } },
+    voiceSec: { talk: async (t, ask) => ({ reply: t + '/' + ask }), news: () => [{ id: 3, text: '做完了' }], open: () => ({ id: 3, text: '做完了' }) },
+    refreshQuota: async () => { quotaAsks++; return { ok: true, asked: quotaAsks === 1, at: 1795803261984, tried: 1795803259666 }; }, recFetch: async () => ({ ok: false, status: 404 }), recAsk: async () => ({ ok: false }), drawLook: async () => ({ ok: true, text: '橘色', turns: 2, tokens: 5 }), drawAsk: async () => ({ ok: true, tokens: 9, text: [1, 2].map((r) => '<svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="' + r + '" fill="#f90"/></svg>').join('') }), lineConnected: () => lineOn, linePush: async (t) => { pushed.push(t); return pushed.length > 1 ? { ok: false, error: 'LINE 沒有收下（429）' } : { ok: true }; }, digestAsk: async () => ({ ok: true, text: '{"items":[]}' }), channels, keeper, inbox, monthly, ruleAsk, calFetch, pluginsInstalled: () => ({ harness: { name: 'harness', installs: [{ scope: 'user', project: '' }] }, goal2: { name: 'goal2', installs: [] } }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), remoteInfo: async () => ({ ok: false, why: 'test' }), setupRun: (bin, args, o, cb) => { setupRuns.push(args.join(' ')); cb(null, args[0] === '--version' ? '2.1.330 (Claude Code)' : 'installed', ''); }, noTimers: true, out, tell: (t, x) => did.push('tell ' + t), peer: async () => ({ ok: true }), peerCheck: async () => true, locateRoots: async () => [path.join(HOME, 'Videos'), path.join(HOME, 'Desktop')] });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
 });
 test.after(() => {
@@ -2027,6 +2032,44 @@ test('harness: the chart drawn for a project, the page before the table; artifac
   assert.deepStrictEqual([claudeEnv({ A: '1' }).CLAUDE_CODE_ARTIFACT, claudeEnv({ A: '1' }).A, claudeEnv({ CLAUDE_CODE_ARTIFACT: '0' }).CLAUDE_CODE_ARTIFACT, claudeEnv({}).CLAUDE_CODE_ARTIFACT_AUTO_OPEN], ['1', '1', '0', '0']);
 });
 
+test('what you have typed and not sent stands in for a title in the list only: not kept with a schedule, not in a day\'s summary', async () => {
+  const c = channels.create(WORK, uuid(9711)); Object.assign(c, { title: '', draft: '還沒送出的字', lastResultAt: 5 });
+  try {
+    await new Promise((r) => setTimeout(r, 1100));   // (the list is kept a second)
+    const row = (await get('/api/sessions')).json.sessions.find((s) => s.sessionId === c.sessionId); assert.match(row.title, /^草稿：還沒送出的字/); assert.strictEqual(row.ownTitle, '新對話', 'the page has the other to keep');
+    const sc = await post('/api/schedule/save', { target: 'session', sessionId: c.sessionId, cwd: WORK, kind: 'daily', at: '09:00', prompt: 'x' }); assert.strictEqual(sc.status, 200, sc.text);
+    const kept = (await get('/api/schedules')).json.schedules.find((x) => x.sessionId === c.sessionId); await post('/api/schedule/delete', { id: kept.id }); assert.strictEqual(kept.sessionTitle, '新對話');
+    // a page opened before 0.114.3 sends the list's; one you named so yourself keeps its name
+    const d = channels.create(WORK, uuid(9712)); Object.assign(d, { title: '草稿：合約審閱', lastResultAt: 5 }); await new Promise((r) => setTimeout(r, 1100));
+    const body = { target: 'session', sessionId: d.sessionId, sessionTitle: d.title, cwd: WORK, kind: 'daily', at: '09:00', prompt: 'x' }, of = async () => (await get('/api/schedules')).json.schedules.find((x) => x.sessionId === d.sessionId);
+    await post('/api/schedule/save', body); const own = await of(); assert.strictEqual(own.sessionTitle, '草稿：合約審閱');
+    // closed since, and its time changed: the name stays
+    channels.remove(d.sessionId); await new Promise((r) => setTimeout(r, 1100)); assert.strictEqual((await post('/api/schedule/save', Object.assign(body, { id: own.id, at: '10:00' }))).status, 200);
+    const after = await of(); await post('/api/schedule/delete', { id: own.id }); assert.deepStrictEqual([after.at, after.sessionTitle], ['10:00', '草稿：合約審閱']);
+    await post('/api/schedule/save', { target: 'session', sessionId: c.sessionId, sessionTitle: row.title, cwd: WORK, kind: 'daily', at: '09:00', prompt: 'x' });
+    const old = (await get('/api/schedules')).json.schedules.find((x) => x.sessionId === c.sessionId); await post('/api/schedule/delete', { id: old.id }); assert.strictEqual(old.sessionTitle, '新對話');
+    await server.daily.o.day(0, 1); assert.strictEqual(server.daily.o.about(c.sessionId).title, '新對話');
+  } finally { channels.remove(c.sessionId); }
+});
+
+test('the secretary called by name: what each address takes and gives (lib/voicesec.js, lib/nameear.js); the page is in secretary.test.js', async () => {
+  assert.strictEqual((await post('/api/secretary/hear', { audio: 'AAAA' })).status, 400, 'no recording');
+  const wav = (n) => { const b = Buffer.alloc(44 + n * 2); b.write('RIFF', 0, 'latin1'); b.writeUInt32LE(16000, 24); for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(i / 6) * 9000), 44 + i * 2); return b.toString('base64'); };
+  const heard = async (o) => (await post('/api/secretary/hear', Object.assign({ audio: wav(16000) }, o)));
+  secEars.at = null; assert.deepStrictEqual((await heard()).json, { ok: true, called: false, text: '' }, 'not its name: nothing said is given back'); assert.strictEqual(secEars.wrote, 0, 'nor written out');
+  secEars.at = 0.2; secEars.text = '小秘書，誰在等我'; { const r = (await heard()).json; assert.deepStrictEqual([r.called, r.text], [true, '誰在等我']); }
+  secEars.text = '好'; { const r = (await heard({ awake: true })).json; assert.deepStrictEqual([r.called, r.text], [false, '好']); }
+  secEars.text = null; assert.strictEqual((await heard({ awake: true })).status, 502, 'not written out: said');
+  assert.strictEqual((await post('/api/secretary/talk', { text: ' ' })).status, 400);
+  assert.deepStrictEqual((await post('/api/secretary/talk', { text: '停掉它', ask: 7 })).json, { ok: true, reply: '停掉它/7' });
+  assert.deepStrictEqual((await post('/api/secretary/news', { page: 'p1' })).json, { ok: true, ear: 'ready', why: '', news: [{ id: 3 }] }, 'what it says is not in the list, only that there is some');
+  assert.strictEqual((await post('/api/secretary/news', { page: 'p1', open: 3 })).json.opened.text, '做完了');
+  await post('/api/secretary/news', { page: 'p2' }); await post('/api/secretary/news', { bye: 'p1' }); assert.strictEqual(secEars.stopped, 0, 'another page still listens');
+  await post('/api/secretary/news', { bye: 'p2' }); assert.strictEqual(secEars.stopped, 1);
+  assert.deepStrictEqual((await post('/api/secretary/install', {})).json, { ok: true, ear: 'ready' });
+  secEars.whisper = false; assert.match((await post('/api/secretary/install', {})).json.error, /pip install faster-whisper/);
+});
+
 test('a day\'s summary: asked for, where it stands, what is wrong said', async () => {
   const m = (await get('/api/daily?month=2026-11')).json; assert.strictEqual(typeof m.ready, 'boolean'); assert.deepStrictEqual(m.days, {});
   assert.deepStrictEqual([(await get('/api/daily?date=2026-11-03')).json.state, (await post('/api/daily', { date: '2099-01-01' })).status], ['none', 409]);
@@ -2159,9 +2202,9 @@ test('每天上班統整: a switch where LINE is connected, one schedule, its ti
   const run = async () => { await post('/api/schedule/run', { id: s.id }); for (let i = 0; i < 100; i++) { const r = (await get('/api/schedules')).json.log.find((x) => x.scheduleId === s.id); if (r && r.status !== 'running') return r; await new Promise((x) => setTimeout(x, 50)); } return null; };
   // a conversation done that you have not looked at is in it; one you have, and one at work again, are not
   const mk = (n, title, last, seen, state) => { const c = channels.create(WORK, uuid(n)); Object.assign(c, { title, lastResultAt: last, lastSeenAt: seen, state }); return c.sessionId; };
-  const made = [mk(9701, '統整沒看', 2000, 1000, 'idle'), mk(9702, '統整看過', 1000, 2000, 'idle'), mk(9703, '統整還在跑', 2000, 1000, 'busy')];
+  const made = [mk(9701, '統整沒看', 2000, 1000, 'idle'), mk(9702, '統整看過', 1000, 2000, 'idle'), mk(9703, '統整還在跑', 2000, 1000, 'busy'), mk(9704, '', 2000, 1000, 'idle')]; channels.get(made[3]).draft = '統整不該有的草稿';
   const a = await run(); assert.deepStrictEqual([a.status, /已用 LINE 送出/.test(a.note)], ['done', true]); assert.match(pushed[0], /上班統整/);
-  assert.match(pushed[0], /統整沒看.*做完了，你還沒看/); assert.doesNotMatch(pushed[0], /統整看過.*你還沒看|統整還在跑.*你還沒看/);
+  assert.match(pushed[0], /統整沒看.*做完了，你還沒看/); assert.doesNotMatch(pushed[0], /統整看過.*你還沒看|統整還在跑.*你還沒看|不該有的草稿/); assert.match(pushed[0], /新對話.*做完了，你還沒看/);
   for (const id of made) channels.remove(id);
   const b = await run(); assert.deepStrictEqual([b.status, /429/.test(b.note)], ['failed', true], 'LINE did not take it: failed, not done');
   lineOn = false; assert.match((await run()).note, /LINE 還沒有接通/); assert.strictEqual(pushed.length, 2);
@@ -2757,6 +2800,7 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   await raw('/api/tidy', { text: '哥特', context: { title: 't'.repeat(300), folder: 'repo', recent: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'x'.repeat(900)] } });
   // and this person's own words and corrections go with it (lib/vocab.js)
   const withTitle = tidyCtx.find((c) => c.title);
+  await raw('/api/tidy', { text: '舊頁籤', context: { title: '草稿：秘密', folder: 'repo' } }); assert.deepStrictEqual([tidyCtx[tidyCtx.length - 1].title, tidyCtx[tidyCtx.length - 1].folder], ['', 'repo'], 'what is typed and not sent, from a page opened before 0.114.3: not passed on');
   assert.ok(Array.isArray(withTitle.words) && Array.isArray(withTitle.fixes), 'the words and corrections given to the tidying');
   assert.ok(tidyCtx.every((c) => Array.isArray(c.words)), 'with no conversation context too');
   await raw('/api/tidy', { text: '原話', context: { alts: [['a', 'b'], 'not a list'] } });
@@ -2815,6 +2859,8 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   const tr = await raw('/api/transcribe', { audio: Buffer.from('fake audio').toString('base64'), mime: 'audio/webm;codecs=opus', context: { sid: T1, cwd: WORK, title: '發版', folder: 'repo' } });
   assert.deepStrictEqual(JSON.parse(tr.text), { ok: true, text: 'git commit 一下' });
   const sentForm = openaiCalls[0].form;
+  assert.strictEqual(sentForm.get('prompt'), '對話：發版 / repo');
+  await raw('/api/transcribe', { audio: Buffer.from('fake audio').toString('base64'), mime: 'audio/webm', context: { title: '暫存：秘密', folder: 'repo' } }); assert.strictEqual(openaiCalls.pop().form.get('prompt'), '對話：repo', 'typed and not sent: not sent to OpenAI');
   assert.strictEqual(openaiCalls[0].url, 'https://api.openai.com/v1/audio/transcriptions');
   assert.strictEqual(openaiCalls[0].auth, 'Bearer ' + key);
   assert.strictEqual(sentForm.get('model'), 'gpt-transcribe');
@@ -3486,6 +3532,21 @@ test('/api/peer-wake: by its id, by a name made from its id when it goes by anot
     const twin = channels.create(WORK, id8 + '-0000-4000-8000-000000000000'); twin.title = 'twin';
     try { assert.deepStrictEqual(await ask({ id: id8 }), [], 'two of the same first 8: neither'); assert.ok(!twin.proc); } finally { channels.remove(twin.sessionId); }
   } finally { for (const x of [c, gone, cx]) { try { x.proc && x.proc.kill(); } catch (e) {} channels.remove(x.sessionId); } }
+});
+test('/api/peer-wake and peer-asleep: an entry left behind, its number another program\'s now, is nobody (2026-12-24: taken for open, the message went nowhere)', async () => {
+  const c = channels.create(WORK); c.title = '留下登記檔'; const name = channels.codeOf(c.sessionId), dir = require('../lib/sessions').DEFAULTS.sessionsDir, file = path.join(dir, process.pid + '.json'), had = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  const at = (process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\' : path.join(HOME, 's')) + 'sb-test-' + process.pid, inbox = require('net').createServer((s) => { s.on('error', () => {}); s.end(); });
+  const states = async () => (await post('/api/peer-wake', { text: name, whole: true })).json.found.map((x) => x.state), asleep = async () => (await post('/api/peer-asleep', { from: '', cwd: WORK })).json.asleep.some((x) => x.name === name);
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify({ pid: process.pid, sessionId: c.sessionId, cwd: WORK, name, messagingSocketPath: at }));
+  try {
+    await new Promise((r) => inbox.listen(at, r));
+    assert.deepStrictEqual([await states(), await asleep()], [['none'], false], 'its inbox is there: open in a terminal'); assert.ok(!c.proc);
+    await new Promise((r) => inbox.close(r));
+    const entry = JSON.parse(fs.readFileSync(file, 'utf8')); fs.writeFileSync(file, JSON.stringify(Object.assign({}, entry, { startedAt: Date.now() })));
+    assert.deepStrictEqual([await states(), await asleep()], [['up'], false], 'begun a moment ago, not listening yet: waited for, not started a second time'); assert.ok(!c.proc);
+    fs.writeFileSync(file, JSON.stringify(Object.assign({}, entry, { startedAt: Date.now() - 60000 })));
+    assert.strictEqual(await asleep(), true); assert.deepStrictEqual(await states(), ['waking']); assert.ok(c.proc);
+  } finally { try { inbox.close(); } catch (e) {} if (had) fs.writeFileSync(file, had); else fs.rmSync(file, { force: true }); try { c.proc && c.proc.kill(); } catch (e) {} channels.remove(c.sessionId); }
 });
 test('/api/peer-asleep: the board\'s Claude conversations that are asleep, the same folder\'s first', async () => {
   const far = path.join(HOME, 'far'); fs.mkdirSync(far, { recursive: true });

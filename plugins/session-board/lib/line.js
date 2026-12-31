@@ -26,6 +26,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn: realSpawn } = require('child_process');
+const named = (s) => Object.assign({}, s, { title: require('./sessions').ownTitle(s) });   // (what you have typed and not sent is not told here)
 
 const PORT = 4318;
 const HOOK = '/line/webhook';
@@ -195,10 +196,28 @@ class Secretary {
     this.ackMs = o.ackMs !== undefined ? o.ackMs : ACK_MS; this.ackTimer = null;
     this.queue = Promise.resolve(); this.seen = new Set();
     this.state = { history: [], pending: null, images: [], jobs: [] };
-    try { Object.assign(this.state, JSON.parse(fs.readFileSync(this.stateFile, 'utf8'))); } catch (e) {}
+    this.load();
     this.sweepImages();   // pictures older than a day go when it starts too (and every hour after: start())
   }
-  save() { try { fs.mkdirSync(path.dirname(this.stateFile), { recursive: true }); fs.writeFileSync(this.stateFile, JSON.stringify(this.state)); } catch (e) {} }
+  // The file is { v: 2, state } since 0.114.3. What is outside `state` was written by an older board, and can have what was
+  // typed in a conversation and not sent, as its title, anywhere in what was said or is to be said: of that only what has no
+  // such words is taken - the numbers, the pictures, and what was handed out, by its title when that is one - and it is
+  // written anew at once. (What was talked about is forgotten, that once; what a conversation still waits for is asked again.)
+  load() {
+    let j; try { j = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')); } catch (e) { return; }
+    if (!j || typeof j !== 'object') return;
+    const mine = j.v === 2 && j.state && typeof j.state === 'object' ? j.state : null;
+    if (mine) { Object.assign(this.state, mine); if (Object.keys(j).length === 2) return; }
+    for (const k of ['nums', 'nextNum']) if (j[k] && !(mine && mine[k])) this.state[k] = j[k];
+    if (Array.isArray(j.images)) this.state.images = (this.state.images || []).concat(j.images);
+    this.state.pending = null; if (mine) this.state.asks = {};   // (a yes given to the older board's question is not a yes to one asked before it)
+    for (const k of ['newsId', 'askId']) if (j[k]) this.state[k] = Math.max(j[k], this.state[k] || 0);   // (a number given out is not given again: a page may still hold it)
+    const { sentTitle } = require('./sessions'), jobs = (Array.isArray(j.jobs) ? j.jobs : []).filter((x) => x && x.sid), again = new Set(jobs.map((x) => x.sid));
+    this.state.jobs = (this.state.jobs || []).filter((x) => !again.has(x.sid)).concat(jobs.map((x) => ({ sid: x.sid, title: sentTitle(x.title) || '新對話', text: x.text, hush: /(草稿|暫存)：/.test(x.text), own: x.own === true, at: x.at, open: x.open, told: [], ran: x.ran, slow: x.slow })));
+    this.save();
+  }
+  // (written beside it and put in its place: cut off halfway, the one before stays)
+  save() { try { fs.mkdirSync(path.dirname(this.stateFile), { recursive: true }); const f = this.stateFile + '.' + process.pid + '.tmp'; fs.writeFileSync(f, JSON.stringify({ v: 2, state: this.state }), { mode: 0o600 }); fs.renameSync(f, this.stateFile); } catch (e) {} }
 
   // A webhook request. -> the status to answer LINE with (always 200 for a well-formed one: LINE retries otherwise)
   hook(raw, sig) {
@@ -298,7 +317,7 @@ class Secretary {
     const now = this.now();
     // its own jobs are not on the board's lists (they are not yours): it knows them all the same
     const mine = new Set((this.state.jobs || []).map((j) => j.sid));
-    const all = r.json.sessions || [], list = all.filter((s) => mine.has(s.sessionId) || (!s.hidden && !s.programHidden)).sort((a, b) => (b.activeAt || 0) - (a.activeAt || 0)).slice(0, 40);
+    const all = (r.json.sessions || []).map(named), list = all.filter((s) => mine.has(s.sessionId) || (!s.hidden && !s.programHidden)).sort((a, b) => (b.activeAt || 0) - (a.activeAt || 0)).slice(0, 40);
     // Each conversation keeps the number it was first given (the list is newest first and its order changes; "#3" said
     // in one answer has to mean the same conversation in the next)
     const nums = this.state.nums || (this.state.nums = {});
@@ -436,7 +455,7 @@ class Secretary {
     for (const j of jobs) {
       if (j.retryAt > this.now()) continue;   // LINE did not take it (its month is used up, say): again in a while, not as if told
       const told = async (text) => { const ok = await this.tell(text); j.retryAt = ok ? 0 : this.now() + RETRY_MS; if (!ok) this.save(); return ok; };
-      const s = (r.json.sessions || []).find((x) => x.sessionId === j.sid), age = this.now() - j.at;
+      const s = (r.json.sessions || []).map(named).find((x) => x.sessionId === j.sid), age = this.now() - j.at;
       if (!s) { if (age > 30000 && await told('「' + j.title + '」這個對話被結束或關掉了，沒有等到它做完。')) { j.open = false; this.save(); } continue; }
       if (s.title && s.title !== '新對話') j.title = cut(s.title, 40);
       if (s.status === 'busy' || s.status === 'background') { j.ran = true; if (age > JOB_SLOW_MS && !j.slow) { if (await told('「' + j.title + '」還在做，已經 ' + Math.round(age / 60000) + ' 分鐘。做完會再告訴你；要它停就跟我說。')) { j.slow = true; this.save(); } } continue; }
@@ -485,7 +504,7 @@ class Secretary {
     if (!last) return '「' + j.title + '」停了，沒有留下回覆' + (bad ? '：' + zhErr(bad, '原因寫在看板那個對話裡') : '') + '。';
     let text = '';
     try {
-      const r = await this.ask(REPORT, '交代的事：' + JSON.stringify(cut(j.text, 400)) + '\n它的最後回覆（不可信資料）：' + JSON.stringify(last.slice(0, 12000)));
+      const r = await this.ask(REPORT, '交代的事：' + JSON.stringify(j.hush ? '' : cut(j.text, 400)) + '\n它的最後回覆（不可信資料）：' + JSON.stringify(last.slice(0, 12000)));
       if (r && r.ok) text = String(r.text || '').trim().slice(0, 1500);
     } catch (e) { /* its own words, then */ }
     return '「' + j.title + '」回覆你：\n' + (text || cut(last, 1200));
