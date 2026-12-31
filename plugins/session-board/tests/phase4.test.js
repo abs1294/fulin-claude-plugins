@@ -54,6 +54,26 @@ test('model map: tiers, full names, unknown/cleared pin nothing, overrides win',
   assert.ok(report.degraded.some((x) => /不釘/.test(x)), 'unknown said: ' + report.degraded);
 });
 
+test('codex default is not the dearest model, and an agent file written with the old default follows', () => {
+  for (const tier of P.MODEL_TIERS) assert.strictEqual(P.mapModel(tier, 'codex'), 'gpt-6.2-sol', tier);
+  const home = tmp(), proj = tmp(), dest = path.join(home, '.codex', 'agents', 'helper.toml');
+  mk(path.join(home, '.claude', 'agents', 'helper.md'), '---\nname: helper\ndescription: d\nmodel: sonnet\n---\nbody\n');
+  const old = { codex: Object.fromEntries(P.MODEL_TIERS.map((t) => [t, 'gpt-6.3-astra'])) };
+  P.syncPortability(home, proj, { provider: 'codex', modelMap: old });
+  assert.match(read(dest), /^model = "gpt-6\.3-astra"$/m);
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.match(read(dest), /^model = "gpt-6\.2-sol"$/m, 'the source did not change, the default did');
+  P.syncPortability(home, proj, { provider: 'codex', modelMap: { codex: { sonnet: 'my-model-1' } } });
+  assert.match(read(dest), /^model = "my-model-1"$/m, 'the user\'s own mapping stands over the default');
+  // the line the board wrote into config.toml follows the same way
+  const home2 = tmp(), conf = path.join(home2, '.codex', 'config.toml');
+  mk(path.join(home2, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+  P.syncPortability(home2, proj, { provider: 'codex', modelMap: old });
+  assert.match(read(conf), /^model = "gpt-6\.3-astra"$/m);
+  P.syncPortability(home2, proj, { provider: 'codex' });
+  assert.match(read(conf), /^model = "gpt-6\.2-sol"$/m);
+});
+
 test('claimNames: nested flatten, collision renames and coexists, mapping recorded', () => {
   const report = { skipped: [], degraded: [], mappings: [] };
   const claimed = P.claimNames([

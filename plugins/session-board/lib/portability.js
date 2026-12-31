@@ -538,7 +538,8 @@ function claimNames(sources, report, kind, reserved, o = {}) {
 // cleared mapping pins nothing - guessing would silently change what runs.
 const MODEL_TIERS = ['opus', 'sonnet', 'haiku', 'fable'];
 const MODEL_MAP = {
-  codex: { opus: 'gpt-6.3-astra', sonnet: 'gpt-6.3-astra', haiku: 'gpt-6.3-astra', fable: 'gpt-6.3-astra' },
+  // Not astra, the dearest line (2026-12-31): for the same reading it took about five times the quota.
+  codex: { opus: 'gpt-6.2-sol', sonnet: 'gpt-6.2-sol', haiku: 'gpt-6.2-sol', fable: 'gpt-6.2-sol' },
   copilot: { opus: 'claude-opus-5.5', sonnet: 'claude-sonnet-4.6', haiku: 'claude-haiku-5.5', fable: 'claude-fable-5.1' },
   gemini: { opus: 'gemini-2.5-pro', sonnet: 'gemini-2.5-pro', haiku: 'gemini-2.5-flash', fable: 'gemini-2.5-pro' },
   // Antigravity (agy 1.6.4, `agy models`, 2026-12-27): two families, each at four thinking levels; a new session
