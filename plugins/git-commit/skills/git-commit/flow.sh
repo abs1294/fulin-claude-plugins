@@ -1019,8 +1019,21 @@ REVIEW_LOG="$TMP_DIR/review-log.tsv"
 # 後來 cd 進去用 `.`，工作區與檔名都變了，記好的豁免就找不到，要重記一次。
 # git 目錄（--absolute-git-dir）跟怎麼呼叫無關，worktree 之間也各自獨立；放在 .git 裡也不會冒進 git status。
 # 呼叫端都已 cd 進 repo；參數（舊版的 slug）保留但不再使用，呼叫點不必改。
+# 一次 prepare 會問 61 次，每次都開 git 要占掉四成時間（2026-12-31 實測），所以進 repo 時先查好記著；
+# 記的時候連同當下目錄，換了目錄就重查，不會拿到別的 repo 的。
+REPO_STATE_DIR=""; REPO_STATE_PWD=""
+enter_repo() {
+  local d
+  cd "$1"
+  REPO_STATE_DIR=""
+  if d="$(git rev-parse --absolute-git-dir 2>/dev/null)"; then
+    mkdir -p "$d/git-commit-flow"
+    REPO_STATE_DIR="$d/git-commit-flow"; REPO_STATE_PWD="$PWD"
+  fi
+}
 repo_state_dir() {
   local d
+  if [ -n "$REPO_STATE_DIR" ] && [ "$REPO_STATE_PWD" = "$PWD" ]; then printf '%s' "$REPO_STATE_DIR"; return 0; fi
   d="$(git rev-parse --absolute-git-dir)/git-commit-flow"
   mkdir -p "$d"
   printf '%s' "$d"
@@ -1619,14 +1632,14 @@ find_conf_file() {
       local ld="$lit" lparent
       while [ -n "$ld" ]; do
         if [ -f "$ld/.claude/$name" ]; then printf '%s\n' "$ld/.claude/$name"; return 0; fi
-        lparent="$(dirname "$ld")"
+        lparent="${ld%/*}"; [ -n "$lparent" ] || lparent=/
         [ "$lparent" = "$ld" ] && break
         ld="$lparent"
       done
     fi
     while [ -n "$d" ]; do
       if [ -f "$d/.claude/$name" ]; then printf '%s\n' "$d/.claude/$name"; return 0; fi
-      parent="$(dirname "$d")"
+      parent="${d%/*}"; [ -n "$parent" ] || parent=/
       [ "$parent" = "$d" ] && break
       d="$parent"
     done
@@ -2117,7 +2130,7 @@ cmd_review_record() {
 
   local repo_path
   repo_path="$(resolve_repo_path "$repo")"
-  cd "$repo_path"
+  enter_repo "$repo_path"
 
   if git diff --staged --quiet; then
     echo "ERROR: 沒有 staged 內容，沒有東西可以記錄。先跑 prepare。" >&2
@@ -2461,7 +2474,7 @@ cmd_prepare() {
 
   local repo_path
   repo_path="$(resolve_repo_path "$repo")"
-  cd "$repo_path"
+  enter_repo "$repo_path"
 
   # 外來 staged 閘：index 裡已有「不在這次檔案清單內」的 staged 項目就拒絕。
   # index 是所有 session 共用的——別的 session 送審期間 stage 的檔，逐檔 prepare 會照單全收，
@@ -2919,35 +2932,137 @@ print_reviewer_addendum_high() {
   fi
 }
 
-# 推目前分支。有 upstream 就 git push；沒有（新開的分支第一次推）就 git push -u <remote> HEAD，
-# 否則 git push 會回「no upstream branch」而失敗（2026-10-16 使用回饋：新分支第一次 push 必敗，
-# AI 改自己組 push 指令，commit 失敗後照樣推出去，在遠端留下空分支）。
-# remote 依序取 branch.<分支>.pushRemote、remote.pushDefault、origin、唯一的那個 remote；都沒有就報錯不猜。
-push_current_branch() {
-  if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-    git push
-    return $?
-  fi
-  local branch remote remotes
-  if ! branch="$(git symbolic-ref --short -q HEAD)"; then
+# 目前分支名。不用 symbolic-ref --short：有同名 tag 時它會回 heads/<分支>，拿去查 branch.* 設定就全都查不到。
+current_branch() {
+  local r
+  r="$(git symbolic-ref -q HEAD)" || return 1
+  printf '%s' "${r#refs/heads/}"
+}
+
+# 要推去哪，只在這裡決定；commit 前的檢查、實際推送、推失敗後的說明都用這份結果。
+# 參數＝--push-to 給的遠端分支名（可空）。結果：
+#   PUSH_MODE    to＝推到指定的分支；new＝沒有 upstream，在遠端開同名分支；git＝照 git 設定，直接 git push；
+#                ask＝分支名跟 upstream 不同名，git 預設拒推，要用 --push-to 講明；none＝決定不了，原因已印
+#   PUSH_REMOTE  推到哪個 remote
+#   PUSH_DEST    推到遠端的哪個分支；空的＝由 git 的設定決定，這裡不推測
+# remote 的先後跟 git 一樣：branch.<分支>.pushRemote、remote.pushDefault、branch.<分支>.remote；都沒有就 origin、唯一的那個 remote，不猜。
+# ask 不替使用者選：功能分支追蹤 origin/main 很常見，猜錯就直接推進 main。
+resolve_push_target() {
+  local to="${1:-}" branch up merge pushr remotes def
+  PUSH_MODE=none; PUSH_REMOTE=""; PUSH_DEST=""
+  if ! branch="$(current_branch)"; then
     echo "ERROR: 目前是 detached HEAD，沒有分支可推。" >&2
-    return 1
+    return 0
   fi
-  remote="$(git config --get "branch.$branch.pushRemote" 2>/dev/null || git config --get remote.pushDefault 2>/dev/null || true)"
-  if [ -z "$remote" ]; then
+  up="$(git config --get "branch.$branch.remote" 2>/dev/null || true)"
+  merge="$(git config --get "branch.$branch.merge" 2>/dev/null || true)"; merge="${merge#refs/heads/}"
+  pushr="$(git config --get "branch.$branch.pushRemote" 2>/dev/null || git config --get remote.pushDefault 2>/dev/null || true)"
+  PUSH_REMOTE="${pushr:-$up}"
+
+  # 有沒有 upstream 看設定，不看 @{u} 解不解得開：遠端追蹤的 ref 還沒抓或被清掉時，git push 照樣認設定
+  if [ -z "$to" ] && [ -n "$up" ] && [ -n "$merge" ]; then
+    PUSH_MODE=git
+    def="$(git config --get push.default 2>/dev/null || true)"
+    if git config --get-all "remote.$PUSH_REMOTE.push" >/dev/null 2>&1; then return 0; fi
+    case "${def:-simple}" in
+      simple)
+        if [ "$PUSH_REMOTE" != "$up" ] || [ "$merge" = "$branch" ]; then PUSH_DEST="$branch"
+        else PUSH_MODE=ask; PUSH_DEST="$merge"; fi ;;
+      current) PUSH_DEST="$branch" ;;
+      upstream|tracking) [ "$PUSH_REMOTE" != "$up" ] || PUSH_DEST="$merge" ;;   # 推拉不同 remote 時 git 直接拒推，跟遠端有沒有新 commit 無關
+    esac
+    return 0
+  fi
+
+  # upstream 是本機分支（remote 是「.」）時不能拿來推，照沒有設定處理
+  [ "$PUSH_REMOTE" != "." ] || PUSH_REMOTE=""
+  if [ -z "$PUSH_REMOTE" ]; then
     remotes="$(git remote)"
-    if printf '%s\n' "$remotes" | grep -qx origin; then
-      remote=origin
-    elif [ -n "$remotes" ] && [ "$(printf '%s\n' "$remotes" | wc -l | tr -d ' ')" = "1" ]; then
-      remote="$remotes"
+    if printf '%s\n' "$remotes" | grep -qx origin; then PUSH_REMOTE=origin
+    elif [ -n "$remotes" ] && [ "$(printf '%s\n' "$remotes" | wc -l | tr -d ' ')" = "1" ]; then PUSH_REMOTE="$remotes"
     else
-      echo "ERROR: 分支 $branch 沒有 upstream，且無法決定推到哪個 remote（remote：${remotes:-（無）}）。" >&2
-      echo "       請使用者指定後：git -C \"$(pwd)\" push -u <remote> HEAD" >&2
-      return 1
+      echo "ERROR: 分支 $branch 沒有 upstream，且無法決定推到哪個 remote（remote：$(printf '%s' "${remotes:-（無）}" | tr '\n' ' ')）。" >&2
+      if [ -n "$to" ]; then echo "       請使用者指定推到哪個 remote，用 git config branch.<分支>.pushRemote <remote> 設好後重跑。" >&2
+      else echo "       請使用者指定後：git -C \"$(pwd)\" push -u <remote> HEAD" >&2; fi
+      return 0
     fi
   fi
-  echo "[git-commit] 分支 $branch 沒有 upstream，改用 git push -u $remote HEAD"
-  git push -u "$remote" HEAD
+  if [ -n "$to" ]; then PUSH_MODE=to; PUSH_DEST="$to"; else PUSH_MODE=new; PUSH_DEST="$branch"; fi
+}
+
+# ship 帶 --push 時在 commit 之前先問清楚推去哪，免得 commit 完才發現推不出去。
+assert_push_target() {
+  local to="$1" branch r bad=0
+  if [ -n "$to" ]; then
+    # 寫成 origin/main、refs/heads/main 時 git 會照字面在遠端新開一個叫這名字的分支
+    case "$to" in -*|refs/*) bad=1 ;; esac
+    branch="$(current_branch || true)"
+    while IFS= read -r r; do   # remote 名稱本身可以含 /，逐一比開頭；跟目前分支同名的一定是分支名
+      [ -z "$r" ] || [ "$to" = "$branch" ] || [ "${to#"$r/"}" = "$to" ] || bad=1
+    done < <(git remote)
+    if [ "$bad" = 1 ] || ! git check-ref-format "refs/heads/$to"; then
+      echo "ERROR: --push-to「$to」不對：只寫遠端的分支名，不帶 remote 名稱也不帶 refs/（例：--push-to main）。還沒 commit。" >&2
+      exit 1
+    fi
+    return 0
+  fi
+  resolve_push_target "" 2>/dev/null
+  [ "$PUSH_MODE" = ask ] || return 0
+  branch="$(current_branch)"
+  echo "ERROR: 分支 $branch 設定的上游是另一個名字的分支 $PUSH_DEST，git 不知道要推去哪，還沒 commit。" >&2
+  echo "       重跑同一條指令，把 --push 換成下面其中一個（照使用者要推去哪選）：" >&2
+  # 分支名可以含 shell 特殊字元，給人照貼的指令要跳脫
+  printf '         --push-to %q    推進遠端的 %s\n' "$PUSH_DEST" "$PUSH_DEST" >&2
+  printf '         --push-to %q    在遠端開同名分支\n' "$branch" >&2
+  exit 1
+}
+
+# 推目前分支。參數＝要推去的遠端分支名（--push-to，可空）。沒有 upstream 時用 git push -u <remote> HEAD，
+# 否則 git push 會回「no upstream branch」而失敗（2026-10-16 使用回饋：新分支第一次 push 必敗，
+# AI 改自己組 push 指令，commit 失敗後照樣推出去，在遠端留下空分支）。
+push_current_branch() {
+  local branch
+  resolve_push_target "${1:-}"
+  branch="$(current_branch || true)"
+  case "$PUSH_MODE" in
+    none) return 1 ;;
+    git|ask) git push ;;
+    new)
+      echo "[git-commit] 分支 $branch 沒有 upstream，改用 git push -u $PUSH_REMOTE HEAD"
+      git push -u "$PUSH_REMOTE" HEAD ;;
+    to)
+      echo "[git-commit] 推到 $PUSH_REMOTE 的 $PUSH_DEST"
+      # 已經有 upstream 就不改它（例：fix/x 追蹤 origin/main，之後 pull 還是要從 main 拉）
+      if [ "$PUSH_DEST" = "$branch" ] && ! git config --get "branch.$branch.merge" >/dev/null 2>&1; then git push -u "$PUSH_REMOTE" "HEAD:refs/heads/$PUSH_DEST"
+      else git push "$PUSH_REMOTE" "HEAD:refs/heads/$PUSH_DEST"; fi ;;
+  esac
+}
+
+# push 失敗後的說明（接在 push_current_branch 之後，用它決定好的去處）。
+# 去問遠端那個分支現在在哪，真的有本地沒有的 commit 才說是這個原因，其餘請看 git 的訊息。
+push_failed_hint() {
+  local sha="" url
+  [ "$PUSH_MODE" != none ] || return 0
+  if [ -n "$PUSH_DEST" ] && [ "$PUSH_REMOTE" != "." ]; then
+    # 推送網址可以跟拉取的不同（remote.<r>.pushurl），要問推的那一個
+    # 網址可能內嵌帳密，只拿來問，不印出來
+    url="$(git remote get-url --push "$PUSH_REMOTE" 2>/dev/null | head -1 || true)"
+    sha="$(GIT_TERMINAL_PROMPT=0 git ls-remote "${url:-$PUSH_REMOTE}" "refs/heads/$PUSH_DEST" 2>/dev/null | cut -f1 || true)"
+  fi
+  if [ -n "$sha" ] && ! git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+    echo "  原因：$PUSH_REMOTE 的 $PUSH_DEST 有你本地沒有的新 commit。處置（禁止 force push / 禁止 -f）：" >&2
+    # 推去哪就從哪拉：兩個網址不同時從拉取網址拉，會把本地分支接到另一個倉庫上。推送網址可能內嵌帳密：由指令自己去取、不印內容，GIT_REFLOG_ACTION 讓 git 不把網址寫進 reflog
+    if [ -n "$url" ] && [ "$url" != "$(git remote get-url "$PUSH_REMOTE" 2>/dev/null)" ]; then
+      printf '    1. GIT_REFLOG_ACTION=pull git -C %q pull --rebase "$(git -C %q remote get-url --push %q)" %q\n' "$PWD" "$PWD" "$PUSH_REMOTE" "refs/heads/$PUSH_DEST" >&2
+      echo "       （$PUSH_REMOTE 的推送網址與拉取網址不同，要從推送的那個拉，整行照貼。）" >&2
+    else
+      printf '    1. git -C %q pull --rebase %q %q\n' "$PWD" "$PUSH_REMOTE" "refs/heads/$PUSH_DEST" >&2
+    fi
+    printf '    2. 解決衝突（若有）後，重推同一個分支：git -C %q push %q %q\n' "$PWD" "$PUSH_REMOTE" "HEAD:refs/heads/$PUSH_DEST" >&2
+  else
+    echo "  原因看上面 git 印的訊息（權限、網路、遠端的保護規則或 pre-push hook 都可能）。禁止 force push / 禁止 -f。" >&2
+    echo "  排除後重跑同一條 ship 指令即可補推，不會再 commit 一次。" >&2
+  fi
 }
 
 # ------------------------------------------------------------
@@ -2968,6 +3083,8 @@ cmd_ship() {
   # 預設只做 local commit。push 是對外動作、不可逆（推出去就在遠端歷史上），
   # 必須由使用者當次明確核可才做——故設計成顯式 --push 才推，不提供「預設推」的路徑。
   local do_push=0
+  # 推去哪個遠端分支；空的照 upstream。給了就等於 --push。
+  local push_to=""
   # 內文（第二行以後）：選填，一兩句 diff 看不出來、接手的人一定要知道的事。
   local body=""
   # HEAD 還沒推上遠端時另開一顆 commit 要寫理由（見下方「追加修正閘」）
@@ -2980,6 +3097,10 @@ cmd_ship() {
       --allow-ai-trace) allow_ai_trace=1; shift ;;
       --allow-message-trace) allow_message_trace=1; shift ;;
       --push) do_push=1; shift ;;
+      --push-to)
+        [ $# -lt 2 ] && { echo "ERROR: --push-to 後面要寫推去哪個遠端分支（例：main）。" >&2; exit 1; }
+        [ -n "$2" ] || { echo "ERROR: --push-to 的分支名是空的。" >&2; exit 1; }
+        do_push=1; push_to="$2"; shift 2 ;;
       --new-commit)
         [ $# -lt 2 ] && { echo "ERROR: --new-commit 後面要寫為什麼要另開一顆、而不是 amend 併進 HEAD。" >&2; exit 1; }
         new_commit_reason="$(printf '%s' "$2" | tr '\r\n\t' '   ' | sed 's/^ *//; s/ *$//')"; shift 2 ;;
@@ -2995,7 +3116,7 @@ cmd_ship() {
   local type="${2:-}"
   local desc="${3:-}"
   if [ -z "$repo" ] || [ -z "$type" ] || [ -z "$desc" ]; then
-    echo "Usage: flow.sh ship <repo> <type> <description> [--body \"<一兩句>\"] [--push] [--new-commit \"<理由>\"] [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace] [--allow-message-trace]" >&2
+    echo "Usage: flow.sh ship <repo> <type> <description> [--body \"<一兩句>\"] [--push | --push-to <遠端分支>] [--new-commit \"<理由>\"] [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace] [--allow-message-trace]" >&2
     exit 1
   fi
   assert_valid_repo "$repo"
@@ -3003,12 +3124,13 @@ cmd_ship() {
   local repo_path
   repo_path="$(resolve_repo_path "$repo")"
   load_commit_conf "$repo_path"
-  cd "$repo_path"
+  enter_repo "$repo_path"
 
   # === 真閘 1＋6：Type、署名＋單行、message 痕跡＋長度、內文 ===
   # 位置在 TOCTOU 之前：message 有問題就沒必要往下算 hash。
   # 預覽前先跑 flow.sh check-msg 就不會到這一步才被擋。
   check_message "$type" "$desc" "$body" "$allow_message_trace"
+  [ "$do_push" -eq 0 ] || assert_push_target "$push_to"
   local subject
   subject="$(compose_subject "$type" "$desc")"
 
@@ -3040,11 +3162,12 @@ cmd_ship() {
       fi
       echo "=== Push-only：偵測到同 message 的未推 commit，跳過 commit 直接推 ==="
       local push_only_rc=0
-      if push_current_branch; then
+      if push_current_branch "$push_to"; then
         rm -f "$(staged_hash_file)" "$TMP_DIR/staged-$(tmp_repo_slug "$repo").diff" "$marker" "$(prepare_allow_file)"
       else
         push_only_rc=$?
-        echo "ERROR: push 失敗（exit $push_only_rc）。處置同主流程：pull --rebase 後重推，禁止 force。" >&2
+        echo "ERROR: push 失敗（exit $push_only_rc）。" >&2
+        push_failed_hint
         exit "$push_only_rc"
       fi
       echo "=== Verify ==="
@@ -3146,7 +3269,7 @@ cmd_ship() {
   # push 可能因遠端有新 commit 被拒（non-fast-forward）。用 if 攔住，避免 set -e 直接中止
   # 而留下「已 commit、未 push」的懸置狀態卻無下一步指引（AI 易自行裸跑 pull / push -f）。
   local push_rc=0
-  if push_current_branch; then
+  if push_current_branch "$push_to"; then
     echo ""
     # commit+push 都成功才清本次 diff hash，避免下次沿用舊 hash 誤判。
     rm -f "$hash_file" "$TMP_DIR/staged-$repo_slug.diff" "$(shipped_marker_file "$repo_slug")"
@@ -3154,10 +3277,7 @@ cmd_ship() {
     push_rc=$?
     echo "" >&2
     echo "ERROR: push 失敗（exit $push_rc）。commit 已在本地完成，但尚未推上遠端。" >&2
-    echo "  最可能原因：遠端有你本地沒有的新 commit（non-fast-forward）。" >&2
-    echo "  正確處置（依序，禁止 force push / 禁止 -f）：" >&2
-    echo "    1. git -C \"$repo_path\" pull --rebase" >&2
-    echo "    2. 解決衝突（若有）後，git -C \"$repo_path\" push" >&2
+    push_failed_hint
     echo "  保留本次 diff hash（未清），push 成功前狀態不算完成。" >&2
     # 不清 hash：這次 ship 未達成完成狀態，保留供人接手；但不刪 commit（那是難逆操作，交人決定）。
     exit "$push_rc"
@@ -3261,7 +3381,7 @@ cmd_amend() {
 
   local repo_path
   repo_path="$(resolve_repo_path "$repo")"
-  cd "$repo_path"
+  enter_repo "$repo_path"
 
   # === amend 閘 1：目標 commit 必須未 push ===
   # 已 push 的 commit 改寫後只能 force push，會改寫別人拉過的歷史。
@@ -3834,11 +3954,12 @@ Commands:
                                     Type 不在允許清單／描述超長／痕跡命中／內文超過行數、過寬或含痕跡
                                     不帶 range 時：有 upstream 掃未推的，否則掃最近 20 顆
                                     exit 0=乾淨、1=有問題、2=range 無效。交付 patch 或推上游前先跑一次
-  ship    <repo> <type> <desc> [--body "<一兩句>"] [--push] [--new-commit "<理由>"] [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace] [--allow-message-trace]
+  ship    <repo> <type> <desc> [--body "<一兩句>"] [--push | --push-to <遠端分支>] [--new-commit "<理由>"] [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace] [--allow-message-trace]
                                     真閘(署名/單行/message痕跡+長度/diff-hash/敏感字/建置產物/AI痕跡)
                                     → git commit → 驗證；--body 是選填內文（最多 3 行，每行寬度同描述上限）
-                                    預設只 local commit；--push 才推遠端（需使用者明確核可）
+                                    預設只 local commit；--push 或 --push-to 才推遠端（需使用者明確核可）
                                     分支沒有 upstream 時 --push 自動改用 git push -u <remote> HEAD
+                                    分支名跟 upstream 不同名時改用 --push-to <遠端分支>（例：--push-to main）
                                     HEAD 是這一輪剛建、還沒推上遠端時預設拒絕另開一顆（同輪追加修正要 amend 併進 HEAD）；真要分開帶 --new-commit "<理由>"
   amend   <repo> --confirm-rewrite [--type <Type> --desc <描述> [--body "<一兩句>"]] [--date <ISO 8601>] [--allow-*]
                                     改寫 HEAD。自動建備份分支、擋已 push 的 commit、沿用 ship 全部真閘

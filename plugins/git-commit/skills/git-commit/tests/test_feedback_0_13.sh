@@ -2,15 +2,31 @@
 # 0.13.0 使用回饋（2026-10-16）各項的實跑測試。用法：bash test_feedback_0_13.sh <flow.sh 路徑>
 # 涵蓋：新分支 push -u、check-msg、敏感字誤判、內容閘提前到 prepare（含 --allow-* 沿用）、
 #       --body、專案設定檔（types／none／max_width）、審查輪數與極端情境預設豁免、狀態檔跟呼叫方式無關。
+# 分成 5 段，各用自己的暫存目錄，不帶 TEST_PART 就 5 段同時跑再加總；只跑其中一段：TEST_PART=3 bash test_feedback_0_13.sh …
 set -u
+if [ -z "${TEST_PART:-}" ]; then
+  logs="$(mktemp -d)"; p=0; f=0
+  for i in 1 2 3 4 5; do TEST_PART=$i bash "$0" "$@" > "$logs/$i" 2>&1 & done
+  wait
+  for i in 1 2 3 4 5; do
+    echo "######## 第 $i 段"; cat "$logs/$i"
+    r="$(sed -n 's/^=== 結果：PASS \([0-9]*\) \/ FAIL \([0-9]*\) ===$/\1 \2/p' "$logs/$i")"
+    if [ -n "$r" ]; then p=$((p+${r% *})); f=$((f+${r#* })); else echo "FAIL  第 $i 段沒有跑完"; f=$((f+1)); fi
+  done
+  rm -rf "$logs"
+  echo ""; echo "=== 全部 5 段：PASS $p / FAIL $f ==="
+  [ "$f" -eq 0 ]; exit
+fi
 FLOW="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ROOT="$(mktemp -d)"
 export CLAUDE_PROJECT_DIR="$ROOT/ws"
 mkdir -p "$CLAUDE_PROJECT_DIR"
+# 不吃這台電腦使用者自己的 git 設定（push.default、pushDefault 之類會改變推送結果）
+export GIT_CONFIG_GLOBAL="$ROOT/gitconfig"; : > "$GIT_CONFIG_GLOBAL"
 pass=0; fail=0; failed=()
 
 ok()   { pass=$((pass+1)); echo "PASS  $1"; }
-bad()  { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -n "${2:-}" ] && echo "      $2"; }
+bad()  { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -z "${2:-}" ] || echo "      $2"; }
 expect() {
   local name="$1" want="$2"; shift 2
   local out rc
@@ -59,8 +75,71 @@ capture() {
   [ -n "$at" ] || case "$2" in reviewer) at=general-purpose ;; *) at=codex:codex-rescue ;; esac
   capture_raw "[git-commit 審查單 $(ticket "$1") $2]（派工識別碼）"$'\n請審查 staged diff' "$3" "$at"
 }
+# 內容判準的題目（chk_sens／chk_cfg／chk_trace）先收著，case_flush 一次驗完：Windows 上每跑一次 prepare 要好幾秒，三百多題逐題跑要半小時以上。
+#   1. 全部檔案放進同一個 repo，用 flow.sh 自己的掃描函式掃一次，逐題看那一題的內容有沒有被掃到。
+#   2. 跟預期不同的題目，逐題跑真的 prepare，以它為準（還有憑證特徵等別道閘會擋）。同樣內容、預期卻不同的題目也走這條。
+#      掃描結果只有內容、沒有檔名，所以設定檔的題目（考的常是檔名認不認得）內容跟別題重複時也走這條。
+#   3. 該放行的全部放在一起跑一次真的 prepare，要整批通過；該擋的每一類挑第一題跑真的 prepare。
+case_n=0; CASE_NAME=(); CASE_WANT=(); CASE_KIND=(); CASE_FILE=(); CASE_TEXT=()
+case_add() { # <類別 s|c|a> <名稱> <期望 exit> <檔名> <內容>
+  CASE_KIND[case_n]="$1"; CASE_NAME[case_n]="$2"; CASE_WANT[case_n]="$3"; CASE_FILE[case_n]="$4"; CASE_TEXT[case_n]="$5"; case_n=$((case_n+1))
+}
+case_put() { # <repo> <題號>
+  local f; f="$(R "$1")/${CASE_KIND[$2]}/$2/${CASE_FILE[$2]}"; mkdir -p "${f%/*}"; printf '%s\n' "${CASE_TEXT[$2]}" > "$f"
+}
+case_real() { # <題號>：單獨跑真的 prepare
+  local r="case-one"
+  [ -d "$(R $r)" ] || new_repo $r
+  git -C "$(R $r)" reset -q --hard HEAD; rm -rf "$(R $r)/s" "$(R $r)/c" "$(R $r)/a"; case_put $r "$1"
+  expect "${CASE_NAME[$1]}" "${CASE_WANT[$1]}" flow prepare $r "${CASE_KIND[$1]}/$1/${CASE_FILE[$1]}"
+}
+case_dup() { # <題號>：設定檔題目的內容跟別題重複
+  local i
+  [ "${CASE_KIND[$1]}" = c ] || return 1
+  for ((i=0; i<case_n; i++)); do
+    [ "$i" -eq "$1" ] || [ "${CASE_KIND[i]}" != c ] || [ "${CASE_TEXT[i]}" != "${CASE_TEXT[$1]}" ] || return 0
+  done
+  return 1
+}
+case_flush() {
+  local i k hits hit seen=" " nl=$'\n' real=0
+  [ "$case_n" -gt 0 ] || return 0
+  new_repo case-all; new_repo case-ok
+  for ((i=0; i<case_n; i++)); do case_put case-all $i; [ "${CASE_WANT[i]}" != 0 ] || case_put case-ok $i; done
+  git -C "$(R case-all)" add -A; git -C "$(R case-ok)" add -A
+  sed '/^case "/,$d' "$FLOW" > "$ROOT/flow-lib.sh"
+  for k in s c a; do
+    [ -d "$(R case-all)/$k" ] || { : > "$ROOT/hits.$k"; continue; }
+    # head 換成 cat：函式只印前 20 行，這裡要全部
+    ( . "$ROOT/flow-lib.sh"; head() { cat; }; cd "$(R case-all)"
+      if [ "$k" = a ]; then collect_ai_trace_hits; else collect_sensitive_hits "$k"; fi ) > "$ROOT/hits.$k" 2> "$ROOT/hits.err" \
+      || bad "整批掃描跑得完（$k）" "$(cat "$ROOT/hits.err")"
+  done
+  for ((i=0; i<case_n; i++)); do
+    k="${CASE_KIND[i]}"; hits="$nl$(cat "$ROOT/hits.$k")$nl"; hit="${CASE_TEXT[i]}"
+    [ "$k" != a ] || hit="a/$i/${CASE_FILE[i]}: $hit"
+    case "$hits" in *"$nl$hit$nl"*) hit=1 ;; *) hit=0 ;; esac
+    if [ "$hit" != "${CASE_WANT[i]}" ] || case_dup $i; then case_real $i; real=$((real+1))
+    elif [ "$hit" = 1 ] && [ "${seen/ $k /}" = "$seen" ]; then seen="$seen $k "; case_real $i; real=$((real+1))
+    else ok "${CASE_NAME[i]}（整批掃描）"; fi
+  done
+  expect "該放行的題目合在一起，真的 prepare 也通過" 0 flow prepare case-ok --staged
+  echo "（內容判準共 $case_n 題，其中 $real 題另外跑了真的 prepare）"
+}
 reply_of() { echo "$(state "$1" "reply-$(ticket "$1")-$2")"; }
 
+new_repo s1
+chk_sens() { # <名稱> <期望 exit> <內容>
+  case_add s "$1" "$2" c.jsx "$3"
+}
+new_repo w4
+chk_trace() { # <名稱> <期望> <內容>
+  case_add a "$1" "$2" src/x.js "$3"
+}
+chk_cfg() { # <名稱> <期望 exit> <檔名> <內容>
+  case_add c "$1" "$2" "$3" "$4"
+}
+if [ "$TEST_PART" = 1 ]; then
 # ================= 1. 新分支第一次 push =================
 BARE="$ROOT/remote.git"; git init -q --bare "$BARE"
 new_repo p1
@@ -106,6 +185,128 @@ flow prepare p4 a.txt >/dev/null; rec_pass p4
 expect "P05 唯一的 remote 不叫 origin 也推得上去" 0 flow ship p4 Feat "唯一遠端" --push
 git -C "$B2" rev-parse -q --verify refs/heads/main >/dev/null && ok "P05b 推到那個 remote" || bad "P05b 推到那個 remote"
 
+# 分支名跟 upstream 不同名（從 origin/main 開的工作區）：不猜推去哪，commit 前就問清楚；--push-to 講明就直接推
+new_repo p6
+git init -q --bare "$ROOT/r6.git"; git -C "$(R p6)" remote add origin "$ROOT/r6.git"; git -C "$(R p6)" push -q -u origin main
+git -C "$(R p6)" checkout -q -b fix/x --track origin/main
+r6() { git -C "$ROOT/r6.git" rev-parse -q --verify "refs/heads/$1" 2>/dev/null; }
+h6() { git -C "$(R p6)" rev-parse HEAD; }
+put p6 a.txt one; flow prepare p6 a.txt >/dev/null; rec_pass p6; before="$(h6)"
+expect "P06 名字不同只帶 --push：擋" 1 flow ship p6 Feat "名字不同" --push
+has "P06b 告訴怎麼推進 main" "--push-to main"
+has "P06c 告訴怎麼開同名分支" "--push-to fix/x"
+expect "P06e --push-to 的分支名不合法：擋" 1 flow ship p6 Feat "名字不同" --push-to "a..b"
+expect "P06g --push-to 帶了 remote 名稱：擋，不在遠端開怪名字的分支" 1 flow ship p6 Feat "名字不同" --push-to origin/main
+expect "P06h --push-to 帶了 refs/：擋" 1 flow ship p6 Feat "名字不同" --push-to refs/heads/main
+expect "P06f --push-to 沒寫分支名：擋" 1 flow ship p6 Feat "名字不同" --push-to
+expect "P06i --push-to 漏寫、後面接別的旗標：擋" 1 flow ship p6 Feat "名字不同" --push-to --push
+[ "$(h6)" = "$before" ] && ok "P06d 以上都擋在 commit 之前" || bad "P06d 以上都擋在 commit 之前"
+expect "P07 --push-to main 直接推進 main" 0 flow ship p6 Feat "名字不同" --push-to main
+[ "$(r6 main)" = "$(h6)" ] && [ "$(h6)" != "$before" ] && ok "P07b 遠端 main 是這顆" || bad "P07b 遠端 main 是這顆"
+[ -z "$(r6 fix/x)" ] && ok "P07c 沒有多開同名分支" || bad "P07c 沒有多開同名分支"
+put p6 b.txt two; flow prepare p6 b.txt >/dev/null; rec_pass p6; flow ship p6 Feat "晚點推" >/dev/null 2>&1
+[ "$(subject p6)" = "Feat: 晚點推" ] && [ "$(r6 main)" != "$(h6)" ] && ok "P08a 已 commit、還沒推" || bad "P08a 已 commit、還沒推"
+late="$(h6)"
+expect "P08 先 commit 之後補推也可以用 --push-to" 0 flow ship p6 Feat "晚點推" --push-to main
+[ "$(r6 main)" = "$late" ] && [ "$(h6)" = "$late" ] && ok "P08b 推的就是先前那顆" || bad "P08b 推的就是先前那顆"
+# 遠端真的有新 commit 才說是這個原因，照提示拉完重推要推得上去
+git clone -q "$ROOT/r6.git" "$ROOT/c6" -b main; git -C "$ROOT/c6" config user.email t@example.com; git -C "$ROOT/c6" config user.name tester
+echo x > "$ROOT/c6/other.txt"; git -C "$ROOT/c6" add other.txt; GIT_COMMIT_FLOW=1 git -C "$ROOT/c6" commit -q -m "Chore: other"; git -C "$ROOT/c6" push -q origin main
+theirs="$(r6 main)"
+put p6 c.txt three; flow prepare p6 c.txt >/dev/null; rec_pass p6
+expect "P09 遠端有新 commit：推不上去" 1 flow ship p6 Feat "被搶先" --push-to main
+has "P09b 說明是遠端有新 commit" "origin 的 main 有你本地沒有的新 commit"
+[ "$(r6 main)" = "$theirs" ] && ok "P09c 沒有蓋掉別人的" || bad "P09c 沒有蓋掉別人的"
+git -C "$(R p6)" pull -q --rebase origin main && git -C "$(R p6)" push -q origin HEAD:refs/heads/main
+[ "$(r6 main)" = "$(h6)" ] && ok "P09d 照提示做推得上去" || bad "P09d 照提示做推得上去"
+# 別的原因被拒：不能說是遠端有新 commit
+printf '#!/bin/sh\necho no >&2\nexit 1\n' > "$ROOT/r6.git/hooks/pre-receive"; chmod +x "$ROOT/r6.git/hooks/pre-receive"
+put p6 d.txt four; flow prepare p6 d.txt >/dev/null; rec_pass p6
+expect "P10 遠端規則拒收" 1 flow ship p6 Feat "規則擋下" --push-to main
+[ "$(subject p6)" = "Feat: 規則擋下" ] && ok "P10a commit 已在本地" || bad "P10a commit 已在本地"
+late="$(h6)"
+printf '%s' "$LAST_OUT" | grep -qF "本地沒有的新 commit" && bad "P10b 沒有亂說原因" || ok "P10b 沒有亂說原因"
+rm -f "$ROOT/r6.git/hooks/pre-receive"
+expect "P10c 排除後重跑同一條就補推" 0 flow ship p6 Feat "規則擋下" --push-to main
+[ "$(r6 main)" = "$late" ] && [ "$(h6)" = "$late" ] && ok "P10d 補推同一顆，沒有多 commit" || bad "P10d 補推同一顆，沒有多 commit"
+# 開同名分支：不改掉原本追蹤 main 的設定
+put p6 d2.txt x; flow prepare p6 d2.txt >/dev/null; rec_pass p6
+expect "P10e --push-to 同名分支" 0 flow ship p6 Feat "開同名" --push-to fix/x
+[ "$(r6 fix/x)" = "$(h6)" ] && [ "$(git -C "$(R p6)" config branch.fix/x.merge)" = refs/heads/main ] && ok "P10f 遠端有同名分支、上游仍是 main" || bad "P10f 遠端有同名分支、上游仍是 main"
+# 遠端追蹤的 ref 不見了：仍認得上游是 main，不會自己開同名分支
+git -C "$(R p6)" update-ref -d refs/remotes/origin/main
+put p6 d3.txt x; flow prepare p6 d3.txt >/dev/null; rec_pass p6
+expect "P10g 追蹤的 ref 不見了照樣先問清楚" 1 flow ship p6 Feat "照設定推" --push
+has "P10h 仍列出 main" "--push-to main"
+git -C "$(R p6)" reset -q; git -C "$(R p6)" fetch -q origin
+# 使用者自己設了 push.default：照他的
+git -C "$(R p6)" config push.default upstream
+put p6 e.txt five; flow prepare p6 e.txt >/dev/null; rec_pass p6
+expect "P11 設了 push.default=upstream 就照設定推" 0 flow ship p6 Feat "照設定推" --push
+[ "$(r6 main)" = "$(h6)" ] && ok "P11b 遠端 main 是這顆" || bad "P11b 遠端 main 是這顆"
+# push.default=current：git 推的是同名分支，失敗說明不能去講 main
+git -C "$(R p6)" config push.default current
+printf '#!/bin/sh\necho no >&2\nexit 1\n' > "$ROOT/r6.git/hooks/pre-receive"; chmod +x "$ROOT/r6.git/hooks/pre-receive"
+newer() { # <裸 repo>：讓它的 main 多一顆本地沒有的 commit
+  git -C "$1" update-ref refs/heads/main "$(git -C "$1" -c user.name=t -c user.email=t@example.com commit-tree -p main -m other 'main^{tree}')"
+}
+git -C "$(R p6)" checkout -q -b fix/y --track origin/main
+newer "$ROOT/r6.git"; theirs="$(r6 main)"
+put p6 f.txt six; flow prepare p6 f.txt >/dev/null; rec_pass p6
+expect "P12 push.default=current 被遠端規則拒收" 1 flow ship p6 Feat "照設定推同名" --push
+printf '%s' "$LAST_OUT" | grep -qF "HEAD:refs/heads/main" && bad "P12b 沒有叫人改推進 main" || ok "P12b 沒有叫人改推進 main"
+rm -f "$ROOT/r6.git/hooks/pre-receive"
+expect "P12c 排除後推到同名分支" 0 flow ship p6 Feat "照設定推同名" --push
+[ "$(r6 fix/y)" = "$(h6)" ] && [ "$(r6 main)" = "$theirs" ] && ok "P12d 推到 fix/y、main 沒動" || bad "P12d 推到 fix/y、main 沒動"
+# 推跟拉用不同 remote（fork）：--push-to 與失敗說明都要用推的那一個
+new_repo p7
+for r in up fork; do git init -q --bare "$ROOT/$r.git"; git -C "$(R p7)" remote add $r "$ROOT/$r.git"; git -C "$(R p7)" push -q $r main; done
+git -C "$(R p7)" fetch -q up; git -C "$(R p7)" checkout -q -b fix/z --track up/main; git -C "$(R p7)" config remote.pushDefault fork
+upmain="$(git -C "$ROOT/up.git" rev-parse main)"
+put p7 a.txt one; flow prepare p7 a.txt >/dev/null; rec_pass p7
+expect "P13 fork 工作流 --push-to main" 0 flow ship p7 Feat "推到自己的" --push-to main
+[ "$(git -C "$ROOT/fork.git" rev-parse main)" = "$(git -C "$(R p7)" rev-parse HEAD)" ] && [ "$(git -C "$ROOT/up.git" rev-parse main)" = "$upmain" ] && ok "P13b 推到 fork，上游專案沒動" || bad "P13b 推到 fork，上游專案沒動"
+put p7 b.txt two; flow prepare p7 b.txt >/dev/null; rec_pass p7
+expect "P13c 只帶 --push 照 git 推到 fork 的同名分支" 0 flow ship p7 Feat "照設定推" --push
+git -C "$ROOT/fork.git" rev-parse -q --verify refs/heads/fix/z >/dev/null && ! git -C "$ROOT/up.git" rev-parse -q --verify refs/heads/fix/z >/dev/null && ok "P13d 只有 fork 有這個分支" || bad "P13d 只有 fork 有這個分支"
+newer "$ROOT/fork.git"
+put p7 c.txt three; flow prepare p7 c.txt >/dev/null; rec_pass p7
+expect "P14 fork 的 main 有新 commit" 1 flow ship p7 Feat "被搶先" --push-to main
+has "P14b 說明指的是 fork" "原因：fork 的 main 有你本地沒有的新 commit"
+# 同一個 remote 的推送網址另外設：要問推的那個網址，拉取的那個沒有新 commit
+git -C "$(R p7)" config remote.pushDefault up; git -C "$(R p7)" config remote.up.pushurl "$ROOT/fork.git"
+expect "P15 pushurl 指到別處" 1 flow ship p7 Feat "被搶先" --push-to main
+has "P15b 問的是推送網址" "up 的 main 有你本地沒有的新 commit"
+has "P15e 仍給重推指令" "push up HEAD:refs/heads/main"
+# 提示的指令原樣拿來跑（先留一份、跑完換回來）：拉完要含推送那邊的新 commit、推得上去，網址（可能內嵌帳密）不留在 reflog
+# 推送端另放一個同名 tag：要拉到的是分支不是 tag
+cp -r "$(R p7)" "$(R p7)x"; git -C "$ROOT/fork.git" tag main "$upmain"
+hint="$(printf '%s\n' "$LAST_OUT" | sed -n 's/^    1\. //p')"
+[ -n "$hint" ] && (eval "$hint") >/dev/null 2>&1 && git -C "$(R p7)" push -q --dry-run up HEAD:refs/heads/main 2>/dev/null && ok "P15f 照提示拉完就推得上去" || bad "P15f 照提示拉完就推得上去"
+git -C "$(R p7)" reflog | grep -qF 'pull (' && ! git -C "$(R p7)" reflog | grep -qF "fork.git" && ok "P15g 推送網址沒寫進 reflog" || bad "P15g 推送網址沒寫進 reflog"
+git -C "$ROOT/fork.git" tag -d main >/dev/null; rm -rf "$(R p7)"; mv "$(R p7)x" "$(R p7)"
+printf '%s' "$LAST_OUT" | sed -n '/^ERROR: push/,$p' | grep -qF "fork.git" && bad "P15d 說明不印推送網址（可能內嵌帳密）" || ok "P15d 說明不印推送網址（可能內嵌帳密）"
+[ "$(git -C "$ROOT/up.git" rev-parse main)" = "$upmain" ] && ok "P15c 拉取的那個沒動" || bad "P15c 拉取的那個沒動"
+
+git -C "$(R p7)" config --unset remote.up.pushurl
+# 推拉不同 remote 又設 push.default=upstream：git 直接拒推，不能怪到遠端有新 commit
+git -C "$(R p7)" config remote.pushDefault fork; git -C "$(R p7)" config push.default upstream
+expect "P16 git 拒推的設定組合" 128 flow ship p7 Feat "被搶先" --push
+printf '%s' "$LAST_OUT" | grep -qF "本地沒有的新 commit" && bad "P16b 沒有亂說原因" || ok "P16b 沒有亂說原因"
+git -C "$(R p7)" config --unset push.default
+# remote 名稱含 /：帶了 remote 名稱照樣認得；remote 跟分支同名時不誤擋
+git -C "$(R p7)" remote add team/fork "$ROOT/fork.git"; git -C "$(R p7)" remote add solo "$ROOT/up.git"
+expect "P17 --push-to 帶了含斜線的 remote 名稱：擋" 1 flow ship p7 Feat "被搶先" --push-to team/fork/main
+expect "P17b --push-to 跟 remote 同名的分支：可以推" 0 flow ship p7 Feat "被搶先" --push-to solo
+# 有同名 tag：分支名照樣認得，仍知道上游是 main
+git -C "$(R p7)" config --unset remote.pushDefault; git -C "$(R p7)" tag fix/z
+put p7 d.txt four; flow prepare p7 d.txt >/dev/null; rec_pass p7
+git -C "$(R p7)" remote add fix "$ROOT/up.git"
+expect "P18c 建議的同名分支寫法不會被自己擋（有個 remote 剛好叫 fix）" 0 flow ship p7 Feat "同名標籤" --push-to fix/z
+git -C "$(R p7)" remote remove fix; put p7 e.txt five; flow prepare p7 e.txt >/dev/null; rec_pass p7
+expect "P18 分支跟 tag 同名，照樣先問清楚" 1 flow ship p7 Feat "同名標籤二" --push
+has "P18b 列出的分支名沒有多 heads/" "--push-to fix/z "
+
 # ================= 2. check-msg =================
 new_repo m1
 expect "M01 正常訊息通過" 0 flow check-msg m1 Feat "新增匯出功能"
@@ -124,12 +325,6 @@ expect "M11 內文頭尾空行會剝掉" 0 flow check-msg m1 Feat "新增匯出"
 expect "M12 多給參數不收" 1 flow check-msg m1 Feat "新增" "多的"
 
 # ================= 3. 敏感字誤判（React／JS 識別字）=================
-new_repo s1
-chk_sens() { # <名稱> <期望 exit> <內容>
-  git -C "$(R s1)" reset -q --hard HEAD; rm -f "$(R s1)/c.jsx"
-  printf '%s\n' "$3" > "$(R s1)/c.jsx"
-  expect "$1" "$2" flow prepare s1 c.jsx
-}
 chk_sens "S01 JSX userId={id} 不擋" 0 '<Avatar userId={member.id} />'
 chk_sens "S02 JSX accessToken={t} 不擋" 0 '<Chat accessToken={token} />'
 chk_sens "S03 JSX newPwd={x} 不擋" 0 '<Field newPwd={value} />'
@@ -237,6 +432,8 @@ printf 'max_width=100\n' > "$CLAUDE_PROJECT_DIR/.claude/git-commit.conf"
 expect "C11 工作目錄層設定檔生效" 0 flow check-msg m1 Feat "$LONG_EN"
 rm -f "$CLAUDE_PROJECT_DIR/.claude/git-commit.conf"
 
+fi   # 第 1 段
+if [ "$TEST_PART" = 2 ]; then
 # ================= 7. 審查輪數與極端情境 =================
 new_repo e1
 put e1 a.txt r1
@@ -433,6 +630,8 @@ for opt in --type --desc --body; do
   has "V12b amend $opt 缺值說明原因" "後面缺內容"
 done
 
+fi   # 第 2 段
+if [ "$TEST_PART" = 3 ]; then
 # ================= 10. 第二輪對抗審查補測 =================
 # 「同一批」判斷：--staged 模式、留一個舊檔再加新檔，都要歸零
 new_repo w1
@@ -563,12 +762,13 @@ has "W44c 仍只審新改的部分" "B 軌 Codex 這一輪審：只審新改的�
 # 清空 index 後打錯檔名：審過的版本與意見不能被清掉
 capture wa codex "$BLOCK_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q; put wa a.txt fix2
 expect "W45 打錯檔名" 128 flow prepare wa typo.txt
-flow prepare wa typo.txt >/dev/null 2>&1
+expect "W45a 再打錯一次" 128 flow prepare wa typo.txt
 expect "W45b 改對再跑" 0 flow prepare wa a.txt src.js
 has "W45c 仍只審新改的部分" "B 軌 Codex 這一輪審：只審新改的部分"
 WAPF="$CLAUDE_PROJECT_DIR/.claude/.git-commit-tmp/staged-wa.prev-findings.md"
-[ "$(grep -c '^## ' "$WAPF")" -ge 2 ] && [ -z "$(grep '^## ' "$WAPF" | sort | uniq -d)" ] && ok "W45d 每一批意見的標題都不同" || bad "W45d 每一批意見的標題都不同" "$(grep '^## ' "$WAPF" | tr '\n' '|')"
-[ "$(grep -c '^（以上是第' "$WAPF")" = "$(grep '^（以上是第\|^## 第 [0-9]* 次' "$WAPF" | grep -o '第 [0-9]* 次' | sort -u | wc -l | tr -d ' ')" ] && [ "$(grep -c '^（以上是第' "$WAPF")" = "$(grep -o '^## 第 [0-9]* 次' "$WAPF" | sort -u | wc -l | tr -d ' ')" ] && ok "W45e 打錯檔名不會多出空標記" || bad "W45e 打錯檔名不會多出空標記" "$(grep '^（以上\|^## ' "$WAPF" | tr '\n' '|')"
+# 到這裡清空重來過 4 次（W42、W43、W44、W45），打錯檔名那兩次不能多算；最後一批的 BLOCK 原文要真的歸檔進去
+[ "$(grep '^（以上是第' "$WAPF" | grep -o '[0-9]*' | tr '\n' ' ')" = "1 2 3 4 " ] && ok "W45d 剛好 4 批，打錯檔名不會多出空標記" || bad "W45d 剛好 4 批，打錯檔名不會多出空標記" "$(grep '^（以上\|^## ' "$WAPF" | tr '\n' '|')"
+[ "$(grep -c '^## 第 4 次輪數重算前' "$WAPF")" = 1 ] && sed -n '/^## 第 4 次輪數重算前/,/^（以上是第 4 次/p' "$WAPF" | grep -qxF 'VERDICT: BLOCK' && ok "W45e 最後一批的 BLOCK 意見有歸檔" || bad "W45e 最後一批的 BLOCK 意見有歸檔" "$(grep '^## \|^VERDICT' "$WAPF" | tr '\n' '|')"
 # 上次是 BLOCK、內容沒改：不能說不用送
 capture wa codex "$BLOCK_REPLY"; capture wa reviewer "$PASS_REPLY"; git -C "$(R wa)" reset -q
 expect "W46 BLOCK 後原樣重送" 0 flow prepare wa a.txt src.js
@@ -588,12 +788,6 @@ chk_sens "W09 OLDPWD=/tmp 不擋" 0 'OLDPWD=/tmp'
 chk_sens "W10 \"userId=\" + id 不擋" 0 'const q = "userId=" + id;'
 git -C "$(R s1)" reset -q --hard HEAD
 # AI 痕跡：harness 的各種寫法
-new_repo w4
-chk_trace() { # <名稱> <期望> <內容>
-  git -C "$(R w4)" reset -q --hard HEAD; rm -rf "$(R w4)/src"
-  put w4 src/x.js "$3"
-  expect "$1" "$2" flow prepare w4 src/x.js
-}
 chk_trace "W11 Harness 規則（大寫）擋" 1 '// 依 Harness 規則停兩輪'
 chk_trace "W12 .claude\\harness 反斜線路徑擋" 1 '// 見 .claude\harness\D-x.md'
 chk_trace "W13 harness/_INDEX.md 擋" 1 '// 見 harness/_INDEX.md'
@@ -607,8 +801,12 @@ for sig in "ｃｌａｕｄｅ.ａｉ/code/x" $'claude\xe2\x80\x8b.ai/code/x' "C
 done
 expect "W18 一般內文不受正規化影響" 0 flow check-msg w4 Feat "加入登入功能" --body "要等設計系統套件發下一版才能建置（全形括號）"
 
+fi   # 第 3 段
+if [ "$TEST_PART" = 4 ]; then
 # ================= 11. 第三輪對抗審查補測 =================
 chk_sens "Y01 ODBC Pwd={…} 擋" 1 'var cs = "Driver={ODBC Driver 17};Server=db01;Uid=sa;Pwd={Pr0d#2026};";'
+printf '%s\n' 'const password = "x";' > "$(R s1)/c.jsx"
+expect "Y01a 真的 prepare 擋敏感字" 1 flow prepare s1 c.jsx
 has "Y01b 錯誤訊息指向 prepare 旗標" "prepare"
 chk_sens "Y02 樣板字串 userId=\${…} 不擋" 0 'const qs = `userId=${userId}&page=${p}`;'
 chk_sens "Y03 logger \"userId=%s\" 不擋" 0 'logger.info("userId=%s", uid)'
@@ -684,12 +882,6 @@ git -C "$(R s1)" reset -q --hard HEAD
 expect "L10 check-msg 痕跡提示指向同一條指令" 1 flow check-msg w4 Fix "經語法樹掃描確認全數在 try 內"
 has "L10b 提示含 check-msg" "ship／check-msg／amend"
 # ================= 15. commit 前第 3、4 輪兩軌審查補測（Pwd 規則重寫、設定檔另掃） =================
-chk_cfg() { # <名稱> <期望 exit> <檔名> <內容>
-  git -C "$(R s1)" reset -q --hard HEAD; rm -f "$(R s1)/c.jsx" "$(R s1)/$3"
-  mkdir -p "$(dirname "$(R s1)/$3")"
-  printf '%s\n' "$4" > "$(R s1)/$3"
-  expect "$1" "$2" flow prepare s1 "$3"
-}
 chk_sens "PW01 .env 寫法 DB_PWD=Secr3t（程式碼檔）擋" 1 'DB_PWD=Secr3t'
 chk_sens "PW02 export DB_PWD=Secr3t 擋" 1 'export DB_PWD=Secr3t'
 chk_sens "PW03 縮排   Pwd=Secr3t 擋" 1 '  Pwd=Secr3t'
@@ -798,7 +990,10 @@ chk_cfg "PW97 yaml header 佔位 X-Api-Key: <your-key> 不擋" 0 vars.yml 'X-Api
 chk_sens "PW98 同一行有 privateKey 路徑＋寫死 token 擋" 1 "const config = { privateKey: './keys/client.pem', token: 'prod-token-abc123' };"
 chk_sens "PW99 同一行有 changeme＋寫死 token 擋" 1 'const token = "abcd1234"; const fallback = { apiKey: "changeme" };'
 chk_sens "PW100 同一行有 ?token=abc 與 token=getX() 擋" 1 'u = "?token=abc123&x=1"; t.token=getX()'
+printf '%s\n' 'u = "?token=abc123&x=1"; t.token=getX()' > "$(R s1)/c.jsx"
+expect "PW100a 真的 prepare 也擋" 1 flow prepare s1 c.jsx
 has "PW100b 命中行照原樣印出（不是轉小寫後的）" 'u = "?token=abc123&x=1"; t.token=getX()'
+git -C "$(R s1)" reset -q --hard HEAD
 chk_sens "PW101 privateKey 路徑＋token 取環境變數 不擋" 0 "const config = { privateKey: './keys/client.pem', token: process.env.T };"
 chk_cfg "PW102 yaml X-Api-Key: changeme 不擋" 0 vars.yml 'X-Api-Key: changeme'
 # ---- commit 前第 11 輪兩軌審查補測 ----
@@ -1385,6 +1580,8 @@ expect "PW46 analyze 跑得完" 0 flow analyze s1
 has "PW46b analyze 也報設定檔的命中" "DB_PWD = Prod(2026)"
 git -C "$(R s1)" reset -q --hard HEAD
 
+fi   # 第 4 段
+if [ "$TEST_PART" = 5 ]; then
 # ================= 13. 審查單與 hook 抓回覆（2026-10-19）=================
 # hook 本身：只在審查單有效、代理種類對、回覆有結論行時寫檔
 new_repo h1
@@ -1567,6 +1764,9 @@ capture_raw "[git-commit 審查單 $(ticket h6) codex]" $'x\nVERDICT: BLOCK.' co
 capture_raw "[git-commit 審查單 $(ticket h6) codex]" $'VERDICT: PASSED' codex:codex-rescue
 [ "$(sed -n 3p "$(reply_of h6 codex)")" = "verdict=PASS" ] && ok "H11 結論字後面接句點或別的字：hook 不收（跟 flow.sh 一致）" || bad "H11 結論字後面接句點或別的字：hook 不收（跟 flow.sh 一致）" "$(sed -n 3p "$(reply_of h6 codex)")"
 
+fi   # 第 5 段
+case_flush
+[ $((pass+fail)) -gt 0 ] || bad "一題都沒跑到（TEST_PART=$TEST_PART，只能是 1～5）"
 echo ""
 echo "=== 結果：PASS $pass / FAIL $fail ==="
 [ "$fail" -gt 0 ] && printf '  - %s\n' "${failed[@]}"

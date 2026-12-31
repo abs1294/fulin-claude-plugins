@@ -27,6 +27,15 @@
 - 2026-08-26 B 軌補「codex 拒絕在非 git 目錄啟動」的必死坑（使用者當次指示記錄）：subagent 預設 cwd 是 workspace 根、而根目錄不是 git repo，codex 會回 `Not inside a trusted directory` 即退出，現象與「算很久」完全相同（只送 idle、無 VERDICT），實證白等逾 1 小時。修正：prompt 開頭強制指定 `cd` 到 repo，並把「先跑最小題」提到「耐心等」之前。
 - 2026-08-25 B 軌等待門檻 5 分鐘 → 10 分鐘，改為「告知一次後續等、至多 1 小時」（使用者當次指示）。起因：原門檻 5 分鐘與同段實測「完整審查需 7 分鐘以上」自相矛盾，照規則走每次都必然打擾使用者一次。新規則下 10 分鐘只告知不停手，1 小時才是真正的停損點。
 
+## [0.20.0] - 2026-12-31
+### Added
+- **`ship --push-to <遠端分支>`：分支名跟上游不同名時也能直接推。** 從 `origin/main` 開出來的 `fix/x`，以前 commit 完才發現推不上去。現在 commit 前就停下來，列出 `--push-to main`（推進 main）與 `--push-to fix/x`（開同名分支）兩種寫法；不替你猜，因為功能分支追蹤 main 很常見，猜錯就直接推進 main。
+### Changed
+- **`prepare` 變快。** 狀態目錄以前一次 `prepare` 要重查 61 次，占四成時間，現在只查一次。
+- 新增 `tests/run_all.sh`，互不相關的測試同時跑。
+### Fixed
+- **推不上去時不再一律說「遠端有新的 commit」。** 改成先問遠端，真的有才這樣說；其他原因（權限、保護規則、pre-push hook）請看 git 印的訊息。
+
 ## [0.19.1] - 2026-12-30
 ### Fixed
 - **改動含刪除或改名的檔時，照上一輪的清單重跑 `prepare` 不再失敗。** 以前刪除已經暫存後，再列一次就報 `pathspec ... did not match any files`，只能先 `git reset` 再重來。

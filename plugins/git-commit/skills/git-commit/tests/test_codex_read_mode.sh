@@ -11,7 +11,7 @@ export CLAUDE_PROJECT_DIR="$ROOT/ws"
 mkdir -p "$CLAUDE_PROJECT_DIR"
 pass=0; fail=0; failed=()
 ok()  { pass=$((pass+1)); echo "PASS  $1"; }
-bad() { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -n "${2:-}" ] && echo "      $2"; }
+bad() { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -z "${2:-}" ] || echo "      $2"; }
 winp() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }
 
 n=0

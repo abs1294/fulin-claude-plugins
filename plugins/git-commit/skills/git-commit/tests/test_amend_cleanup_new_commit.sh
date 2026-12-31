@@ -12,7 +12,7 @@ export GIT_COMMIT_TICKET_DIR="$(winp "$ROOT/tickets")"
 pass=0; fail=0; failed=()
 
 ok()   { pass=$((pass+1)); echo "PASS  $1"; }
-bad()  { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -n "${2:-}" ] && echo "      $2"; }
+bad()  { fail=$((fail+1)); failed+=("$1"); echo "FAIL  $1"; [ -z "${2:-}" ] || echo "      $2"; }
 expect() {
   local name="$1" want="$2"; shift 2
   local out rc

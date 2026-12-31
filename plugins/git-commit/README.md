@@ -49,7 +49,7 @@
 | `flow.sh prepare <repo> --staged` | 不 `git add`，直接拿當下 index 送審（merge 收尾、自己切 hunk stage 時用） | 1.2 Stage／Merge 收尾 |
 | `flow.sh check-msg <repo> <type> "<desc>" [--body "<一兩句>"]` | 只檢查 commit message（判準同 ship），預覽給使用者看之前先跑，免得核可後到 ship 才被擋 | 1.3a 預覽前 |
 | `flow.sh review-record <repo> --codex "<回覆>" --reviewer "<回覆>"` | 把兩軌回覆原文綁定到當下 staged diff；回覆的結論行（第一個非空行，不是的話看最後一個；跟 hook 同一套規則）須為 `VERDICT: PASS`，不可用的那軌填 `skipped: <原因>`（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的；理由含 usage limit／quota／額度等字樣也不收——額度用完要排重跑）。豁免改用 `--exempt "<理由>"`，可加 `--qa "<QA 狀態>"`。專案有 `.claude/qa-gate.conf` 時另做兩道檢查：該 repo 的 staged 有行為類檔卻沒帶 `--qa "已QA：…"`／`--qa "分流例外：…"` 就拒絕記錄；設了 `block_staged_overrides=1` 時 staged 混進本機覆寫清單上的檔也拒絕，`--allow-overrides "<理由>"` 放行並記進流水帳。至少一軌 BLOCK、且這一輪的 Codex 仲裁回 `RULING: EDGE` 時加 `--edge "<剩下哪幾項>"`（兩軌都 BLOCK 也收）：寫成預設豁免紀錄；沒有仲裁結果或判 GENERAL 拒收。hook 抓到某一軌的回覆時，貼的結論要跟抓到的一致 | 1.4 匯流後 |
-| `flow.sh ship <repo> <type> "<desc>" [--body "<一兩句>"] [--push] [--new-commit "<理由>"]` | 真閘（AI 署名／單行 subject／message 與內文的痕跡與寬度／diff hash／敏感字／建置產物／AI 痕跡）→ `git commit` → 驗證。**預設只本機 commit，`--push` 才推遠端**（需使用者當次核可）；分支沒有 upstream 時自動 `git push -u <remote> HEAD`；沒有 `review-record` 紀錄就拒絕。**HEAD 是這一輪 flow.sh 剛建、還沒推上遠端時預設拒絕另開一顆**（同輪追加修正要 `amend` 併進 HEAD）；真要分開帶 `--new-commit "<理由>"`，理由寫進 review-log.tsv | Step 2 |
+| `flow.sh ship <repo> <type> "<desc>" [--body "<一兩句>"] [--push \| --push-to <遠端分支>] [--new-commit "<理由>"]` | 真閘（AI 署名／單行 subject／message 與內文的痕跡與寬度／diff hash／敏感字／建置產物／AI 痕跡）→ `git commit` → 驗證。**預設只本機 commit，`--push` 或 `--push-to` 才推遠端**（需使用者當次核可）；分支沒有 upstream 時自動 `git push -u <remote> HEAD`，分支名跟 upstream 不同名時用 `--push-to <遠端分支>` 講明推去哪；沒有 `review-record` 紀錄就拒絕。**HEAD 是這一輪 flow.sh 剛建、還沒推上遠端時預設拒絕另開一顆**（同輪追加修正要 `amend` 併進 HEAD）；真要分開帶 `--new-commit "<理由>"`，理由寫進 review-log.tsv | Step 2 |
 | `flow.sh amend <repo> --confirm-rewrite [--type <T> --desc <描述> [--body "<一兩句>"]]` | 改寫 HEAD：自動建備份分支、擋已 push 的 commit、沿用 ship 全部真閘、改寫後做 tree 級驗證，**通過即自動刪備份分支並印依據**（失敗才保留）；只本機改寫不 push | 歷史改寫 |
 | `flow.sh audit <repo> [<range>]` | 唯讀體檢既有 commit 的 message（空 message／缺 Type／超長／痕跡／內文超過 3 行、過寬或含痕跡）；交付 patch 或推上游前跑一次 | 交付前 |
 
@@ -121,12 +121,14 @@
 
 改 `flow.sh` 或 `hooks/` 之後跑下面這幾套，全綠才算數（語法檢查過不算）。都在暫時目錄建臨時 git repo 實跑，不動你的 repo。
 
+一次跑完全部：`bash skills/git-commit/tests/run_all.sh <flow.sh 的路徑> [留紀錄的目錄]`，互不相關的部分會同時跑，最後列出每一支的結果與耗時。
+
 | 測試檔 | 涵蓋 | 用法 |
 |------|------|------|
 | `skills/git-commit/tests/test_review_gate.sh` | 審查紀錄閘（真閘 7）：無紀錄／紀錄後 staged 變動／BLOCK 不收／豁免／補推捷徑只認 ship 建的 commit／QA 表態／`prepare` 印出專案附加審查要求（T42） | `bash skills/git-commit/tests/test_review_gate.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_qa_gate.sh` | review-record 的 QA 閘（`.claude/qa-gate.conf`）：沒有設定檔照舊、行為類檔沒帶 `--qa` 被拒、`已QA`／`分流例外` 的寫法、`--exempt` 同樣要求、exclude 與多 repo、本機覆寫夾帶與 `--allow-overrides`、設定檔註解與空白處理 | `bash skills/git-commit/tests/test_qa_gate.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_merge_support.sh` | 裸 commit 偵測器語料（含 `git merge --continue` 的攔／放行）、git 行為依據、hook 端到端、merge 收尾（`prepare --staged`、未解衝突檢查）、外來 staged 閘（含 rename 併筆、repo 設定藏起 submodule 更新、無 HEAD 的 repo）、絕對路徑錯誤訊息、`--help` | `bash skills/git-commit/tests/test_merge_support.sh <flow.sh 的路徑>` |
-| `skills/git-commit/tests/test_feedback_0_13.sh` | 0.13.0 使用回饋各項：新分支 `push -u`（含補推、無 remote、多 remote、唯一非 origin remote）、`check-msg`、敏感字不誤擋 React／JS 識別字、內容閘提前到 prepare 與 `--allow-*` 沿用、`--body`、`git-commit.conf`（types／none／max_width／寫錯報錯／BOM＋CRLF）、審查輪數與 `--edge` 預設豁免、子目錄名與 `.` 共用同一份紀錄 | `bash skills/git-commit/tests/test_feedback_0_13.sh <flow.sh 的路徑>` |
+| `skills/git-commit/tests/test_feedback_0_13.sh` | 分成 5 段同時跑，只跑其中一段用 `TEST_PART=1`～`5`。0.13.0 使用回饋各項：新分支 `push -u`（含補推、無 remote、多 remote、唯一非 origin remote）、`--push-to` 與 push 失敗的原因說明、`check-msg`、敏感字不誤擋 React／JS 識別字、內容閘提前到 prepare 與 `--allow-*` 沿用、`--body`、`git-commit.conf`（types／none／max_width／寫錯報錯／BOM＋CRLF）、審查輪數與 `--edge` 預設豁免、子目錄名與 `.` 共用同一份紀錄 | `bash skills/git-commit/tests/test_feedback_0_13.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_codex_read_mode.sh` | 0.16.0「Codex 讀不讀得到檔」：`prepare` 印的「Codex 讀檔：可以／不可以」在七種環境（Windows 沒設定檔／沒設／設 `[windows] sandbox`／頂層 `windows.sandbox`／值不認得、macOS、Linux）都對，且跟 `guard-codex-diff-embed.js` 對同一環境的判斷一致；可以時印出讀檔指令，`read-lines.js` 讀中文檔輸出 UTF-8、分段與「已讀到最後一行」都對。環境用 `CODEX_HOME`／`GIT_COMMIT_CODEX_PLATFORM` 注入，不讀這台電腦的真設定。另逐份檢查 SKILL.md 三個派工範本（審查 A／B、仲裁）：轉送說明與給 codex 的內容有沒有用標記分開、結論行對不對、等待時間有沒有寫 | `bash skills/git-commit/tests/test_codex_read_mode.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_close_codex_broker.sh` | 0.17.0「審查完關掉 Codex 背景程序」：審完／worktree／仲裁會整組關掉；還有別的審查在跑、不是本流程派的、別的 repo、紀錄對不上都不動（用假的背景程序，不碰真的 Codex） | `bash skills/git-commit/tests/test_close_codex_broker.sh` |
 | `skills/git-commit/tests/test_codex_model_sync.sh` | 0.19.0「模型被拿掉時先升級 CLI 再重挑」：用假的 codex／npm 實跑，涵蓋還能用不動、舊版先要求升級、只自動選 sol／terra、額度用完或網路錯誤不換；以及 `codex-model-check.sh` 的離開碼 | `bash skills/git-commit/tests/test_codex_model_sync.sh` |
