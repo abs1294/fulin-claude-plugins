@@ -2,6 +2,13 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.114.6] - 2026-12-31
+### Fixed
+- **Mac：專案資料夾用不同大小寫的路徑打開時，看板寫給別家的設定檔也會排除在 git 之外。** 例如資料夾叫 `Proj`、卻從 `proj` 打開：看板替 Codex、Gemini、Copilot 寫的設定檔（可能帶金鑰）以前沒有寫進 `.git/info/exclude`，`git add -A` 會把它們一起加進去。用資料夾原本的大小寫打開時沒有這個問題，Windows 也沒有。
+  - 不確定以前有沒有被加進去：在那個專案資料夾裡跑 `git log --all --full-history -m --oneline --name-only -- .codex .gemini .agents .github AGENTS.md GEMINI.md`，列出來的檔都曾經進過 git，後來刪掉的也算；裡面有金鑰的話要換掉那把金鑰。還沒 commit、只是加進去的，用 `git status` 看。
+- **Mac：同樣的情況下，`CLAUDE.md` 裡用絕對路徑 `@` 引入的專案內檔案，不再被當成「在專案外」而漏掉。**
+- **家目錄的路徑換了大小寫時，同步不會再把剛寫好的檔刪掉**（Windows 也有這個問題）：看板寫在 `~/.codex`、`~/.gemini`、`~/.copilot` 的檔，以前會被當成過期的清掉。
+
 ## [0.114.5] - 2026-12-31
 ### Fixed
 - **預覽 PDF、Word、Excel、PowerPoint 時，捲到一半畫面就到底、右邊捲軸卻還有一大段。** 看板字級是「標準」或「大」時，Chrome 的 PDF 檢視器捲動距離和畫面用了不同的放大倍率：61 頁的檔在「大」字級下，頁碼才到 47，畫面已經是最後一頁，再捲都不會動；輸入頁碼跳頁也會跳到別頁。現在 PDF 預覽不跟著看板字級放大，頁碼、捲軸和畫面一致；要放大內容，用檢視器上方的＋／－。

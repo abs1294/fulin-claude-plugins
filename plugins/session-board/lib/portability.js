@@ -164,7 +164,16 @@ const normPathKey = (x) => {
   v = v.replace(/[\\/]+$/, '');
   return (process.platform === 'win32' || process.platform === 'darwin') ? v.toLowerCase() : v;
 };
-const samePath = (a, b) => !!a && !!b && normPathKey(a) === normPathKey(b);
+// (alike in all but the letters is not yet the same: a Mac volume may tell Proj and proj apart, and what is taken
+// for this folder is swept. There the disk is asked; neither there any more - the letters are all there is to go by)
+function samePath(a, b) {
+  if (!a || !b || normPathKey(a) !== normPathKey(b)) return false;
+  const x = path.resolve(a), y = path.resolve(b);
+  if (x === y) return true;
+  const at = (p) => { try { return fs.statSync(p, { bigint: true }); } catch (e) { return null; } };
+  const s = at(x), t = at(y);
+  return s && t ? s.dev === t.dev && s.ino === t.ino : !s && !t;
+}
 // One folder under two spellings (C:\Proj and c:\proj, where the filesystem takes them for one). The manifest is
 // keyed by path, so a sync that was handed the other spelling found none of its own records: it wrote every key a
 // second time, and the look at what must stay out of git skipped every file. Review round 9, measured: after a
@@ -173,7 +182,17 @@ const samePath = (a, b) => !!a && !!b && normPathKey(a) === normPathKey(b);
 // when the two spellings are one folder on disk (a volume that tells them apart keeps them apart).
 const CASE_BLIND = process.platform === 'win32' || process.platform === 'darwin';
 const foldCase = (x) => (CASE_BLIND ? String(x).toLowerCase() : String(x));
-const insideFolder = (folder, file) => !!folder && !!file && foldCase(path.resolve(file)).startsWith(foldCase(path.resolve(folder)) + path.sep);
+// Is this file in that folder, whichever letters either is spelled with? Where only the letters differ the disk is
+// asked, not the platform: a Mac volume may tell Proj and proj apart, and the other one's files are not ours to
+// read into a mirror or to sweep. (Neither there any more: nothing on disk to mix up, the record is taken at its word.)
+function insideFolder(folder, file) {
+  if (!folder || !file) return false;
+  const dir = path.resolve(folder), f = path.resolve(file), start = dir.endsWith(path.sep) ? dir : dir + path.sep;
+  if (f.startsWith(start)) return f.length > start.length;
+  if (!foldCase(f).startsWith(foldCase(start))) return false;
+  const head = f.slice(0, dir.length);
+  return sameDirOnDisk(head, dir) || (!fs.existsSync(head) && !fs.existsSync(dir));
+}
 function sameDirOnDisk(a, b) {
   try {
     const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true });
@@ -4234,7 +4253,7 @@ function expandImports(text, file, homeDir, cwd, report, stack = [], depth = 0) 
         const mark = (why) => pre + '<!-- ' + MARK + ': @import ' + raw + ' ' + why + ' -->' + tail;
         if (d >= 4) { if (report) report.degraded.push(label + '：@import ' + raw + ' 超過四層（Claude 也不再往下讀），沒有展開'); return mark('超過四層，沒有展開'); }
         if (seen.includes(abs)) { if (report) report.degraded.push(label + '：@import ' + raw + ' 繞回來了（循環引用），停在這裡'); return mark('循環引用，停在這裡'); }
-        const inside = (dir, target) => { const r = path.relative(path.resolve(dir), path.resolve(target || abs)); return !!r && !r.startsWith('..' + path.sep) && r !== '..' && !path.isAbsolute(r); };
+        const inside = (dir, target) => insideFolder(dir, target || abs);
         if (!inside(homeDir) && !(cwd && inside(cwd))) { if (report) report.skipped.push(label + '：@import ' + raw + ' 在家目錄和專案外，不展開（鏡像可能被 commit）'); return mark('在專案外，不展開'); }
         // A symlinked parent folder must not smuggle an outside file in
         // under an inside-looking path.
@@ -4409,14 +4428,27 @@ const gitTracked = (info, file) => {
 // The rules that keep a product out of git: the path, and for a folder a second one for what is in it -
 // `!.agents/claude-memory/` in a .gitignore brings the folder back in over ours (info/exclude ranks below every
 // .gitignore), and then only a rule that names the files themselves holds (measured, review round 2).
+// A project below the repo's top may be opened in other letters than the disk's. Where git folds case one rule does, in
+// the disk's letters; where it does not, a rule for either: git add . goes by the disk's, git add <path> by the typed
+// ones. taking: both, to look for the lines to take out - each as it is, never "the same but for its letters" (that
+// one is another folder's, or the user's own).
 // -> [pattern], or null when the path is not inside the repo
-function excludePatterns(info, file, inside) {
+function excludePatterns(info, file, inside, taking) {
   let top = info.top;
   try { top = fs.realpathSync(info.top); } catch (e) {}
-  const rel = path.relative(top, realFile(file)).split(path.sep).join('/');
-  if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
-  const pattern = '/' + rel.replace(/([#\s\[\]*?\\])/g, '\\$1');   // glob chars escaped, or sub[1]/ never matches (red team)
-  return inside && inside.length ? [pattern, pattern + '/**'] : [pattern];
+  const out = (r) => !r || r === '..' || r.startsWith('../') || path.isAbsolute(r);
+  let rel = path.relative(top, realFile(file)).split(path.sep).join('/');
+  // Outside, by the letters it was named in: asked again in the disk's own. A Mac opens /users/me/proj for /Users/me/Proj,
+  // and there path.relative tells the two apart (on Windows it does not): no rule was written, and git add -A took the
+  // files with the keys in them (measured on macOS, 2026-12-31)
+  const disk = path.relative(diskPath(info.top), diskPath(file)).split(path.sep).join('/');
+  if (out(rel)) rel = disk;
+  if (out(rel)) return null;
+  const rels = disk === rel || disk.toLowerCase() !== rel.toLowerCase() ? [rel] : taking || !gitFoldsCase(info) ? [disk, rel] : [disk];
+  return rels.flatMap((r) => {
+    const pattern = '/' + r.replace(/([#\s\[\]*?\\])/g, '\\$1');   // glob chars escaped, or sub[1]/ never matches (red team)
+    return inside && inside.length ? [pattern, pattern + '/**'] : [pattern];
+  });
 }
 // -> true when the file is safe from committing (excluded, or no repo).
 // inside: for a folder, the names of the files it will hold.
@@ -4429,7 +4461,7 @@ const EXCLUDED_SAID = '專案目的地裡看板產生的檔案已寫入 .git/inf
 const EXCLUDED_BUT = '專案目的地裡看板產生的檔案已寫入 .git/info/exclude（.gitignore 沒有被改，要分享給團隊用 git add -f）；這份報告點名「沒辦法排除在 git 之外」的檔除外，其餘的 git status 不會出現、不會被 commit';
 function gitUnexclude(info, file, dry) {
   if (!info || info.broken) return false;
-  const patterns = excludePatterns(info, file);
+  const patterns = excludePatterns(info, file, null, true);
   if (!patterns) return false;
   try {
     const excludeFile = path.join(info.gitDir, 'info', 'exclude');
@@ -4560,7 +4592,10 @@ function excludableRules(info, file, inside) {
   const excludeFile = path.join(info.gitDir, 'info', 'exclude');
   let cur = ''; try { cur = fs.readFileSync(excludeFile, 'utf8'); } catch (e) {}
   const lines = cur.split(/\r?\n/);
-  const have = patterns.every((p) => lines.includes(p));
+  // (by spelling, where there is a rule for either: one of them in and undone by a later `!` is not mended by
+  // writing the other)
+  const each = inside && inside.length ? 2 : 1;
+  const have = patterns.some((p, i) => i % each === 0 && patterns.slice(i, i + each).every((x) => lines.includes(x)));
   for (const r of rules) {
     if (!r.pattern.startsWith('!')) continue;
     const whole = path.isAbsolute(r.source);
@@ -7173,8 +7208,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       else if (kept.has(dest)) retained[dest] = info;
       else if (holdsHand(merges[dest])) retained[dest] = info;
     }
+    // (by the file, not by the string: with the home folder spelled another way than last time, what this very sync
+    // had just written there was "no longer planned" under its old spelling, and swept)
+    const standing = new Set([...Object.keys(planned), ...kept].map(normPathKey));
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
-      if (planned[dest] || kept.has(dest)) continue;
+      if (planned[dest] || kept.has(dest) || standing.has(normPathKey(dest))) continue;
       // Project outputs of THIS folder are swept when their source vanishes;
       // another folder's never are.
       if (info && info.scope === 'project' && !(cwd && info.cwd && samePath(info.cwd, cwd))) continue;
@@ -7200,10 +7238,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (cwd && path.resolve(dest) === path.resolve(path.join(cwd, '.gemini', 'settings.json'))) continue;
       if (cwd && path.resolve(dest) === path.resolve(path.join(cwd, '.codex', 'config.toml'))) continue;
       const resolved = path.resolve(dest);
-      const insideOf = (dir) => process.platform === 'win32'
-        ? resolved.toLowerCase().startsWith(path.resolve(dir).toLowerCase() + path.sep)
-        : resolved.startsWith(path.resolve(dir) + path.sep);
-      const inside = insideOf(homeResolved) || (info && info.scope === 'project' && cwd && insideOf(cwd));
+      const inside = insideFolder(homeResolved, resolved) || (info && info.scope === 'project' && cwd && insideFolder(cwd, resolved));
       if (!inside) continue;
       // A generated file the user committed is theirs now: never sweep a
       // git-tracked dest, even when its source vanished (red team round 5).
@@ -7494,7 +7529,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
                 // hooks - and where the file holds MCP entries the board has no record of, a key may be among them,
                 // in git's sight again with no word of it on the sync that let it go. Named, with the sentence.)
                 const notOnRecord = strayMcp(file);
-                report.degraded.push(file + '：裡面已經沒有 settings.local.json 的 hooks 了，看板把之前為它寫的排除規則從 .git/info/exclude 拿掉了；這是你自己的檔，git 會照原本的樣子看到它'
+                report.degraded.push(file + '：裡面已經沒有 settings.local.json 的 hooks 了，看板把之前為它寫的排除規則從 .git/info/exclude 拿掉了；這是你自己的檔，'
+                  + (gitListed(gi, diskPath(file)) === false && !gitTracked(gi, file) ? '不過還有別條忽略規則蓋住它（.git/info/exclude、.gitignore 或你的全域忽略設定），git 現在仍然看不到它' : 'git 會照原本的樣子看到它')
                   + (notOnRecord.length ? '。裡面有不在看板紀錄上的 MCP 設定（' + notOnRecord.join('、') + '；你自己寫的，或看板在紀錄不見、資料夾改名之前寫進去的），可能含金鑰，commit 前請自己確認' : ''));
               } else if ((rec.rule || rec.mcp) && !missing(gi, file)) {
                 // (a rule is still there and is not one to take - the user's own, or the board's with its comment line

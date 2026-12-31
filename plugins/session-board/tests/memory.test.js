@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { tmpDir } = require('./_tmp');
 const P = require('../lib/portability');
 const M = require('../lib/memory');
@@ -1285,6 +1285,175 @@ test('one folder under two spellings of its path (C:\\ and c:\\): the records ar
   assert.strictEqual(P.insideFolder(proj, proj + '-other'), false, 'a folder whose name only starts the same is another folder');
 });
 
+// path.relative as it is on a Mac: letters told apart, on a disk that does not
+const flipCase = (x) => (x.toUpperCase() !== x ? x.toUpperCase() : x.toLowerCase());
+const asOnMac = (fn) => {
+  const was = path.relative;
+  path.relative = (a, b) => {
+    const x = path.resolve(a).split(path.sep), y = path.resolve(b).split(path.sep); let i = 0;
+    while (i < x.length && i < y.length && x[i] === y[i]) i++;
+    return i ? [...x.slice(i).filter(Boolean).map(() => '..'), ...y.slice(i)].join(path.sep) : y.join(path.sep);
+  };
+  try { return fn(); } finally { path.relative = was; }
+};
+const tellsApart = () => { const probe = tmp(); return flipCase(probe) === probe || !fs.existsSync(flipCase(probe)); };
+
+test('the other spelling where path.relative tells letters apart, as on a Mac: the rules go in all the same', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const { home, proj } = r9Written();
+  execFileSync('git', ['init', '-q'], { cwd: proj });
+  asOnMac(() => P.syncPortability(home, flipCase(proj), { provider: 'gemini' }));
+  assert.deepStrictEqual(r9Listed(proj), []);
+});
+
+test('an @import of a project file, the project opened under its other spelling, as on a Mac: still in the project; a file outside is still refused', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const home = tmp(), proj = tmp(), other = tmp();
+  mk(path.join(proj, 'note.md'), 'INSIDE');
+  mk(path.join(other, 'note.md'), 'OUTSIDE');
+  const go = (dir) => asOnMac(() => P.expandImports('@' + path.join(dir, 'note.md').split(path.sep).join('/').replace(/ /g, '\\ '), path.join(proj, 'CLAUDE.md'), home, flipCase(proj), { skipped: [], degraded: [] }));
+  assert.ok(go(proj).includes('INSIDE'), go(proj));
+  assert.ok(!go(other).includes('OUTSIDE'), go(other));
+});
+
+test('two folders whose names differ in letters only, on a disk that tells them apart: the other one is not this one - none of its files is read into a mirror', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart: nothing to pretend');
+  const home = tmp(), proj = tmp(), other = flipCase(proj);
+  mk(path.join(proj, 'note.md'), 'OF THE OTHER ONE');
+  const was = fs.statSync;
+  fs.statSync = (p, o) => { const s = was(p, o); if (path.resolve(String(p)) === other) s.ino = typeof s.ino === 'bigint' ? s.ino + 1n : s.ino + 1; return s; };
+  try {
+    assert.strictEqual(P.insideFolder(proj, path.join(other, 'note.md')), false);
+    assert.strictEqual(P.insideFolder(proj, path.join(proj, 'note.md')), true);
+    const out = P.expandImports('@' + path.join(proj, 'note.md').split(path.sep).join('/').replace(/ /g, '\\ '), path.join(other, 'CLAUDE.md'), home, other, { skipped: [], degraded: [] });
+    assert.ok(!out.includes('OF THE OTHER ONE'), out);
+  } finally { fs.statSync = was; }
+});
+
+test('a project below the repo\'s top opened in other letters, git told to mind them (core.ignorecase off): the rules hold for the letters on the disk', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const { home, proj: from } = r9Written(), top = tmp(), proj = path.join(top, 'Sub');
+  for (const f of ['.claude', 'CLAUDE.local.md']) fs.cpSync(path.join(from, f), path.join(proj, f), { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: top });
+  execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: top });
+  P.syncPortability(home, path.join(top, 'sub'), { provider: 'codex' });
+  assert.ok(read(path.join(proj, 'AGENTS.md')).includes('my own machine notes'), 'there is something private to keep out');
+  const seen = execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '-o', '--exclude-standard'], { cwd: top, encoding: 'utf8' }).split('\n');
+  assert.deepStrictEqual(seen.filter((f) => /AGENTS\.md$|claude-memory/.test(f)), []);
+  for (const as of ['Sub', 'sub']) assert.strictEqual(spawnSync('git', ['check-ignore', '-q', as + '/AGENTS.md'], { cwd: top }).status, 0, as + ': put to git by that name it is kept out as well');
+});
+
+test('core.ignorecase off, the project opened in other letters: a rule undone by the user\'s own `!` is not mended by one in the other letters - nothing private is written; and what is said of a file let go is what git status shows', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const { home, proj: from } = fixture(), top = tmp(), proj = path.join(top, 'Sub'), f = path.join(proj, '.gemini', 'settings.json'), ex = path.join(top, '.git', 'info', 'exclude');
+  fs.cpSync(path.join(from, '.claude'), path.join(proj, '.claude'), { recursive: true });
+  mk(path.join(proj, '.claude', 'settings.local.json'), R10_HOOK());
+  mk(f, JSON.stringify({ theme: 'mine' }, null, 2) + '\n');
+  execFileSync('git', ['init', '-q'], { cwd: top });
+  execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: top });
+  const listed = () => execFileSync('git', ['ls-files', '-o', '--exclude-standard'], { cwd: top, encoding: 'utf8' }).split('\n').some((x) => /\.gemini\/settings\.json$/.test(x));
+  const own = read(ex);
+  fs.writeFileSync(ex, own + '/Sub/.gemini/settings.json\n!/Sub/.gemini/settings.json\n');
+  P.syncPortability(home, path.join(top, 'sub'), { provider: 'gemini' });
+  assert.ok(listed() && !r10HoldsKey(f), 'git sees the file, so no key is put in it: ' + read(ex));
+  // the hooks in, then out, a rule of the user's own over the disk's spelling only
+  fs.writeFileSync(ex, own);
+  P.syncPortability(home, path.join(top, 'sub'), { provider: 'gemini' });
+  assert.ok(!listed() && r10HoldsKey(f), 'in, and out of sight');
+  fs.writeFileSync(ex, '/Sub/.gemini/*.json\n' + read(ex));
+  fs.writeFileSync(path.join(proj, '.claude', 'settings.local.json'), '{}');
+  const r = P.syncPortability(home, path.join(top, 'sub'), { provider: 'gemini' });
+  assert.ok(!listed() && r.degraded.some((x) => /git 現在仍然看不到它/.test(x)), 'still out of sight, and said so: ' + r.degraded.filter((x) => /settings\.json/.test(x)).join(' | '));
+});
+
+test('one rule whichever way the project was opened: the private hooks gone, the project opened in the disk\'s letters again - git lists the user\'s file', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const { home, proj: from } = fixture(), top = tmp(), proj = path.join(top, 'Sub'), f = path.join(proj, '.gemini', 'settings.json');
+  fs.cpSync(path.join(from, '.claude'), path.join(proj, '.claude'), { recursive: true });
+  mk(path.join(proj, '.claude', 'settings.local.json'), R10_HOOK());
+  mk(f, JSON.stringify({ theme: 'mine' }, null, 2) + '\n');
+  execFileSync('git', ['init', '-q'], { cwd: top });
+  execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: top });
+  const listed = () => execFileSync('git', ['ls-files', '-o', '--exclude-standard'], { cwd: top, encoding: 'utf8' }).split('\n').some((x) => /\.gemini\/settings\.json$/.test(x));
+  P.syncPortability(home, path.join(top, 'sub'), { provider: 'gemini' });
+  assert.ok(r10HoldsKey(f) && !listed(), 'the hooks are in, the file is out of sight');
+  const ex = path.join(top, '.git', 'info', 'exclude');
+  assert.deepStrictEqual(read(ex).split(/\r?\n/).filter((l) => /settings\.json$/.test(l)), ['/Sub/.gemini/settings.json'], 'one line, in the letters on the disk');
+  // (a line in other letters is not that rule: another folder's, on a disk that tells them apart, or the user's own)
+  fs.appendFileSync(ex, '/SUB/.gemini/other.json\n/sub/.gemini/Settings.json\n');
+  fs.writeFileSync(path.join(proj, '.claude', 'settings.local.json'), '{}');
+  let r = P.syncPortability(home, proj, { provider: 'gemini' });
+  const left = read(ex).split(/\r?\n/);
+  assert.ok(!r10HoldsKey(f) && !left.includes('/Sub/.gemini/settings.json'), 'the hooks are out, and so is the rule: ' + left.join(' | '));
+  assert.ok(left.includes('/SUB/.gemini/other.json') && left.includes('/sub/.gemini/Settings.json'), 'the other lines stay');
+  assert.ok(r.degraded.some((x) => x.startsWith(f) && /git 現在仍然看不到它/.test(x)), 'and it is said that a rule still covers it: ' + r.degraded.filter((x) => x.startsWith(f)).join(' | '));
+  fs.writeFileSync(ex, left.filter((l) => !/Settings\.json$/.test(l)).join('\n'));
+  assert.ok(listed(), 'git lists the file again');
+  // a rule an older board wrote in the typed letters goes too, the project opened the same way as then
+  const typed = path.join(top, 'sub');
+  mk(path.join(proj, '.claude', 'settings.local.json'), R10_HOOK());
+  P.syncPortability(home, typed, { provider: 'gemini' });
+  fs.writeFileSync(ex, read(ex).replace('/Sub/.gemini/settings.json', '/sub/.gemini/settings.json'));
+  assert.ok(!listed());
+  fs.writeFileSync(path.join(proj, '.claude', 'settings.local.json'), '{}');
+  r = P.syncPortability(home, typed, { provider: 'gemini' });
+  assert.ok(listed() && r.degraded.some((x) => /git 會照原本的樣子看到它/.test(x)), 'in sight again, and said: ' + read(ex));
+});
+
+test('two projects in the home folder whose names differ in letters only, on a disk that tells them apart: a sync of one sweeps nothing of the other\'s', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart: nothing to pretend');
+  const { home, proj: from } = r9Written(), one = path.join(home, 'Proj'), two = path.join(home, 'proj');
+  fs.cpSync(path.join(from, '.claude'), path.join(one, '.claude'), { recursive: true });
+  P.syncPortability(home, one, { provider: 'codex' });
+  const file = P.statePaths(home).manifestFile, man = JSON.parse(read(file));
+  const mirror = path.join(one, 'AGENTS.md'), rec = man.outputs[mirror] || Object.values(man.outputs).find((r) => r.scope === 'project');
+  assert.ok(rec, 'there is a project record to go by');
+  const gone = path.join(one, '.codex', 'agents', 'gone.toml');
+  fs.mkdirSync(path.dirname(gone), { recursive: true });
+  const like = Object.keys(man.outputs).find((k) => /[\\/]agents[\\/].*\.toml$/.test(k) && fs.existsSync(k));
+  fs.copyFileSync(like, gone);
+  man.outputs[gone] = Object.assign({}, man.outputs[like], { scope: 'project', cwd: one });
+  fs.writeFileSync(file, JSON.stringify(man));
+  const was = fs.statSync, other = (p) => { const r = path.resolve(String(p)); return r === two || r.startsWith(two + path.sep); };
+  fs.statSync = (p, o) => { const s = was(p, o); if (s && other(p)) s.ino = typeof s.ino === 'bigint' ? s.ino + 1n : s.ino + 1; return s; };
+  try { P.syncPortability(home, two, { provider: 'codex' }); } finally { fs.statSync = was; }
+  assert.ok(fs.existsSync(gone), 'the other project\'s file stays');
+  P.syncPortability(home, one, { provider: 'codex' });
+  assert.ok(!fs.existsSync(gone), 'and its own project\'s sync does sweep it');
+});
+
+test('the home folder under its other spelling: nothing the board has just written there is swept - the project outside it, in it, or the folder above it', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  for (const only of ['codex', 'gemini', 'copilot']) for (const where of ['outside', 'in it', 'above']) {
+    const { home: from, proj: out } = r9Written(), top = tmp(), home = path.join(top, 'home');
+    fs.cpSync(from, home, { recursive: true });
+    fs.rmSync(path.join(home, '.claude', 'session-board'), { recursive: true, force: true });
+    const proj = where === 'outside' ? out : where === 'above' ? top : path.join(home, 'work');
+    if (where === 'in it') fs.cpSync(path.join(out, '.claude'), path.join(proj, '.claude'), { recursive: true });
+    P.syncPortability(home, proj, { provider: only });
+    const files = () => fs.readdirSync(top, { recursive: true }).map(String).filter((f) => !/\.bak/.test(f)).sort();
+    const had = files(), tag = only + ', ' + where;
+    assert.ok(had.length > 5, tag + ': something is there to lose: ' + had.length);
+    for (const spelled of [flipCase(home), home]) {
+      const r = P.syncPortability(spelled, proj, { provider: only });
+      assert.deepStrictEqual(r.removed, [], tag);
+      assert.deepStrictEqual(had.filter((f) => !files().includes(f)), [], tag);
+    }
+  }
+});
+
+test('the home folder under its other spelling: the records of another project keep the letters of its own folder', (t) => {
+  if (tellsApart()) return t.skip('this filesystem tells the two spellings apart');
+  const { home, proj: from } = r9Written(), one = path.join(home, 'one'), two = path.join(home, 'two');
+  for (const d of [one, two]) { fs.cpSync(path.join(from, '.claude'), path.join(d, '.claude'), { recursive: true }); mk(path.join(d, 'CLAUDE.local.md'), 'my own notes\n'); }
+  P.syncPortability(home, one, { provider: 'codex' });
+  P.syncPortability(flipCase(home), two, { provider: 'codex' });
+  const priv = JSON.parse(read(P.statePaths(home).manifestFile)).private;
+  const mine = Object.entries(priv || {}).filter(([, r]) => r && r.cwd === one);
+  assert.ok(mine.length, 'there are records of the first project');
+  assert.deepStrictEqual(mine.map(([k]) => k).filter((k) => !k.startsWith(one + path.sep)), []);
+});
+
 test('a project folder renamed or copied, then made a repo: what the board wrote is known by what it is (mark, block, recorded hashes), not by a record under the old path', () => {
   const moved = (how, withMemory) => {
     const { home, proj: old } = r9Written();
@@ -1745,7 +1914,8 @@ test('the backup the board leaves beside a config file it rewrote (<file>.bak, a
 // (a key in a hook's command reaches the converted file base64-coded, in the shim's --command argument)
 const r10HoldsKey = (f) => { try { const t = read(f); if (t.includes(R9_SECRET)) return true; for (const m of t.matchAll(/--command ([A-Za-z0-9+\/=]+)/g)) { if (Buffer.from(m[1], 'base64').toString('utf8').includes(R9_SECRET)) return true; } return false; } catch (e) { return false; } };
 const R10_HOOK = () => JSON.stringify({ env: { MY_API_TOKEN: R9_SECRET }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node mine.js --token ' + R9_SECRET }] }] } });
-const r10KeyFilesSeen = (proj) => gitStatus(proj).split('\n').filter(Boolean).map((l) => l.slice(3)).filter((rel) => r10HoldsKey(path.join(proj, rel)));
+// (what the board wrote: Claude's own .claude/settings.local.json is the user's, and out of sight only where their git ignores it for every project)
+const r10KeyFilesSeen = (proj) => gitStatus(proj).split('\n').filter(Boolean).map((l) => l.slice(3)).filter((rel) => rel !== '.claude/settings.local.json' && r10HoldsKey(path.join(proj, rel)));
 
 test('a folder renamed, then a repo: every product with a key in it is out of git\'s sight after one sync for any provider - the hooks files by their bytes, the .env by its settings block, the Gemini settings by the board\'s hooks - also when another project was synced in between', () => {
   for (const between of [false, true]) for (const only of ['gemini', 'codex', 'copilot']) {
