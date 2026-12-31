@@ -48,11 +48,11 @@ test('收件 coming in: the place you are on stays in sight, the row already rol
     const B = 'http://127.0.0.1:' + port;
     let inbox = false;
     const ctx = await b.newContext({ viewport: { width: 1300, height: 900 }, serviceWorkers: 'block' });
-    // the column held at 300 (a width that rolls with six and with seven), 收件 put third (as one user has it - so it comes in
+    // the column held at 240 (a width that rolls with five and with six), 收件 put third (as one user has it - so it comes in
     // before places already seen), and 收件 there or not, as the board would say
     await ctx.route('**/api/sessions*', async (route) => {
       const res = await route.fetch(); const j = await res.json(); const d = j.data || j;
-      d.features = d.features || {}; d.features.prefs = Object.assign({}, d.features.prefs, { sidebarWidth: 300, navOrder: ['war', 'office', 'inbox', 'collab', 'sched', 'settings', 'tour'] });
+      d.features = d.features || {}; d.features.prefs = Object.assign({}, d.features.prefs, { sidebarWidth: 240, navOrder: ['war', 'office', 'inbox', 'sched', 'settings', 'tour'] });
       d.inbox = inbox ? { unread: 0, valid: 0, pending: 0 } : null;
       await route.fulfill({ response: res, json: j });
     });
@@ -60,7 +60,7 @@ test('收件 coming in: the place you are on stays in sight, the row already rol
     await p.goto(B + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
     // the board up: its first poll drawn (the line at the foot says when), the row rolling
     await p.waitForFunction(() => { const n = document.querySelector('.side-nav'); return /更新於/.test(document.getElementById('sideFootText').textContent) && n && getComputedStyle(n).display === 'grid' && !document.getElementById('navNext').hidden; }, null, { timeout: 15000 });
-    // on 排程 - always that one (review 2026-12-05: taken from the layout of the moment, it was at times 合作, which 收件
+    // on 排程 - always that one (review 2026-12-05: taken from the layout of the moment, it was at times another, which 收件
     // pushes on but leaves in sight, so the old code passed too). Pressed until it is the page shown: a press while the
     // board's first drawing is not done yet can be undone by it (review 2026-12-05)
     const id = 'schedBtn';

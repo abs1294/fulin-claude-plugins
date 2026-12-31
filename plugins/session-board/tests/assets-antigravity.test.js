@@ -205,7 +205,7 @@ test('MCP: handed over as a conversation opens, written into no file - and what 
   assert.deepStrictEqual(agy(inv, 'mcp', 'nope').reasons, ['在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活']);
   assert.ok(!handed.includes('nope'));
   // the board's own messaging tool stays the board's, in this column too
-  assert.strictEqual(agy(inv, 'mcp', '合作傳訊工具（看板提供）').status, 'proxy');
+  assert.strictEqual(agy(inv, 'mcp', '對話互傳工具（看板提供）').status, 'proxy');
 });
 
 test('settings, CLAUDE.md, memory and a plugin\'s parts: what the board does for Antigravity with each', () => {

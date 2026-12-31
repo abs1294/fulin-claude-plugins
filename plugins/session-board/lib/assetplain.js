@@ -433,7 +433,7 @@ const CATALOGUE = [
     action: '把密鑰從網址移到 headers，再同步。' },
   { id: 'reserved-name', re: /保留名/, level: 'lost', todo: true,
     title: 'MCP 的名字跟看板自己的工具撞名',
-    effect: '這個外接工具用了看板合作傳訊工具的名字，帶過去會跟看板放進去的工具撞名，所以跳過。', action: '把這個 MCP 改個名字，再同步。' },
+    effect: '這個外接工具用了看板對話互傳工具的名字，帶過去會跟看板放進去的工具撞名，所以跳過。', action: '把這個 MCP 改個名字，再同步。' },
   { id: 'ssrf', re: /雲端 metadata/, level: 'lost',
     title: '指向雲端主機內部位址的 hook，看板拒絕代送',
     effect: '這條 hook 的網址指向雲端主機的內部位址。為了安全，看板不替它送出。', action: NONE },

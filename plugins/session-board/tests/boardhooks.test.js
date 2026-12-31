@@ -121,6 +121,11 @@ test('chat: Copilot send is proxied - block not sent, injection merged, log keep
   assert.strictEqual(slow.calls.length, 2, 'first and third ran, blocked middle did not: ' + slow.calls.map((x) => x.input));
   assert.match(slow.calls[1].input, /後面這則/);
   assert.ok((c2.unsent || []).some((x) => x.text === '禁字排隊'), 'blocked queued message told as unsent');
+  // the first one refused, with another queued behind it while the hook looked: that one goes all the same (review 2027-01-01)
+  const n0 = slow.calls.length; await new Promise((r) => setTimeout(r, 50));
+  ch2.send(c2.sessionId, '禁字開頭'); assert.strictEqual(ch2.send(c2.sessionId, '接在它後面').queued, true);
+  for (let i = 0; i < 150 && slow.calls.length === n0; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.match((slow.calls[n0] || { input: '' }).input, /接在它後面/); assert.strictEqual((c2.turnQueue || []).length, 0);
   ch.shutdown(); ch2.shutdown();
 });
 

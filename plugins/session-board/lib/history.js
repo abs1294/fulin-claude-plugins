@@ -7,6 +7,7 @@
 // only user / assistant lines, and stops once it has enough messages or has
 // read `cap` bytes. Nothing here ever loads the whole file.
 const fs = require('fs');
+const Relay = require('./collabrelay');
 
 const CHUNK = 1024 * 1024;
 
@@ -203,6 +204,10 @@ function peerIn(e) {
   if (!text && raw) {   // (no body: the message's own text, between its tags)
     const m = /<(cross-session-message|agent-message)\b[^>]*>([\s\S]*?)(?:<\/\1>|$)/.exec(raw); text = m ? m[2].trim() : '';
   }
+  // (put in by the board: whom it is from is said inside)
+  const whole = typeof o.body === 'string' && o.body ? o.body : raw.replace(/^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message from=[^>]*>\s*/, '').replace(/\s*<\/cross-session-message>\s*$/, (m, at, all) => (all.indexOf('</cross-session-message>') < at ? '' : m));
+  const by = sub ? null : Relay.inside(whole);   // (as it came: the helper reads nothing of other people's, so Claude Code adds nothing to it)
+  if (by) return { name: by.name.slice(0, 120), text: by.text.slice(0, 20000), relayId: by.relayId };
   text = peerText(text);
   return text.trim() ? Object.assign({ name: String(o.name || '').slice(0, 120), text: text.slice(0, 20000) }, sub ? { sub: true } : {}) : null;   // (nothing in it: nothing to draw)
 }
@@ -237,8 +242,9 @@ function noteSubs(e, subs) {
 }
 // (nothing but blanks: not a message - as peerIn, review 2026-12-08)
 // sub: to a subagent of this conversation (above) - subs: the calls known to have gone to one by their answer
-const peerOut = (b, subs) => (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim()
-  ? Object.assign({ to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) }, peerTo(b.input.to) || !b.input.to ? {} : { addr: String(b.input.to).slice(0, 300) }, toSub(b.input) || (subs && subs.has(String(b.id || ''))) ? { sub: true } : {}) : null);
+// (or a call of the board's own messaging tool: lib/collabrelay.js)
+const peerOut = (b, subs) => { const own = b && b.type === 'tool_use' && Relay.sentBy(b.name, b.input); return own || (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim()
+  ? Object.assign({ to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) }, peerTo(b.input.to) || !b.input.to ? {} : { addr: String(b.input.to).slice(0, 300) }, toSub(b.input) || (subs && subs.has(String(b.id || ''))) ? { sub: true } : {}) : null); };
 // An address (uds:…) is no name to show, but it is not nobody (asked 2026-12-21, a picture of it: 其他 session 傳過來會變問號):
 // a conversation writes to an address when it answers one that wrote to it, and that message is in its own transcript - its
 // origin says from (the address) and name ("HJ-46e75691", Claude Code's name for it). The name looked up there: ''
@@ -294,6 +300,7 @@ const peerNamed = (it, file, dir) => { if (it && it.addr !== undefined) { if (!i
 function peerFailed(b) {
   if (!b || b.type !== 'tool_result') return null;
   const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('') : '';
+  if (b.is_error === true && t.startsWith(Relay.NOT_SENT)) return Relay.untag(t).slice(Relay.NOT_SENT.length, 300);   // the board's own tool
   // (a quick look first, the field anywhere in it - not only first: JSON keeps no order, review 2026-12-08)
   if (!/^\s*\{/.test(t) || !/"success"\s*:\s*false/.test(t)) return null;
   try { const j = JSON.parse(t); return j && j.success === false && typeof j.message === 'string' && /\b(agent|session|reachable|inbox)\b/i.test(j.message) ? j.message.slice(0, 300) : null; } catch (x) { return null; }
@@ -384,7 +391,7 @@ function itemsOf(e, unasked, subs) {
     return t ? [{ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'cmdout', text: t, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }] : [];
   }
   const pin = peerIn(e);   // (before the test for a message: one that came mid-turn is an attachment, it has none)
-  if (pin) return [Object.assign({ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }, pin.sub ? { sub: true } : {})];
+  if (pin) return [Object.assign({ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }, pin.sub ? { sub: true } : pin.relayId ? { relayId: pin.relayId } : {})];
   if (!e || !e.message) return [];
   // not the main conversation's own (offMain): not drawn - except a compaction's summary, which becomes the marker below
   // (Claude Code also marks it transcript-only)

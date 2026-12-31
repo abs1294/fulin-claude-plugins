@@ -9,7 +9,7 @@
 //   - none written down, its process gone, or not heard from for STALE_MS: taken by whoever asks next
 //   - the board on the usual port takes it from one on another port; otherwise who has it keeps it
 //   - allowed: false (a board started by something other than server.js on the real data): never
-// A board from before this (0.111.2 and older) writes nothing here and cannot be seen: lib/briefguard.js holds then.
+// A board from before this (0.111.2 and older) writes nothing here and cannot be seen.
 const crypto = require('crypto');
 const DB = require('./db');
 

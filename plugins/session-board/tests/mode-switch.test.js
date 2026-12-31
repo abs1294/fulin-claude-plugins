@@ -228,15 +228,6 @@ test('the list of conversations could not be read at the start: kept beside the 
   assert.ok(!fs.readdirSync(dir).some((f) => f.startsWith('new.json.unread')), 'a first start: nothing to keep');
 });
 
-test('a collaboration tells a member by the mode it is still in, not the one it is to have', (t) => board(t, VIEW, async ({ p, channels, post }) => {
-  const k = await post('/api/collab/create', { goal: 'g', members: [{ sessionId: AUTO, role: 'A' }, { sessionId: BYPASS, role: 'B' }] });
-  const c = channels.get(BYPASS); c.proc = PROC([], { n: 0 }); c.startedBypass = c.modeForced = true; c.mode = 'bypassPermissions'; c.state = 'busy';
-  const mode = async () => (await p.evaluate(async () => (await api('/api/collabs')).data)).collabs.find((x) => x.id === k.id).members.find((m) => m.role === 'B').mode;
-  channels.setBypass(BYPASS, false); assert.strictEqual(await mode(), 'bypassPermissions');
-  channels._onLine(c, JSON.stringify({ type: 'system', subtype: 'status', permissionMode: 'auto' })); assert.strictEqual(await mode(), 'auto');
-  await post('/api/collab/end', { id: k.id }); c.proc = null;
-}));
-
 test('its background work ended a moment ago: Claude may be about to report, so it is not ended for the change yet', (t) => board(t, VIEW, async ({ channels }) => {
   const c = channels.get(AUTO); let ended = 0; channels.wakeGraceMs = 1500;
   const done = (id) => { c.tasks.set(id, {}); channels._onTask(c, { type: 'system', subtype: 'task_notification', task_id: id, status: 'completed' }); };
@@ -260,14 +251,10 @@ test('its own process says bypass though nobody chose it (the computer was set s
   assert.deepStrictEqual([(await post('/api/mode', { sessionId: AUTO, bypass: false })).now, ended], [true, 1]); await until(p, /^權限：auto ▾$/);
 }));
 
-test('refused: a Codex conversation, one not there, a value that is not yes or no, one in a collaboration that runs so', (t) => board(t, VIEW, async ({ p, post }) => {
+test('refused: a Codex conversation, one not there, a value that is not yes or no', (t) => board(t, VIEW, async ({ p, post }) => {
   assert.match((await post('/api/mode', { sessionId: CODEX, bypass: true })).error, /照它自己的設定/);
   assert.match((await post('/api/mode', { sessionId: id(9), bypass: true })).error, /找不到/);
   assert.match((await post('/api/mode', { sessionId: AUTO, bypass: 'yes' })).error, /true 或 false/);
-  const k = await post('/api/collab/create', { goal: 'g', bypass: true, members: [{ sessionId: AUTO, role: 'A' }, { sessionId: BYPASS, role: 'B' }] });
-  assert.match((await post('/api/mode', { sessionId: AUTO, bypass: false })).error, new RegExp('合作 #' + k.id));
-  await post('/api/collab/end', { id: k.id });
-  assert.ok((await post('/api/mode', { sessionId: AUTO, bypass: false })).ok, 'ended: it can');
   await go(p, CODEX); assert.strictEqual(await p.locator('#modeLine').evaluate((x) => x.tagName), 'DIV', 'words only');
 }));
 

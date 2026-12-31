@@ -591,7 +591,7 @@ test('pictures: sent as image blocks only when agy says it takes them; otherwise
   ch.shutdown(); ch2.shutdown();
 });
 
-test('a collaboration member: its messaging tool rides in session/new, and a call of it still raises the card', async () => {
+test('the board\'s messaging tool rides in session/new, and a call of it still raises the card', async () => {
   const d = tmp();
   const boardTool = (io, msg, call) => {   // how agy names an MCP tool in a toolCall was not measured: Gemini CLI's naming, to see it is not trusted
     io.ask('perm-1', { sessionId: io.sessionId, options: OPTIONS,
@@ -1102,7 +1102,7 @@ test('編輯重送 the second message: the original is loaded and branched after
   assert.strictEqual(call.sent[1].params.sessionId, S1, 'the original is come back to first');
   assert.deepStrictEqual(forkOf(call).params, { sessionId: S1, cwd: d, mcpServers: call.sent[1].params.mcpServers, _meta: { jetbrains: { air: { fork: { messageId: 'step-1' } } } } },
     'cut at a step of the turn before the edited message, with the MCP servers session/load was handed');
-  assert.strictEqual(call.sent[1].params.mcpServers.length, 1, 'the collaboration tool rode both');
+  assert.strictEqual(call.sent[1].params.mcpServers.length, 1, 'the messaging tool rode both');
   assert.ok(S2 && S2 !== S1, 'the conversation is pointed at the branch');
   assert.deepStrictEqual(call.sent.find((m) => m.method === 'session/set_model').params, { sessionId: S2, modelId: XHIGH }, 'the model is set on the branch');
   assert.deepStrictEqual(call.sent.find((m) => m.method === 'session/set_mode').params, { sessionId: S2, modeId: 'default' }, 'and the mode');

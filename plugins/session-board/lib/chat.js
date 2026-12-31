@@ -276,7 +276,7 @@ const Delivered = require('./delivered');   // which files a conversation hands 
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
 const AuthRules = require('./authrules');
-const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to members of all four providers (2026-12-22)
+const CollabRelay = require('./collabrelay');   // the board's tool for writing to another conversation, handed to every provider's
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -402,26 +402,21 @@ class Channels {
     let queuedBack = false;
     for (const c of this.map.values()) if (Array.isArray(c.turnQueue) && c.turnQueue.length) { this._queueToUnsent(c); queuedBack = true; }
     if (queuedBack) this._save();
-    // Set by the board: the fixed name of a conversation that has one (codeOf), and whether its process is to be kept
-    // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
+    // Set by the board: the fixed name of a conversation (codeOf), which another reaches it by, and whether its process is
+    // to be kept running (keepAlive: a schedule of its own to come).
     this.codeOf = opts.codeOf || (() => '');
     this.keepAlive = opts.keepAlive || (() => false);
     // whether a one-time schedule of the conversation is about to run: its process is not started again just then - one
     // resumed after its time does not run (lib/crons.js)
     this.dueSoon = opts.dueSoon || (() => false);
-    // The board's collaboration messaging tool (lib/collabrelay.js): the MCP
-    // entry for a conversation that is a member of a collaboration under
-    // way, or null. Asked at every process start / Codex turn, so joining or
-    // leaving takes effect at the next start; the server issues the token.
+    // The board's tool for writing to another conversation (lib/collabrelay.js): the MCP entry for this one, or null.
+    // Asked at every process start / Codex turn; the server issues the token.
     this.collabMcpFor = opts.collabMcpFor || (() => null);
     // The account queue (lib/accounts.js, 2026-12-10): which account a process is started under, asked at
     // every start. {id, configDir} - no configDir is the default account, started exactly as before.
     this.accountEnv = opts.accountEnv || (() => ({ id: 'default', configDir: '' }));
     // the authorizations remembered for a folder (lib/authrules.js forCwd): given to its auto mode classifier
     this.authFor = opts.authFor || (() => []);
-    // ... whether it is to run without asking (a member of a collaboration that does, as long as that is under way): asked
-    // at every start, wherever it came onto the board from; and told when one goes on under another id (onMoved).
-    this.mustBypass = opts.mustBypass || (() => false);
     // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
     // at every send so installing it needs no board restart), and the skills sync run before a turn.
     this.codexBin = opts.codexBin || (() => Codex.findCodex());
@@ -473,7 +468,7 @@ class Channels {
     this.onPortabilityMerge = opts.onPortabilityMerge || null;   // (result, provider)
     this.portabilityAsk = opts.portabilityAsk || null;
     this._portaMerge = null;   // the integration in flight: one at a time, callers share it
-    this.onMoved = null;
+    this.onMoved = null; this.onUnsent = null;   // onUnsent: messages Claude never took in (_settle)
     this.timer = setInterval(() => this._reap(), 60000);
     if (this.timer.unref) this.timer.unref();
   }
@@ -739,6 +734,7 @@ class Channels {
     if (!c) return false;
     this._stopMonitors(c);
     this.stop(sid);
+    if (Array.isArray(c.said) && c.said.length) this._settle(c, new Set(c.said.map((x) => x.id)));   // what Claude had not taken in: who sent it is told (onUnsent), while there still is a conversation to ask
     for (const res of c.listeners) { try { res.end(); } catch (e) {} }
     this.map.delete(sid);
     for (const x of (c.said || []).concat(c.unsent || [])) this._dropPics(x);
@@ -1150,13 +1146,13 @@ class Channels {
     if (c.effort && EFFORTS.includes(c.effort)) args.push('--effort', c.effort);
     // Authorizations remembered (lib/authrules.js): rules for its auto mode classifier, the only way a board conversation
     // is given them - a project's settings files are not read for this. (none for one that asks for nothing)
-    // A collaboration member gets the board's messaging tool (lib/collabrelay.js):
+    // The board's tool for writing to another conversation (lib/collabrelay.js):
     // --mcp-config for the server, allow rules in --settings so sending a
-    // message never raises a card. Not a member: nothing added.
+    // message never raises a card. None given (the secretary's): nothing added.
     let collabEntry = null;
     if (!c.boardInternal) {
       try { collabEntry = this.collabMcpFor(c.sessionId) || null; }
-      catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+      catch (e) { this._emit(c, { type: 'error', text: '跟別的對話互傳的工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給別的對話，下一則訊息會再試。' }); }
     }
     if (collabEntry) args.push(...CollabRelay.claudeArgs(collabEntry));
     let rules = []; try { rules = this.authFor(c.cwd) || []; } catch (e) {}
@@ -1624,13 +1620,13 @@ class Channels {
       // its approval requests come back as cards; _turnRunBody drives the
       // handshake instead of ending stdin with the prompt.
       rpc: 'codex', args: () => {
-        // a collaboration member's messaging tool rides as session-only -c
+        // the board's messaging tool rides as session-only -c
         // overrides (lib/collabrelay.js): pre-approved in Codex's own
         // approval vocabulary, nothing written into its config.toml
         let entry = null;
         if (!c.boardInternal) {
           try { entry = this.collabMcpFor(c.sessionId) || null; }
-          catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+          catch (e) { this._emit(c, { type: 'error', text: '跟別的對話互傳的工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給別的對話，下一則訊息會再試。' }); }
         }
         return Codex.argsFor({ trust: c.verifyMode ? c.verifyHookTrust : undefined, overrides: entry ? CollabRelay.codexOverrides(entry) : undefined });
       },   // verify only: the seed hooks trusted by key, nothing else (lib/codex.js)
@@ -1697,7 +1693,7 @@ class Channels {
   // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's - and Antigravity's, which has no event for a
   // prompt either (Portability.boardFires) -
   // UserPromptSubmit runs here, before the prompt is sent - every entrance
-  // (page, schedule, LINE, collaboration, handoff) comes through send(), so
+  // (page, schedule, LINE, another conversation, handoff) comes through send(), so
   // this one place covers them all. The board's own integration conversation
   // is exempt (a hook must not block the merge that fixes its own config);
   // the smoke-verification conversation is not, its injection check is
@@ -1952,10 +1948,40 @@ class Channels {
     if (r && typeof r.then === 'function') {
       // The proxied-hook verdict is async now; a block is emitted on the
       // conversation (and logged) when it lands.
-      r.catch(() => {});
+      r.then((v) => (v && v.blocked && !v.cancelled ? this._nextQueued(c) : null)).catch(() => {});
+      c._landed = r.then((v) => (v && v.blocked ? v : c._taken));   // (one who has to know - another conversation's message, server.js relayDeliver - waits for it)
       return { ok: true, queued: false };
     }
-    return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
+    if (r && r.blocked) return { ok: false, error: r.error, blockedByHook: true };
+    c._landed = c._taken;
+    return { ok: true, queued: false };
+  }
+  // After a turn - or one that a hook refused, which has no end of its own to go on from (review 2027-01-01):
+  async _nextQueued(c) {
+    // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
+    // is told as unsent, not dropped with the shift (2026-12-11). A queued
+    // message a proxied hook blocks is told as unsent too, and the one
+    // after it still goes (2026-12-18).
+    const ad = this._adapter(c);
+    while (!c.proc && !c._proxy && Array.isArray(c.turnQueue) && c.turnQueue.length && this.map.get(c.sessionId) === c) {
+      const next = c.turnQueue.shift();
+      const b2 = ad.bin();
+      if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
+      this._save();
+      const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images, typeof next === 'object' ? next.id : undefined);
+      // stopped in its hook: stop() told it (and the rest) unsent; the conversation may already be running a
+      // message sent after the stop - this drain is over
+      if (r && r.cancelled) break;
+      if (r && r.blocked) {
+        const text = typeof next === 'string' ? next : next.text;
+        const files = typeof next === 'object' && Array.isArray(next.images) && next.images.length ? next.images.slice(0, IMG_MAX) : undefined;   // its pictures stay with it, as _queueToUnsent
+        c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), files, n: files ? files.length : 0, from: 0 }]));
+        this._emit(c, { type: 'unsent', list: this._unsentList(c) });
+        this._save();
+        continue;
+      }
+      break;
+    }
   }
   _turnRun(c, bin, text, yours, imgFiles, qid) {
     // Only the prompt proxy (Copilot, Antigravity) is async (#31); other providers keep
@@ -1981,7 +2007,7 @@ class Channels {
       };
       return this._proxyPrompt(c, text).then((proxy) => {
         if (c._proxy === ticket) c._proxy = null;
-        if (this.map.get(c.sessionId) !== c) { dropEdit(false); return { blocked: true, error: '對話已關閉' }; }
+        if (this.map.get(c.sessionId) !== c) { dropEdit(false); return { blocked: true, stopped: true, error: '對話已關閉' }; }
         // stopped while its hook ran: already told unsent by stop() - nothing more here, and the caller goes no further
         if (ticket.cancelled) { dropEdit(false); return { blocked: true, cancelled: true, error: '已停止，這一則沒有送出' }; }
         const r = this._turnRunBody(c, bin, text, yours, proxy, imgFiles);
@@ -2209,6 +2235,7 @@ class Channels {
         const said = '改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000);
         this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said });
       }
+      c._taken = Promise.resolve({ blocked: true, error: '啟動不了 ' + ad.word });
       this._queueToUnsent(c); this._setState(c, 'off'); this._save(); return;
     }
     if (process.platform !== 'win32') p._boardGroup = true;
@@ -2231,14 +2258,21 @@ class Channels {
       for (const st of liveSteps.values()) {
         const ev = { type: 'tool', useId: st.useId, tool: st.tool, rawTool: st.rawTool, toolInput: st.toolInput,
           toolFailed: true, text: st.text, detail: '這一輪結束了，這一步沒有回報完成' };
-        this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text, detail: ev.detail, useId: ev.useId || undefined, toolFailed: true });
+        const sent = CollabRelay.sentBy(st.rawTool, st.toolInput);
+        this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text, detail: ev.detail, useId: ev.useId || undefined, toolFailed: true, peer: sent ? Object.assign(sent, { open: true }) : undefined });
         this._emit(c, ev);
       }
       liveSteps.clear();
     };
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
+    // Whether this turn's message was taken in: settled by the first sign of the provider at work on it, or by the turn
+    // ending without one (it could not start, was not signed in, was stopped) - who sent it for another conversation waits
+    // for this before saying it arrived (_landed; review 2027-01-01)
+    let took; c._taken = new Promise((ok) => { took = ok; });
     const applyEvents = (evs) => {
       for (const ev of evs) {
+        if (['assistant', 'thinking', 'tool', 'tool-start'].includes(ev.type) || (ev.type === 'result' && !ev.isError)) took({ ok: true });
+        else if (ev.type === 'result') took({ blocked: true, error: String(ev.text || '這一輪沒有開始').slice(0, 200) });
         if (ev.type === 'usage-update' || ev.type === 'compaction') {
           // the info line's context gauge / compaction count (2026-12-22):
           // recorded as reported, never estimated; not drawn as a message
@@ -2278,6 +2312,8 @@ class Channels {
           ProviderUsage.noteCopilotCall(u, ev); if (ev.model) c.modelSeen = ev.model; continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
+        // (the board's own tool writing to another conversation: drawn as a message once it went, not as a step - the page by `peer`)
+        else if (ev.type === 'tool-start' && CollabRelay.sentBy(ev.rawTool, ev.toolInput)) { if (ev.useId) { liveSteps.set(ev.useId, ev); doneSteps.delete(ev.useId); } continue; }
         else if (ev.type === 'tool-start') {
           // drawn now, logged on completion: the log (and its replay)
           // carries each step once, with its outcome
@@ -2287,10 +2323,11 @@ class Channels {
           if (ev.bg) this._providerBg(c, ev.bg, ev.text);   // before the dedupe: a background command's late completion is its row ending, not a second step
           if (ev.useId && doneSteps.has(ev.useId)) continue;   // a completion said twice is one step
           if (ev.useId) { liveSteps.delete(ev.useId); doneSteps.add(ev.useId); }
+          const sent = CollabRelay.sentBy(ev.rawTool, ev.toolInput); if (sent) ev.peer = sent;   // (failed too: drawn as a failed step, and told in the whole of what the two said)
           // detail/input ride in the log (capped) so the transcript copy
           // carries a real tool_use/tool_result pair, not just a summary
           this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
-            detail: ev.detail ? String(ev.detail).slice(0, 4000) : undefined,
+            detail: ev.detail ? String(ev.detail).slice(0, 4000) : undefined, peer: ev.peer,
             useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined, declined: ev.declined || undefined, boardOk: ev.boardOk || undefined,   // (declined: the user said no - not drawn as a failure after a reload either, 2026-12-22; boardOk: the board approved it by its own rule - Copilot option C)
             toolInput: ev.toolInput && typeof ev.toolInput === 'object'
               && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
@@ -2876,7 +2913,7 @@ class Channels {
         } else if (rpcStage === 'revert') {
           revertDone();
         } else if (rpcStage === 'turn') {
-          rpcStage = 'running'; rpcDisarm();
+          rpcStage = 'running'; rpcDisarm(); took({ ok: true });
           if (r.turn && typeof r.turn.id === 'string' && r.turn.id.length <= 120) { const at = userAt(); if (at >= 0) { c.log[at].turnId = r.turn.id; this._save(); } }
           // Only now is the thread real (its rollout exists): saving the id
           // at thread/start bricked conversations stopped mid-handshake.
@@ -2906,7 +2943,7 @@ class Channels {
     // acpNew: the session asked for is a new one (session/new), not one come back to; sysAsked: the role its system prompt
     // is opened with ('' none); forkServers: the MCP servers the original was loaded with, handed to its branch too
     let acpNew = false, sysAsked = '', forkServers = null;
-    // A collaboration member's board messaging tool for Copilot/Gemini/Antigravity
+    // The board's messaging tool for Copilot/Gemini/Antigravity
     // (lib/collabrelay.js): fetched once per turn, rides session params.
     let collabEntryCache;
     const collabEntry = () => {
@@ -2914,7 +2951,7 @@ class Channels {
       collabEntryCache = null;
       if (!c.boardInternal) {
         try { collabEntryCache = this.collabMcpFor(c.sessionId) || null; }
-        catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+        catch (e) { this._emit(c, { type: 'error', text: '跟別的對話互傳的工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給別的對話，下一則訊息會再試。' }); }
       }
       return collabEntryCache;
     };   // unstick owed until its mode/session answer lands; wantSessionId: the resume asked for, to say when context did not come back
@@ -3065,7 +3102,7 @@ class Channels {
         if ((imgFiles || []).some((f) => !fs.existsSync(f))) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Copilot 沒看到圖卻照做。請重新附圖再送。'); return; }
         rpcStage = 'send'; rpcArm();
         rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images: imgFiles }));
-      } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); }
+      } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); took({ ok: true }); }
     };
     // One ACP agent's messages (Gemini CLI, Antigravity's agy): initialize -> session/new|load -> [session/set_mode] ->
     // session/prompt. A: the provider's half of the protocol (ad.acp); W: its name in what is said; idF / accF: the
@@ -3359,6 +3396,7 @@ class Channels {
     // c._turnFlush, because stop takes c.proc away before finish can run.
     const flushPending = () => {
       if (ad.flush) for (const ev of ad.flush(pending)) {
+        took({ ok: true });   // (part of an answer had come: it was at work on it)
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') { this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text }); if (ev.useId) liveSteps.delete(ev.useId); }
         this._emit(c, ev);
@@ -3422,6 +3460,7 @@ class Channels {
       // snapshot is gathered now instead of at the next Claude reply or ↻.
       if (this.onTurnEnd) { try { this.onTurnEnd(c); } catch (e) {} }
       if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
+      took({ blocked: true, error: String(errText || '這一輪沒有開始').slice(0, 200) });
       endEdit();
       // An unstick this turn did not confirm (it failed, or the override
       // could not be verified): said once, and the marker stands so the
@@ -3439,33 +3478,12 @@ class Channels {
         notification_type: errText ? 'error' : 'idle_prompt',
         message: errText || ad.word + ' 做完一輪，等你指示',
       });
-      // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
-      // is told as unsent, not dropped with the shift (2026-12-11). A queued
-      // message a proxied hook blocks is told as unsent too, and the one
-      // after it still goes (2026-12-18).
-      while (Array.isArray(c.turnQueue) && c.turnQueue.length && this.map.get(c.sessionId) === c) {
-        const next = c.turnQueue.shift();
-        const b2 = ad.bin();
-        if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
-        this._save();
-        const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images, typeof next === 'object' ? next.id : undefined);
-        // stopped in its hook: stop() told it (and the rest) unsent; the conversation may already be running a
-        // message sent after the stop - this drain is over
-        if (r && r.cancelled) break;
-        if (r && r.blocked) {
-          const text = typeof next === 'string' ? next : next.text;
-          const files = typeof next === 'object' && Array.isArray(next.images) && next.images.length ? next.images.slice(0, IMG_MAX) : undefined;   // its pictures stay with it, as _queueToUnsent
-          c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), files, n: files ? files.length : 0, from: 0 }]));
-          this._emit(c, { type: 'unsent', list: this._unsentList(c) });
-          this._save();
-          continue;
-        }
-        break;
-      }
+      await this._nextQueued(c);
     };
     p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
     p.on('exit', (code) => {
       if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
+      const none = setTimeout(() => took({ blocked: true, stopped: true, error: '這一輪停下來了，它還沒收下訊息' }), 1000); if (none.unref) none.unref();   // (what it said last, and why it ended, are read first)
       if (c.proc !== p) endEdit();   // stopped: finish will not run for this turn
       // Copilot exits nonzero when interrupted or the reply is empty; a result record already
       // said how the turn ended, so only a death with no result is reported here
@@ -3734,26 +3752,11 @@ class Channels {
     return { ok: true };
   }
 
-  // End an idle Claude process so its next start picks up what changed
-  // (joining a collaboration: the messaging tool is handed over at start,
-  // lib/collabrelay.js). Busy: ended when the turn is over, as setBypass.
-  // -> {ok, now}
-  restartIdle(sid) {
-    const c = this.map.get(sid);
-    if (!c) return { ok: false, error: 'no such channel' };
-    let now = true;
-    if (c.proc) {
-      if (c.state === 'busy' || c.pending.size || this._bgWork(c)) { c.restartWhenIdle = true; now = false; }
-      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
-    }
-    return { ok: true, now };
-  }
-
   // Run this conversation without asking for approvals (bypassPermissions), or back to the default, from its next
-  // process on. Asked for under the conversation's title (/api/mode), or by whoever starts a collaboration or a schedule;
-  // the board's own messaging between members
+  // process on. Asked for under the conversation's title (/api/mode), or by whoever starts a schedule;
+  // the board's own messaging between conversations
   // does not need it (measured 2026-12-29: auto and bypass, both ways, delivered and answered). Claude Code's own
-  // SendMessage, which a terminal member uses, does hold a message between two modes. An idle
+  // SendMessage, which one in a terminal uses, does hold a message between two modes. An idle
   // process is ended now; a busy one as soon as its turn is over - told at once to stop going without asking, as that may
   // not wait (_askMode). -> {ok, now: true | false (after this turn)}
   setBypass(sid, on) {
@@ -3902,7 +3905,7 @@ class Channels {
     }
     const lost = ended ? left.filter((x) => ended.has(x.id)) : [];
     c.said = ended ? left.filter((x) => !ended.has(x.id)) : left;
-    if (lost.length) { c.yoursAt = 0; c.authSaid = ''; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    if (lost.length) { c.yoursAt = 0; c.authSaid = ''; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); if (this.onUnsent) { try { this.onUnsent(c, lost.map((x) => x.text)); } catch (e) {} } }
     this._save();
   }
   // what a piece of a transcript has of what was said to Claude: [{text (no spaces), pics, at: where in the file}]
@@ -4038,8 +4041,8 @@ class Channels {
     // Not started and no page has it open: forgotten. (Two minutes' grace, for a page that is reloading.)
     for (const c of [...this.map.values()]) if (!c.listeners.size && now - (c.createdAt || 0) > UNSTARTED_MS && this.isEmpty(c)) this.remove(c.sessionId);
     for (const c of this.map.values()) {
-      // A member of a collaboration is reached by the others only while its process runs: not ended, and started again
-      // (nothing is sent to it, so no turn and no cost) when it is gone - after a restart of the board, or a crash.
+      // One with a schedule of its own to come is not ended, and is started again (nothing is sent to it, so no turn and
+      // no cost) when its process is gone - after a restart of the board, or a crash.
       let keep = false; try { keep = !!this.keepAlive(c.sessionId); } catch (e) {}
       if (keep) {
         if (!this._otherAccount(c)) c._dueHeldAt = 0;   // switched back meanwhile: the next switch waits its own five minutes
@@ -4102,7 +4105,7 @@ class Channels {
     return held;
   }
 
-  bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
+  bypasses(c) { return !!c.skipPermissions; }
   // What access a Codex/Copilot/Gemini/Antigravity turn is spawned with (2026-12-21,
   // user: 「這邊應該沿用各家的授權模式」): an ordinary conversation gets no
   // permission flag at all - each CLI's own authorization settings decide,
@@ -4111,7 +4114,7 @@ class Channels {
   // conversation read-only (it only answers with text; review 2026-12-12:
   // it ran writable in the home folder), and full for smoke verification
   // (must actually run tools/hooks) and for a bypass the user explicitly
-  // opted into (a collaboration's checkbox, a schedule's 不問核可 - kept,
+  // opted into (under its title, a schedule's 不問核可 - kept,
   // because that choice was the user's, not a board division).
   accessFor(c) {
     if (c.boardInternal && !c.verifyMode) return 'read-only';
@@ -4165,7 +4168,7 @@ class Channels {
   // The Claude permission mode this conversation runs in, the one answer
   // (2026-12-11): bypass, else the mode its process last said, else the
   // one it starts in by itself (baseMode: its folder's, else the computer's defaultMode, else 'default'). Claude turns, the
-  // sessions list and a collaboration's mode check read this; provider
+  // sessions list reads this; provider
   // turns no longer do (accessFor above).
   effectiveMode(c) {
     if (c.boardInternal && !c.verifyMode) return 'plan';   // the integration conversation, as accessFor
@@ -4262,7 +4265,7 @@ class Channels {
   }
 
   // Ended by hand (stopped, another model, another permission mode), not by itself: not one that keeps ending, and one
-  // kept running (a collaboration, a schedule to come) is started again at once, not minutes later - a schedule due
+  // kept running (a schedule to come) is started again at once, not minutes later - a schedule due
   // meanwhile would be missed (a one-shot one is not run when its time has passed by the time the process is back).
   _endedByHand(c) { c.wakeFails = 0; c.wokenAt = 0; }
 

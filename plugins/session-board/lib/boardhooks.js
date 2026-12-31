@@ -6,7 +6,7 @@
 //     output (observe-only), so the board runs those hooks BEFORE sending:
 //     a block means the prompt is not sent and the reason is shown, an
 //     additionalContext is merged into the prompt. Every send entrance goes
-//     through Channels.send (page, schedule, LINE, collaboration, handoff),
+//     through Channels.send (page, schedule, LINE, another conversation, handoff),
 //     so proxying in lib/chat.js covers them all. The event is no longer
 //     converted into Copilot's hook config (lib/portability.js), or the hook
 //     would run twice - once here with effect, once there without.

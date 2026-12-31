@@ -329,7 +329,7 @@ test('each family of reasons lands on its own answer (the reasons are the conver
     ['這個專案的 .mcp.json 跟 git 裡的不一樣（還沒提交、提交後又改過、被排除在 git 之外，或 git 裡存的是加密／轉換過的內容），目的地 /p/.codex/config.toml 已被 git 追蹤：抄過去會讓 git 還沒有的內容被 commit，這一份 .mcp.json 的 MCP 都不抄（先提交 .mcp.json，或讓 git 看不到目的地，再同步就會帶過去）', 'mcp-source-not-in-git', 'lost'],
     ['prompt 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉', 'prompt-hook-off', 'lost'],
     ['url 的 query 帶密鑰參數（api_key），不轉（密鑰不進轉換產物；改用 headers）', 'secret-in-url', 'lost'],
-    ['這是看板合作傳訊工具的保留名，轉過去會跟看板注入的工具撞名，跳過（改個名字再同步）', 'reserved-name', 'lost'],
+    ['這是看板對話互傳工具的保留名，轉過去會跟看板注入的工具撞名，跳過（改個名字再同步）', 'reserved-name', 'lost'],
     ['stdio 型沒有 command，跳過', 'empty-name', 'lost'],
     ['@import ./gone.md 的檔案不存在或讀不到，轉過去的鏡像缺這一段', 'import-skipped', 'differs'],
     ['userConfig「k」是敏感值（存在系統憑證庫，看板不讀）或還沒填，' + '$' + '{user_config.k} 沒有代入，server 可能起不來', 'userconfig-secret', 'lost'],

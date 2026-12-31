@@ -20,12 +20,12 @@ test('layer 1 is 7 steps and there are 12 chapters, one continuous route', () =>
   assert.strictEqual(g.TOUR_LAYER1.length, 7);
   assert.strictEqual(g.TOUR_CHAPTERS.length, 12);
   assert.strictEqual(g.TOUR_CHAPTERS.map((c) => c[1]).join(','),
-    '對話畫面,授權不用一直點,檔案預覽與開啟,改了什麼與外掛,戰情室,辦公室與舊對話,收件,排程與合作,帳號與接力,換一家也不丟東西,語音輸入與小秘書,不用一直盯著');
+    '對話畫面,授權不用一直點,檔案預覽與開啟,改了什麼與外掛,戰情室,辦公室與舊對話,收件,排程與對話互傳,帳號與接力,換一家也不丟東西,語音輸入與小秘書,不用一直盯著');
   const segs = g.tourSegs();
   assert.strictEqual(segs.length, 13);
   assert.strictEqual(segs.reduce((n, s) => n + s.length, 0), 64, '7 + 57 steps, nothing dropped');
   // every step: [target, page, peek, title, body, where], all words present, page a real board page
-  const pages = new Set(['home', 'chat', 'war', 'office', 'inbox', 'thread', 'sched', 'coop', 'coopOne', 'plugins', 'settings']);
+  const pages = new Set(['home', 'chat', 'war', 'office', 'inbox', 'thread', 'sched', 'plugins', 'settings']);
   for (const s of segs.flat()) {
     assert.strictEqual(s.length, 6, JSON.stringify(s));
     assert.ok(s[0] && s[3] && s[4] && s[5], 'target/title/body/where: ' + s[3]);
@@ -55,7 +55,7 @@ test('the next-stop hint names page, panel and chapter changes, and stays quiet 
 
 // The walk in a real browser, on the real board: all 64 steps in order, desktop and phone (390x844 and
 // 390x900 - the taller phone caught steps 7/38 the shorter missed, review 2026-12-17) - the card never
-// covers what it lights, the panel lit is the step's own (not the last step's), a collaboration is really entered
+// covers what it lights, the panel lit is the step's own (not the last step's), 「完整往來」 is really lit
 // (jumping straight to step 44, and back from 45, does not close the tour), and nothing the tour opens is marked
 // seen (the conversation's unread and the inbox thread's unread survive the walk). Review 2026-12-17.
 const { tmpDir, inTmpDir } = require('./_tmp');
@@ -68,7 +68,7 @@ for (const d of ['session-board', 'sessions', 'projects/work']) fs.mkdirSync(pat
 const WORK = path.join(HOME, 'work'); fs.mkdirSync(WORK);
 fs.writeFileSync(path.join(WORK, 'note.md'), '# 筆記\n');
 fs.writeFileSync(path.join(WORK, 'clip.mp4'), 'not really a video');
-const SID = '22222222-3333-4444-5555-666666666666', SID2 = '22222222-3333-4444-5555-777777777777';
+const SID = '22222222-3333-4444-5555-666666666666', SID2 = '77777777-3333-4444-5555-777777777777';
 fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([
   { sessionId: SID, cwd: WORK, title: 'tour test', createdAt: Date.now() - 60000, lastResultAt: Date.now() - 30000, lastSeenAt: 0 },
   { sessionId: SID2, cwd: WORK, title: 'tour mate', createdAt: Date.now() - 60000 },
@@ -85,17 +85,10 @@ fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), [
   ...earlier,
   { type: 'user', uuid: 'u1', sessionId: SID, timestamp: ts, message: { role: 'user', content: '看一下' } },
   { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n筆記在 `note.md`，影片在 `clip.mp4`。' }] } },
+  // the other conversation's message: its card has 「完整往來」, that step 44 lights
+  { type: 'user', isMeta: true, uuid: 'u3', sessionId: SID, timestamp: ts, origin: { kind: 'peer', from: 'uds:x', name: 'work-' + SID2.slice(0, 8), body: '另一半做完了' }, message: { role: 'user', content: '另一半做完了' } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
-// one collaboration on record, with its ledger
 const config = require(SB + '/lib/config');
-fs.mkdirSync(path.join(WORK, '.claude', 'collab'), { recursive: true });
-const LEDGER = path.join(WORK, '.claude', 'collab', '1.md');
-fs.writeFileSync(LEDGER, '# 合作 #1\n\n## 目標\n一起做完\n\n## 成員與分工\n- ALPHA\n- BETA\n\n## 介面清單\n| 介面 | 提供方 | 版本／最後改動 | ALPHA | BETA |\n|---|---|---|---|---|\n\n## 承諾清單\n- [ ] 一件\n\n## 待你裁定\n\n## 使用者裁定\n\n## 驗證紀錄\n');
-config.setValue('collabs', [{ id: 1, goal: '一起做完', createdAt: Date.now() - 60000, folder: WORK, ledger: LEDGER, state: 'active', bypass: false,
-  members: [
-    { sessionId: SID, cwd: WORK, owner: 'board', role: 'ALPHA', short: 'ALPHA', does: '一半', name: '合作1-ALPHA' },
-    { sessionId: SID2, cwd: WORK, owner: 'board', role: 'BETA', short: 'BETA', does: '另一半', name: '合作1-BETA' },
-  ] }]);
 // one unread inbox thread, inbox on
 const { InboxService } = require(SB + '/lib/inbox');
 const inbox = new InboxService({ fetch: async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => '' }), triageRun: async () => ({ ok: true, items: [] }) });
@@ -172,7 +165,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
         holeTop: hr.top, holeBottom: hr.bottom, holeH: hr.height, centre: cy / innerHeight, vh: innerHeight,
         tipTop: tr.top, tipBottom: tr.bottom,
         canScroll, stickyOver, headOver,
-        coopMsgs: [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')),
+        peerAll: (() => { const h = document.querySelector('.tour-hole'), b = document.querySelector('#col .peer-msg.in .pm-all'); if (!h || !b) return false; const x = h.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.top >= x.top - 4 && y.bottom <= x.bottom + 4 && y.left >= x.left - 4 && y.right <= x.right + 4; })(),
         focusIn: tip.contains(document.activeElement),
         dotCur: document.querySelectorAll('.tour-dot[aria-current="step"]').length,
       };
@@ -182,7 +175,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
     for (let step = 1; step <= 64; step++) {
       await p.waitForTimeout(650);
       if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
-      if (step === 44) await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 6000 }).catch(() => {});
+      if (step === 44) await p.waitForFunction(() => !!document.querySelector('#col .peer-msg.in .pm-all'), null, { timeout: 6000 }).catch(() => {});
       const c = await card();
       assert.ok(!c.gone, 'tour still open at step ' + step);
       assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
@@ -200,7 +193,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
       // the secretary's two steps light its own button (on a phone it is on another tab: said so) and its own part of 設定
       if (step === 56) { const lit = await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#secBtn').getBoundingClientRect(); return { on: b.width > 0 && Math.abs((h.left + h.right) / 2 - (b.left + b.right) / 2) < 12 && Math.abs((h.top + h.bottom) / 2 - (b.top + b.bottom) / 2) < 12, shown: b.width > 0, note: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent }; }); assert.ok(lit.shown ? lit.on && !lit.note : /「對話」分頁/.test(lit.note), 'step 56 lights the secretary: ' + JSON.stringify(lit)); if (view.w === 1300) assert.ok(lit.shown, 'its button is on the first screen of a computer'); }
       if (step === 57) assert.ok(await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#setSec').getBoundingClientRect(); return b.top >= h.top - 4 && b.bottom <= h.bottom + 4; }), 'step 57 lights 小秘書 in 設定');
-      if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
+      if (step === 44) assert.ok(c.peerAll, 'step 44 lights 「完整往來」 on the other conversation\'s card');
       // a card whose words are longer than its room: they scroll to their end and stay there when the card is placed
       // again (every 300 ms, then every second; each scroll too), and the next step starts at its top
       const down = await p.evaluate(async () => {
@@ -237,17 +230,17 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
     assert.strictEqual(channels.unread(channels.get(SID)), true, 'the conversation is still unread after the tour opened it');
     assert.strictEqual(inbox.inbox.threads({}).find((x) => x.thread_id === 'gmail:t1').unread, 1, 'the inbox thread is still unread');
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
-    // jump straight to step 44 (schedule chapter, 4th dot): the tour stays and enters the collaboration;
+    // jump straight to step 44 (schedule chapter, 4th dot): the tour stays, on 「完整往來」;
     // next to 45, back to 44: same
     await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[7].click());
     await p.waitForSelector('.tour-tip');
     await p.evaluate(() => document.querySelectorAll('.tour-dot')[3].click());
-    await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 8000 });
-    let c = await card(); assert.ok(!c.gone && c.coopMsgs, 'jumped to 44: tour open, inside the collaboration');
+    await p.waitForFunction(() => { const h = document.querySelector('.tour-hole'), b = document.querySelector('#col .peer-msg.in .pm-all'); if (!h || !b) return false; const x = h.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.top >= x.top - 4 && y.bottom <= x.bottom + 4 && y.left >= x.left - 4 && y.right <= x.right + 4; }, null, { timeout: 8000 }); await p.waitForTimeout(500);   // (the light slides to it)
+    let c = await card(); assert.ok(!c.gone && c.peerAll, 'jumped to 44: tour open, on 「完整往來」');
     await p.click('.tour-acts .btn.primary'); await p.waitForTimeout(650);
     await p.click('.tour-acts .btn:not(.primary)');
-    await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 8000 });
-    c = await card(); assert.ok(!c.gone && c.coopMsgs, 'back from 45 to 44: tour open, inside the collaboration');
+    await p.waitForFunction(() => { const h = document.querySelector('.tour-hole'), b = document.querySelector('#col .peer-msg.in .pm-all'); if (!h || !b) return false; const x = h.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.top >= x.top - 4 && y.bottom <= x.bottom + 4 && y.left >= x.left - 4 && y.right <= x.right + 4; }, null, { timeout: 8000 }); await p.waitForTimeout(500);   // (the light slides to it)
+    c = await card(); assert.ok(!c.gone && c.peerAll, 'back from 45 to 44: tour open, on 「完整往來」');
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
     // skip layer 1: hint bar, both buttons on one row
     await p.click('.tour-cat-l1 .btn.primary'); await p.waitForSelector('.tour-tip');

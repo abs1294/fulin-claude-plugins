@@ -394,8 +394,6 @@
     html body .peer-msg.out > summary { min-height: 44px; }
     html body .rail-t { width: 44px; height: 44px; }
     html body .list-more { min-height: 44px; }
-    html body .cp-row { grid-template-columns: 44px minmax(0, 1fr) 140px 200px; } html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); }
-    html body .cp-row input[type=checkbox] { width: 26px; height: 26px; margin: 9px; }
     input[type=checkbox], input[type=radio] { width: 26px; height: 26px; }
     /* (the boxes in a row of settings, of rooms and of options have their own size further down: outranked here, not by order) */
     html body .switch input, html body .choice input[type=checkbox], html body .opt input[type=checkbox], html body .opt input[type=radio] { width: 26px; height: 26px; }
@@ -891,6 +889,12 @@
   button.cmd .cn { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button.cmd .tag { margin-left: auto; font-family: var(--sans); font-size: var(--fs-sm); color: var(--dim); white-space: nowrap; }
   button.cmd .cd { flex: 1; min-width: 0; font-family: var(--sans); font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* @: another conversation, by its title */
+  button.cmd.at-row { align-items: center; min-height: 36px; font-family: var(--sans); }
+  .at-row .at-t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .at-row .at-m { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--dim); }
+  @media (pointer: coarse) { button.cmd.at-row { min-height: 44px; } }
+  @media (max-width: 720px) and (pointer: coarse) { button.cmd.at-row { flex-direction: column; align-items: flex-start; gap: 0; } .at-row .at-t, .at-row .at-m { flex: none; max-width: 100%; white-space: normal; } }
   .cmd-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--dim); }
   .col { max-width: 820px; margin: 0 auto; padding: 20px 20px 12px; }
   .msg { margin: 0 0 14px; overflow-wrap: anywhere; }
@@ -1646,28 +1650,8 @@
   .fp:hover { background: var(--hover); }
   #peek { position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, calc(58vw / var(--zv, var(--z, 1)))); background: var(--bg); border-left: 1px solid var(--rule, var(--line)); box-shadow: var(--sh-pop); display: flex; flex-direction: column; z-index: 8; }   /* over the page's own sticky rows (辦公室's search, 5: Safari drew it over the peek - 2026-12-14), under its pops (30 and up) */
   #peek[hidden] { display: none; }
-  /* collaborations */
-  .collab-new { margin-top: 28px; border-top: 1px solid var(--rule, var(--line)); padding-top: 8px; }
-  .collab-new .lab { font-size: var(--fs-sm); color: var(--dim); margin: 14px 0 6px; }
-  .collab-pick { display: flex; flex-direction: column; gap: 6px; }
-  .collab-pick[hidden] { display: none; }
-  .cp-row:not(.on) { grid-template-columns: 24px minmax(0, 1fr); } .cp-row:not(.on) > :nth-child(n+3) { display: none; }   /* role and part: once chosen */
   .set-uses { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 4px; line-height: 1.6; }
-  .cp-find { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 8px; } .cp-find input { flex: 1 1 220px; min-width: 0; font-family: inherit; } .cp-at { font-size: var(--fs-sm); color: var(--dim); white-space: nowrap; }
-  .cp-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 140px 200px; gap: 8px; align-items: center; }
-  .cp-row input[type=checkbox] { width: 18px; height: 18px; margin: 3px; accent-color: var(--accent); }   /* 18 + 3 a side: a 24 px place to press (the browser's 13 px was all there was) */
-  .cp-who { min-width: 0; display: flex; flex-direction: column; } .cp-who .t, .cp-who .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cp-who .m { font-size: var(--fs-xs); color: var(--dim); }
-  .cp-opt { margin: 14px 0; } .cp-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .cp-line .btn { margin-left: auto; } .collab-new select { max-width: 100%; }
-  .collab-item { display: block; width: 100%; text-align: left; background: none; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 10px 12px; margin: 6px 0; cursor: pointer; color: inherit; font: inherit; }
-  .collab-item:hover { background: var(--hover); } .collab-item .m { font-size: var(--fs-sm); color: var(--dim); margin-top: 2px; }
-  .collab-members { display: flex; flex-direction: column; gap: 6px; } .collab-members + .banner { margin-top: 12px; }
-  .cm-row { display: grid; grid-template-columns: 14px 120px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
-  .cm-role { font-weight: 600; } .cm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cm-st { font-size: var(--fs-sm); color: var(--dim); }
   .banner.warn { border-color: var(--dot-wait, #d97706); }
-  .cmd-line { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
-  .collab-open { padding: 6px 10px; border-left: 3px solid var(--rule, var(--line)); margin: 4px 0; }
-  .collab-open.behind { border-left-color: var(--dot-stuck, #dc2626); color: var(--red, #c63737); }
-  .collab-decide { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 10px; margin: 8px 0; } .collab-decide .q { font-weight: 600; margin-bottom: 6px; }
   .collab-msg { border-left: 3px solid var(--rule, var(--line)); padding: 4px 10px; margin: 6px 0; } .collab-msg.in { border-left-color: var(--dot-run, #16a34a); }
   /* A message from or to another conversation in a chat (asked 2026-12-11: 醜、要知道來自哪個對話、能快速跳回去): who it
      is - the conversation's face, its title, its folder - above it, and a button to that conversation */
@@ -1685,17 +1669,27 @@
   .peer-msg.out[open] .pm-tri { transform: rotate(90deg); }
   .peer-msg.out > summary .cmf { flex: 1 0 100%; }
   .peer-msg.out .pm-bd { padding: var(--sp-1) var(--sp-3) var(--sp-3); }
-  html body .peer-msg.out .pm-go { background: var(--bg); border-color: var(--bg); color: var(--ink); } html body .peer-msg.out .pm-go:hover { background: var(--fill); }   /* (a button's own colour is nearly this card's) */
+  html body .peer-msg.out :is(.pm-go, .pm-all) { background: var(--bg); border-color: var(--bg); color: var(--ink); } html body .peer-msg.out :is(.pm-go, .pm-all):hover { background: var(--fill); }   /* (a button's own colour is nearly this card's) */
   .peer-msg .pm-h { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
   :root[data-skin] .peer-msg .pm-ava { width: 32px; height: 32px; font-size: var(--fs-sm); }
   .peer-msg .pm-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .peer-msg .pm-who .t { font-size: var(--fs-md); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-who .m { font-size: var(--fs-xs); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .peer-msg .pm-go { flex: none; }
+  .peer-msg .pm-go, .peer-msg .pm-all { flex: none; }
   @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {   /* (a phone does not cut words: DESIGN.md 手機不切字) */
-    .collab-msg.peer-msg { width: 92%; } .peer-msg .pm-who .t, .peer-msg .pm-who .m { white-space: normal; }
+    .collab-msg.peer-msg { width: 92%; } .peer-msg .pm-who .t, .peer-msg .pm-who .m { white-space: normal; } .peer-msg .pm-h { flex-wrap: wrap; } .peer-msg .pm-who { flex: 1 1 60%; }   /* (its two buttons on a line of their own: beside them the title had four words a line) */
     .peer-msg.out .pm-ln { order: 1; flex-basis: 100%; } .peer-msg.out .pm-tri { margin-left: auto; } .peer-msg.out > summary .cmf { order: 2; } .peer-msg.out[open] .pm-ln { display: none; }
   }
+  /* 完整往來: everything two conversations said, one window */
+  :root[data-skin] .cw-dlg.pth-dlg { width: min(720px, calc(100vw / var(--zv, var(--z, 1)) - 32px)); max-height: min(760px, calc(100vh / var(--zv, var(--z, 1)) - 64px)); background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; animation: none; }
+  .pth-dlg h3 { overflow-wrap: anywhere; }
+  .pth-body { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: var(--sp-1) 20px var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); outline-offset: -2px; }
+  .pth-m { flex: none; max-width: 82%; align-self: flex-start; } .pth-m.out { align-self: flex-end; }
+  .pth-w { font-size: var(--fs-xs); color: var(--dim); margin-bottom: var(--sp-1); } .pth-m.out .pth-w, .pth-m.out .pth-s { text-align: right; }
+  .pth-t { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); line-height: 1.55; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-m); background: var(--code); } .pth-m.out .pth-t { background: var(--tint); }
+  .pth-s { font-size: var(--fs-xs); color: var(--dim); margin-top: var(--sp-1); } .pth-m.failed .pth-s { color: var(--red, #dc2626); }
+  .pth-dlg .cw-dlg-foot { gap: var(--sp-2); } .pth-dlg .hint { margin: 0; }
+  @media (max-width: 720px) { .pth-m { max-width: 92%; } }
   /* 交代給子代理: as quiet as the 「N 個動作」 fold (details.tools) - one line, dim, opened by a click */
   details.collab-msg.peer-sub { border: 0; padding: 0; margin: 0 0 12px; font-size: var(--fs-md); color: var(--dim); }
   details.peer-sub > summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--r-s); padding: 2px 4px; margin-left: -4px; }
@@ -1746,7 +1740,6 @@
   /* a touch screen: part of the box, as the conversation's mic is (.composer .micbtn) - no fill, edge or shadow, the icon
      grey; pressed, the hover tint; speaking, red as anywhere (asked 2026-12-14: a button standing over the box) */
   @media (pointer: coarse) { .btn.fmic:not(.on), .btn.fmic:not(.on):hover { background: none; border-color: transparent; box-shadow: none; color: var(--dim); } .btn.fmic:not(.on):active { background: var(--hover); color: var(--ink); } }
-.cw-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .cw-fresh select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
 .card.denied > .btn:not(.primary) { margin-left: 8px; }
 .auth-list { display: grid; gap: 8px; }
 /* the add flow sits in the list as one child (2026-12-13): its own rows keep the list's 8px between them, not stacked edge to edge */
@@ -1794,10 +1787,7 @@
   .drag-handle:hover { background: var(--btn-h); color: var(--ink); } .drag-handle:active { cursor: grabbing; }
   .drag-handle:disabled { cursor: default; opacity: .45; }
   @media (pointer: coarse) { .drag-handle { width: 44px; height: 44px; min-width: 44px; } .drag-handle .grip { display: inline-grid; } }   /* the grip mark is hidden on touch elsewhere; here it is the way in */
-.collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cm-more { margin-top: 4px; } .collab-msg .cmf, .collab-msg.fail { color: var(--red, #dc2626); font-size: var(--fs-sm); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
-  .collab-ledger { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: var(--r-m); padding: 12px; font-size: var(--fs-sm); max-height: calc(60vh / var(--zv, var(--z, 1))); overflow: auto; }
-  @media (max-width: 700px) and (pointer: coarse) { html body .cp-row, html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); } }
-  @media (max-width: 700px) { .cp-row { grid-template-columns: 24px minmax(0, 1fr); } .cp-row > :nth-child(n+3) { grid-column: 2; } .cm-row { grid-template-columns: 14px minmax(0, 1fr); } .cm-row > :nth-child(n+3) { grid-column: 2; } .cm-row > .btn { justify-self: start; } .cm-name { white-space: normal; overflow-wrap: anywhere; } }
+ .collab-msg .cm-more { margin-top: 4px; } .collab-msg .cmf, .collab-msg.fail { color: var(--red, #dc2626); font-size: var(--fs-sm); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
   .of-sticky { position: sticky; top: -1px; z-index: 5; background: var(--bg); padding: 13px 0 6px; margin: -12px 0 4px; }
   .of-sticky.stuck { box-shadow: var(--sh-card); }
   .of-sticky .pathrow { margin-top: 0; }
@@ -1906,7 +1896,6 @@
   .choice input[type=checkbox] { width: 18px; height: 18px; margin: 3px; accent-color: var(--accent); flex: none; }   /* 18 + 3 a side: a 24 px place to press (was 15, with nothing around) */
   .choice .btn { flex: none; }
   .keepbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  .collab-new select { min-width: 160px; }   /* no member chosen yet, it has no option: not a sliver */
   .switch { display: flex; align-items: flex-start; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--rule, var(--line)); cursor: pointer; }
   .switch input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); flex: none; }
   .switch b { display: block; font-weight: 600; }
@@ -2090,7 +2079,6 @@
     :root[data-skin] #warBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-4l-3 9L9 3l-3 9H2'/%3E%3C/svg%3E"); }
     :root[data-skin] #officeBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z'/%3E%3Cpath d='M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4'/%3E%3C/svg%3E"); }
     :root[data-skin] #plugBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z'/%3E%3C/svg%3E"); }
-    :root[data-skin] #collabBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/%3E%3Ccircle cx='9' cy='7' r='4'/%3E%3Cpath d='M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75'/%3E%3C/svg%3E"); }
     :root[data-skin] #schedBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 6v6l4 2'/%3E%3C/svg%3E"); }
     :root[data-skin] #inboxBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-6l-2 3h-4l-2-3H2'/%3E%3Cpath d='M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'/%3E%3C/svg%3E"); }
     :root[data-skin] #setBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4'/%3E%3C/svg%3E"); }
@@ -2183,12 +2171,12 @@
      normal one: white, a light line all round, the main colour while typing in it. ── */
   :root[data-skin] { --fill: color-mix(in srgb, var(--ink) 8%, var(--bg)); --hover: transparent; --tint: color-mix(in srgb, var(--accent) 10%, var(--bg)); --active: var(--tint); --bubble: color-mix(in srgb, var(--accent) 7%, var(--bg));
     }
-  :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .collab-item, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.btn):not(.more-face):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
+  :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.btn):not(.more-face):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *):hover { border-color: var(--field-hover); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
   /* boxes that were only an outline: the side colour, rounded */
-  :root[data-skin] :is(.fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .collab-item, .collab-decide, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
+  :root[data-skin] :is(.fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
   /* the cards that ask something of you or warn keep their colour under a look (2026-12-01: the line above made an approval,
      an error, a stopped step and a question waiting for you as white as any other card) */
   :root[data-skin] .card:is(.perm, .denied, .ask.pending) { background-color: var(--amber-soft); }
@@ -2249,8 +2237,6 @@
     :root[data-skin] .war .bars { height: 140px; gap: 3px; }
   }
   /* a phone: places to press at a finger's size, a menu no wider than the screen */
-  @media (pointer: coarse) {
-  }
 
   :root[data-skin] { --glow: color-mix(in srgb, var(--accent) 30%, transparent); }
 
@@ -2332,91 +2318,22 @@
   :root[data-skin] .pt-head .pt-sub { margin: 8px 0 0; font-size: var(--fs-md); color: var(--dim); }
   @media (max-width: 600px) { :root[data-skin] .pt-head .pt-title { font-size: var(--fs-2xl); } }
   :root[data-skin] .war > .pt-head { padding-top: 16px; }   /* 戰情室's column has less room on top than the others */
-  /* pages with a list beside them (設定, 合作): the heading over both columns */
-  :root[data-skin] :is(.set-scroll, .cb-scroll).pt-on > .pt-head { box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto 8px; padding: 24px 20px 0; }
-  :root[data-skin] .cb-scroll.pt-on > .pt-head { max-width: 820px; padding-left: 16px; padding-right: 16px; }
-  :root[data-skin] :is(.set-scroll, .cb-scroll).wide.pt-on > .pt-head { grid-column: 1 / -1; max-width: none; margin: 0 0 32px; padding: 24px 0 0; }
+  /* 設定, with a list beside it: the heading over both columns */
+  :root[data-skin] .set-scroll.pt-on > .pt-head { box-sizing: border-box; width: 100%; max-width: 720px; margin: 0 auto 8px; padding: 24px 20px 0; }
+  :root[data-skin] .set-scroll.wide.pt-on > .pt-head { grid-column: 1 / -1; max-width: none; margin: 0 0 32px; padding: 24px 0 0; }
   :root[data-skin] .set-scroll.wide.pt-on > :is(.set-side, .pane) { grid-row: 2; }
-  :root[data-skin] .set-scroll.pt-on > .pane, :root[data-skin] .cb-scroll.pt-on > .pane { padding-top: 0 !important; }
-  :root[data-skin] .set-scroll.wide.pt-on > .set-side, :root[data-skin] .cb-scroll.pt-on > .cb-side { padding-top: 0; }
-  :root[data-skin] .pt-on > .set-side, :root[data-skin] .pt-on > .cb-side { top: 64px; }
+  :root[data-skin] .set-scroll.pt-on > .pane { padding-top: 0 !important; }
+  :root[data-skin] .set-scroll.wide.pt-on > .set-side { padding-top: 0; }
+  :root[data-skin] .pt-on > .set-side { top: 64px; }
   /* 辦公室's search and filters, held under the bar once scrolled: white like the bar, the one edge under them */
   :root[data-skin] .pt-on .of-sticky { top: calc(var(--hbar, 56px) - 1px); }   /* right under the small title, whatever its height (a phone's is 39) */
   :root[data-skin] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { box-shadow: none; }
-  /* collaborations, look A: a list on the left (＋ 新增合作 over it), the chosen one or the form on the right; wide, the list is always there, so no ← back to it */
-  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { :root[data-skin] .cb-scroll.wide > .pt-head .pt-back, :root[data-skin] .main:has(> .scroll.cb-scroll.wide) > .head .back { display: none; } }
-  :root[data-skin] .cb-scroll.wide { display: grid; grid-template-columns: 260px minmax(0, 820px); justify-content: center; column-gap: 32px; align-items: start; }
-  :root[data-skin] .cb-scroll.wide > .pane { margin: 0; width: auto; min-width: 0; }
-  :root[data-skin] .cb-side { display: flex; flex-direction: column; gap: 2px; padding: 24px 0; }
-  :root[data-skin] .cb-scroll.wide > .cb-side { position: sticky; top: calc(var(--hbar, 0px) + 12px); }
-  :root[data-skin] .cb-scroll:not(.wide) > .cb-side { max-width: 820px; margin: 0 auto; padding: 20px 16px; box-sizing: border-box; width: 100%; }
-  :root[data-skin] .cb-scroll:not(.wide):not(.cb-open) > .pane { display: none; }
-  :root[data-skin] .cb-scroll:not(.wide).cb-open > .cb-side { display: none; }
-  :root[data-skin] .cb-scroll .collab-new.cw { margin-top: 0; }
-  :root[data-skin] .cb-item.on { color: var(--accent); }
-  :root[data-skin] .cb-item.on::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: var(--r-s); background: var(--fill-accent); }
-  :root[data-skin] .cb-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; box-sizing: border-box; padding: 8px 12px 8px 14px; border: 0; border-radius: var(--r-m); background: none; font: inherit; font-size: var(--fs-md); color: var(--ink); text-align: left; cursor: pointer; }
-  :root[data-skin] .cb-item .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-run); }
-  :root[data-skin] .cb-item.ended .dot { background: var(--dot-idle); }
-  :root[data-skin] .cb-item.ended .g { color: var(--dim); }
-  :root[data-skin] .cb-item .g { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  :root[data-skin] .cb-item.on .g { font-weight: 600; color: var(--accent); }
-  :root[data-skin] .cb-warn { flex: none; font-size: var(--fs-sm); color: var(--amber); }
-  :root[data-skin] .cb-fold { border: 0; background: none; font: inherit; text-align: left; cursor: pointer; padding: 0; }
-  :root[data-skin] .cb-group { display: flex; flex-direction: column; gap: 2px; }
-  :root[data-skin] .cb-scroll .pane.cb-one { margin-top: 24px; margin-bottom: 32px; padding: 24px 28px 28px !important; border-radius: var(--r-l); background: var(--bg); box-shadow: var(--sh-card); box-sizing: border-box; }
-  :root[data-skin] .pane.cb-one h2 { margin: 24px 0 10px; font-size: var(--fs-lg); font-weight: 650; }
-  :root[data-skin] .cb-one .collab-goal { margin: 0 0 6px; font-size: var(--fs-xl); font-weight: 650; line-height: 1.4; color: var(--ink); }
-  @media (max-width: 600px) { :root[data-skin] .cb-scroll .pane.cb-one { margin: 16px; padding: 18px 16px 22px !important; } }
-  :root[data-skin] .cb-scroll:not(.wide) .cb-item.on::before { display: none; }
-  :root[data-skin] .cb-side > .cb-add { align-self: flex-start; margin: 0 0 8px; }
-  .pt-acts > .cb-add, .main > .head > .cb-add { order: 9; }   /* the main button at the right end of the title row */
-  :root[data-skin] .cb-h { margin: 18px 14px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--faint); }
-  :root[data-skin] .cb-none { margin: 8px 14px; font-size: var(--fs-sm); color: var(--dim); }
-  /* collab form as steps (look A): each member a card coloured by its folder, like a department */
-  :root[data-skin] .collab-new.cw { margin-top: 32px; border-top: 0; padding: 24px 28px 22px; border-radius: var(--r-l); background: var(--bg); box-shadow: var(--sh-card); }
-  :root[data-skin] .cw > h2 { margin: 0 0 18px; }
-  :root[data-skin] .cw-steps { list-style: none; margin: 0 0 26px; padding: 0; display: flex; align-items: center; gap: 10px; }
-  :root[data-skin] .cw-steps li { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  :root[data-skin] .cw-steps li + li::before { content: ""; flex: none; width: 36px; height: 2px; border-radius: var(--r-s); background: var(--tint); }
-  :root[data-skin] .cw-step { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 2px; border: 0; background: none; font: inherit; font-size: var(--fs-md); color: var(--faint); cursor: pointer; }
-  :root[data-skin] .cw-step .n { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: var(--fs-sm); font-weight: 700; background: var(--tint); color: var(--accent); transition: background .2s, color .2s; }
-  :root[data-skin] .cw-step .l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  :root[data-skin] .cw-step.on { color: var(--ink); font-weight: 600; }
-  :root[data-skin] .cw-step.on .n, :root[data-skin] .cw-step.done .n { background: var(--accent); color: var(--accent-ink, #fff); }
-  :root[data-skin] .cw-step.done { color: var(--dim); }
-  :root[data-skin] .cw-panel[hidden] { display: none; }
-  :root[data-skin] .cw-panel { animation: cwIn .22s ease-out; }
-  @keyframes cwIn { from { opacity: 0; transform: translateY(6px); } }
-  @media (prefers-reduced-motion: reduce) { :root[data-skin] .cw-panel { animation: none; } }
-  :root[data-skin] .cw-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-  :root[data-skin] .cw-head h3 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
   :root[data-skin] .cw-sub { margin: 3px 0 0; font-size: var(--fs-sm); color: var(--dim); }
-  :root[data-skin] .cw textarea:not(.grow) { min-height: 104px; box-sizing: border-box; }
   :root[data-skin] .cw-ava { flex: none; width: 38px; height: 38px; border-radius: var(--r-m); display: grid; place-items: center; font-size: var(--fs-md); font-weight: 700; letter-spacing: .02em; background: oklch(0.7 0.1 var(--hue, 220) / .16); color: oklch(var(--ava-l, 0.36) 0.09 var(--hue, 220)); }   /* (--ava-l: the look's, 7:1 at every hue) */
   :root[data-skin]:where([data-scheme="dark"]) .cw-ava { color: oklch(var(--ava-l, 0.9) 0.09 var(--hue, 220)); background: oklch(0.6 0.1 var(--hue, 220) / .22); }
-  :root[data-skin] .cw-who { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; }
-  :root[data-skin] .cw-who .t, :root[data-skin] .cw-who .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  :root[data-skin] .cw-who .t { font-weight: 600; } :root[data-skin] .cw-who .m { font-size: var(--fs-xs); color: var(--dim); }
   :root[data-skin] .cw-rm { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--r-m); background: var(--fill); font-size: var(--fs-xl); line-height: 1; color: var(--dim); cursor: pointer; }
   :root[data-skin] .cw-rm:hover { color: var(--red, #c43); }
-  :root[data-skin] .cw-add { flex: none; }
-  :root[data-skin] .cw-team { display: flex; flex-direction: column; }
-  :root[data-skin] .cw-team { gap: 10px; }
-  :root[data-skin] .cw-sect { padding: 4px 0 6px; border-radius: var(--r-m); background: oklch(0.65 0.1 var(--hue) / .07); }
-  :root[data-skin] .cw-grp { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: var(--fs-sm); font-weight: 650; }
-  :root[data-skin] .cw-sect > .cw-row { margin: 0 6px 0 30px; }
-  :root[data-skin] .cw-grp .dot { width: 9px; height: 9px; border-radius: 50%; background: hsl(var(--hue) 62% 52%); }
-  :root[data-skin] .cw-grp .c { font-weight: 400; color: var(--dim); }
-  :root[data-skin] .cw-bulk { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 0 0 4px; padding: 4px 12px; border-radius: var(--r-m); }
-  :root[data-skin] .cw-bulk > * { white-space: nowrap; flex: none; }
-  :root[data-skin] .cw-bulk .n { font-size: var(--fs-sm); font-weight: 600; color: var(--accent); margin-right: auto; }
-  :root[data-skin] .cw-all { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--dim); cursor: pointer; }
   :root[data-skin] .cw-tick { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  :root[data-skin] .cw-row { display: grid; grid-template-columns: 18px 32px minmax(0, 1fr) 150px minmax(0, 1.2fr) auto; padding-left: 8px !important; align-items: center; gap: 10px; padding: 6px 4px; border-radius: var(--r-m); animation: cwIn .2s ease-out; }
-  :root[data-skin] .cw-row .cw-ava { width: 32px; height: 32px; border-radius: var(--r-m); font-size: var(--fs-xs); }
-  :root[data-skin] .cw-row :is(input, textarea) { width: 100%; min-width: 0; box-sizing: border-box; font-family: inherit; }
-  :root[data-skin] .cw-row .cw-who { min-width: 0; }
   :root[data-skin] .cw-dlg { width: min(560px, calc(100vw / var(--zv, var(--z, 1)) - 32px)); max-height: min(640px, calc(100vh / var(--zv, var(--z, 1)) - 64px)); padding: 0; border: 0; border-radius: var(--r-l); background: var(--bg); color: var(--ink); box-shadow: var(--sh-pop); }
   :root[data-skin] .cw-dlg[open] { display: flex; flex-direction: column; animation: cwPop .18s ease-out; }
   :root[data-skin] .cw-dlg::backdrop { background: rgba(15, 18, 25, .38); }
@@ -2424,7 +2341,6 @@
   :root[data-skin] .cw-dlg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 20px 12px; }
   :root[data-skin] .cw-dlg-head h3 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
   :root[data-skin] .cw-dlg > input { margin: 0 20px; font-family: inherit; }
-  :root[data-skin] .cw-dlg .cw-list { flex: 1; min-height: 0; max-height: none; margin: 10px 0 0; padding: 0 12px; }
   /* a group's window: no blur, so the shared mic can stand in it (a blurred box holds what is fixed in it) */
   :root[data-skin] .cw-dlg.grp-dlg { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; animation: none; width: min(440px, calc(100vw / var(--zv, var(--z, 1)) - 32px)); }
   .grp-dlg .grp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 20px 0; display: flex; flex-direction: column; gap: 8px; } .grp-dlg .grp-body > input { width: 100%; box-sizing: border-box; font-family: inherit; }
@@ -2435,32 +2351,9 @@
   .grp-dlg .grp-err { margin: 0; color: var(--red); font-size: var(--fs-sm); } .grp-dlg .cw-dlg-foot { gap: 8px; }
   @media (pointer: coarse) { .grp-dlg .grp-row { min-height: 44px; } }
   :root[data-skin] .cw-dlg-foot { display: flex; justify-content: flex-end; padding: 12px 20px 18px; }
-  :root[data-skin] .cw-none { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 72px; border-radius: var(--r-m); border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, transparent); background: var(--btn); font: inherit; font-weight: 600; color: var(--btn-ink); cursor: pointer; }
-  :root[data-skin] .cw-none .p { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--tint); font-size: var(--fs-lg); }
-  @media (prefers-reduced-motion: reduce) { :root[data-skin] :is(.cw-dlg[open], .cw-row, .wait-choice) { animation: none; } :root[data-skin] .main > .head.pt-a, :root[data-skin] .main > .head.pt-a * { transition: none; } }
-  :root[data-skin] .cw-list { margin-top: 8px; max-height: 330px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
-  :root[data-skin] .cw-opt { display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; min-height: 48px; padding: 6px 8px; border: 0; border-radius: var(--r-m); background: none; font: inherit; color: var(--ink); cursor: pointer; }
-  :root[data-skin] .cw-opt .cw-ava { width: 32px; height: 32px; border-radius: var(--r-m); font-size: var(--fs-xs); }
-  :root[data-skin] .cw-empty { margin: 8px; font-size: var(--fs-sm); color: var(--dim); }
-  :root[data-skin] .cw-sum { display: grid; gap: 12px; margin-bottom: 6px; padding: 16px; border-radius: var(--r-l); background: var(--tint); }
-  :root[data-skin] .cw-sum .g { font-weight: 600; overflow-wrap: anywhere; }
-  :root[data-skin] .cw-roles { display: flex; flex-wrap: wrap; gap: 8px 16px; }
-  :root[data-skin] .cw-role { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); min-width: 0; }
-  :root[data-skin] .cw-role .cw-ava { width: 26px; height: 26px; border-radius: var(--r-m); font-size: var(--fs-xs); }
-  :root[data-skin] .cw .cp-line { flex-wrap: nowrap; align-items: flex-start; gap: 8px; } :root[data-skin] .cw .cp-line input { flex: none; margin-top: 3px; } :root[data-skin] .cw .cp-line label { min-width: 0; }
-  :root[data-skin] .cw-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
-  :root[data-skin] .cw-foot .back { margin-right: auto; }
-  :root[data-skin] .cw-foot [hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) { :root[data-skin] :is(.cw-dlg[open], .wait-choice) { animation: none; } :root[data-skin] .main > .head.pt-a, :root[data-skin] .main > .head.pt-a * { transition: none; } }
   @media (max-width: 600px) {
-    :root[data-skin] .collab-new.cw { padding: 18px 16px; border-radius: var(--r-l); }
-    :root[data-skin] .cw-steps { gap: 6px; } :root[data-skin] .cw-steps li { gap: 6px; } :root[data-skin] .cw-steps li + li::before { width: 14px; }
-    :root[data-skin] .cw-step { font-size: var(--fs-sm); gap: 6px; }
-    :root[data-skin] .cw-dlg { width: calc(100vw / var(--zv, var(--z, 1))); max-width: none; max-height: calc(85vh / var(--zv, var(--z, 1))); margin: auto 0 0; border-radius: var(--r-l) 0 0; }
-    :root[data-skin] .cw-sect > .cw-row { margin: 0 4px 0 16px; }
-    :root[data-skin] .cw-bulk { gap: 6px; padding: 4px 6px; } :root[data-skin] .cw-bulk .btn { padding-left: 10px; padding-right: 10px; } :root[data-skin] .cw-bulk.on .cw-all span { display: none; }
-    :root[data-skin] .cw-row { grid-template-columns: 18px 32px minmax(0, 1fr) minmax(0, 1fr) auto; grid-template-areas: "s a w w x" ". r r d d"; row-gap: 6px; padding: 8px 0; }
-    :root[data-skin] .cw-row > .cw-tick { grid-area: s; } :root[data-skin] .cw-row > .cw-ava { grid-area: a; } :root[data-skin] .cw-row > .cw-who { grid-area: w; } :root[data-skin] .cw-row > .rm-x { grid-area: x; }
-    :root[data-skin] .cw-row > input { grid-area: r; } :root[data-skin] .cw-row > textarea { grid-area: d; }
+    :root[data-skin] :is(.cw-dlg, .cw-dlg.grp-dlg, .cw-dlg.pth-dlg) { width: calc(100vw / var(--zv, var(--z, 1))); max-width: none; max-height: calc(85vh / var(--zv, var(--z, 1))); margin: auto 0 0; border-radius: var(--r-l) 0 0; }
   }
   :root[data-skin] .room-head { flex-wrap: wrap; align-items: center; row-gap: 6px; padding: 12px 12px 10px 14px; }
   :root[data-skin] .room-head b { flex: 1 1 calc(100% - 72px); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-lg); }
@@ -2560,7 +2453,7 @@
      a wide window keeps the page at most 1180 wide, held to the left of that column; forms stay at a readable width */
   :root[data-skin] .scroll.pt-on { --gut: max(32px, calc((100% - 1180px) / 2)); box-sizing: border-box; padding-left: var(--gut); padding-right: var(--gut); }
   @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .scroll.pt-on { --gut: 16px; } }
-  :root[data-skin] .scroll.pt-on > :is(.pane:not(.cb-one), .war, .col) { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
+  :root[data-skin] .scroll.pt-on > :is(.pane, .war, .col) { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
   @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { :root[data-skin] .scroll:is(.pt-on, :has(> .home-pane))::after { content: ""; display: block; height: 48px; } }
   /* a narrow page (one thread, a form) sits in the middle of a wide window, not against its left edge (asked 2026-11-25: 太空) */
   :root[data-skin] .scroll.pt-on:not(.wide) > .pane.pt-narrow { max-width: 780px !important; margin-left: auto !important; margin-right: auto !important; }
@@ -2596,10 +2489,9 @@
   @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .scroll:has(> .home-pane) { --gut: 16px; } }
   :root[data-skin] .scroll > .pane.home-pane { max-width: 780px; margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
   :root[data-skin] .scroll.pt-on > .war > .pt-head, :root[data-skin] .scroll.pt-on > .pane > .pt-head { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
-  :root[data-skin] :is(.set-scroll, .cb-scroll).pt-on > .pt-head { max-width: none; margin: 0 0 32px; padding: 24px 0 0; }
-  :root[data-skin] :is(.set-scroll, .cb-scroll).wide.pt-on { justify-content: start; align-content: start; }
-  :root[data-skin] :is(.set-scroll, .cb-scroll):not(.wide).pt-on > :is(.pane, .cb-side) { max-width: 780px !important; }
-  :root[data-skin] .cb-scroll:not(.wide).pt-on > .cb-side { margin: 0; padding-left: 0; padding-right: 0; }
+  :root[data-skin] .set-scroll.pt-on > .pt-head { max-width: none; margin: 0 0 32px; padding: 24px 0 0; }
+  :root[data-skin] .set-scroll.wide.pt-on { justify-content: start; align-content: start; }
+  :root[data-skin] .set-scroll:not(.wide).pt-on > .pane { max-width: 780px !important; }
   :root[data-skin] .set-scroll:not(.wide).pt-on > .set-jump { margin-left: calc(-1 * var(--gut)); margin-right: calc(-1 * var(--gut)); padding-left: var(--gut); padding-right: var(--gut); }
 
   /* ── look A, the plugins page (the sample of the one system, 2026-11-24): white cards with a faint shadow and no grey;
@@ -3193,7 +3085,6 @@
       <button class="item" id="warBtn" type="button"><span class="dot" id="warDot"></span><span class="t">戰情室</span><span class="m" id="warSub">每月用量與費用</span></button>
       <button class="item" id="officeBtn" type="button"><span class="dot" id="officeDot"></span><span class="t">辦公室</span><span class="m" id="officeSub">每個資料夾一間：開著的、沒開著的</span></button>
       <button class="item" id="plugBtn" type="button"><span class="dot" id="plugDot"></span><span class="t">外掛</span><span class="m" id="plugSub">goal2、harness、版本、git…</span></button>
-      <button class="item" id="collabBtn" type="button"><span class="dot" id="collabDot"></span><span class="t">合作</span><span class="m" id="collabSub">幾個 session 一起完成一個目標</span></button>
       <button class="item" id="schedBtn" type="button"><span class="dot" id="schedDot"></span><span class="t">排程</span><span class="m" id="schedSub">到點自動做一件事</span></button>
 
       <button class="item" id="inboxBtn" type="button"><span class="dot" id="inboxDot"></span><span class="t">收件</span><span class="m" id="inboxSub">Gmail、Slack、Teams 收到的訊息</span></button>
@@ -3737,7 +3628,7 @@ if (REMOTE) for (const kind of ['click', 'auxclick']) document.addEventListener(
 }, true);
 // the board's port on its computer: said by the board (features.port); an older board: the address's, or the usual one
 // the board's own pages by their address (goPlace)
-const PLACES = /^(war|settings|inbox|past|office|sched|collab|collab-\d+|plugins|notices|new|welcome|list)$/;
+const PLACES = /^(war|settings|inbox|past|office|sched|plugins|notices|new|welcome|list)$/;
 const BOARD_PORT = () => Number(features && features.port) || Number(location.port) || 4317;
 // An app on a phone opened from the http address (asked 2026-11-28: a white page when the VPN is off, "that is your
 // problem"): only an https page keeps the page that says the board cannot be reached, and gets notifications. Said at
@@ -4502,7 +4393,7 @@ ldWhile($('main')); ldWhile($('list'), '讀取對話清單中…');   // until t
 /* ── sidebar ── */
 // The places (戰情室 … 設定) in the order you put them (asked 2026-11-23): dragged, or Alt+up / down on
 // one. The setting navOrder; a place not in it keeps its usual place after those that are.
-const NAV = [['war', 'warBtn'], ['office', 'officeBtn'], ['plugins', 'plugBtn'], ['collab', 'collabBtn'], ['sched', 'schedBtn'], ['inbox', 'inboxBtn'], ['settings', 'setBtn'], ['tour', 'tourBtn']];
+const NAV = [['war', 'warBtn'], ['office', 'officeBtn'], ['plugins', 'plugBtn'], ['sched', 'schedBtn'], ['inbox', 'inboxBtn'], ['settings', 'setBtn'], ['tour', 'tourBtn']];
 let navDrag = '';
 function navSorted() { const o = prefs().navOrder || []; const at = (k) => { const i = o.indexOf(k); return i < 0 ? 100 + NAV.findIndex((n) => n[0] === k) : i; }; return NAV.map((n) => n[0]).sort((a, b) => at(a) - at(b)); }
 function navApply() {
@@ -4744,7 +4635,6 @@ function drawList() {
   $('inboxBtn').classList.toggle('active', view === 'inbox');
   $('officeBtn').classList.toggle('active', view === 'office');
   $('schedBtn').classList.toggle('active', view === 'sched');
-  $('collabBtn').classList.toggle('active', view === 'collab');
   $('plugBtn').classList.toggle('active', view === 'plugins');
   $('tourBtn').classList.toggle('active', view === 'tour');
   $('plugBtn').hidden = true;   // 2026-11-17: no longer in the left column - a page to look at sped nothing up; reached from the settings
@@ -5487,7 +5377,8 @@ function drawHomeDaily() {
   const kit = addKit('加入圖片或檔案'), imgPick = picInput(), filePick = fileInput();
   for (const i of [imgPick, filePick]) i.addEventListener('change', () => { const fs = [...i.files]; i.value = ''; homeAdd(fs); });
   kit.menu.append(kit.item('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
-    kit.item('file', '上傳檔案', 'PDF、Word、Excel…（' + provWord(homeProv()) + ' 照路徑讀，30 天後自動刪）', () => filePick.click()));
+    kit.item('file', '上傳檔案', 'PDF、Word、Excel…（' + provWord(homeProv()) + ' 照路徑讀，30 天後自動刪）', () => filePick.click()),
+    kit.item('at', '找別的對話', '請它去問或交代另一個對話；在框裡打 @ 也一樣', () => homeAt2.start()));
   if (!onTouch()) kit.menu.append(el('div', 'am-tip', keyWord('也可以在輸入框按 Ctrl+V 貼上截圖，或把圖檔、檔案拖進來')));
   ta.addEventListener('paste', (e) => {
     const cd = e.clipboardData, pics = [...((cd && cd.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
@@ -5544,7 +5435,7 @@ function drawHomeDaily() {
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (go.disabled) start(); else go.click(); } });
   const row = el('div', 'home-row'); row.append(kit.btn, chip, go);
   box.append(strip, ta, row, imgPick, filePick);
-  const wrap = el('div', 'home-wrap'); wrap.append(kit.menu, box);   // (the menu beside the box, not in it: no glass on glass)
+  const wrap = el('div', 'home-wrap'); wrap.append(kit.menu, box); const homeAt2 = mentions(ta, wrap, null);   // (the menu beside the box, not in it: no glass on glass)
   box.addEventListener('dragover', (e) => { if (draggingFiles(e)) box.classList.add('drop'); });
   for (const k of ['dragleave', 'drop']) box.addEventListener(k, () => box.classList.remove('drop'));
   // what this computer still lacks to run it (lib/setup.js), only when something is missing
@@ -5592,7 +5483,7 @@ function drawHome(x) {
 // 上一步/下一步 stay on one row across chapters, disabled only at the two ends of the whole sequence. Esc: layer 1
 // closes (with the hint bar), a chapter goes back to the catalog. Shown by itself once, to a newcomer on the home page.
 const TOUR_SEEN = 'sb.tour', TOUR_CH_SEEN = 'sb.tourChapters';
-let tour = null, tourWait = 0, tourDone = false, tourNav = false, tourNavUntil = 0, tourGoSeq = 0;   // the tour open: { place, end }; a start waiting; ended on this page; the tour itself is switching pages (setPlace must not end it - tourNav for the press itself, tourNavUntil for what that switch finishes asynchronously: a collaboration opened after its list loads, a thread after its rows; review 2026-12-17: jumping to step 44 closed the tour)
+let tour = null, tourWait = 0, tourDone = false, tourNav = false, tourNavUntil = 0, tourGoSeq = 0;   // the tour open: { place, end }; a start waiting; ended on this page; the tour itself is switching pages (setPlace must not end it - tourNav for the press itself, tourNavUntil for what that switch finishes asynchronously: a thread opened after its rows load; review 2026-12-17: jumping to step 44 closed the tour)
 const tourNavWrap = (fn) => { tourNav = true; tourNavUntil = Date.now() + 6000; try { return fn(); } finally { tourNav = false; } };
 const tourSeenCh = () => { try { return new Set(JSON.parse(localStorage.getItem(TOUR_CH_SEEN) || '[]')); } catch (e) { return new Set(); } };
 const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStorage.setItem(TOUR_CH_SEEN, JSON.stringify([...s])); } catch (e) {} };
@@ -5601,7 +5492,7 @@ const TOUR_LAYER1=[
 ["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
 ["term", "home", "", "終端機開的對話，也能搬進來看", "在終端機開的對話這裡看得到：可以先唯讀看它在做什麼、把它切到最前，或整段搬到看板接著聊；看板對話也能移回終端機。同一個對話不會兩邊同時跑。", "左欄 · 標著「終端機」的那列"],
 ["folder", "home", "", "不只 Claude，五家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot、Gemini 或 Antigravity，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key，個人的 Google 帳號用 Antigravity。換家的時候，你的 agents、commands、hooks、MCP 和 CLAUDE.md 會轉成對方看得懂的格式（Antigravity 還不會轉）。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
-["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／＋ 合作／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
+["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
 ["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot、Gemini、Antigravity 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
 ["war-kpi", "war", "", "用量花在哪，戰情室一頁看清", "這個月用了多少、換算成 API 費用是多少、哪個專案和模型用最多，還有每個帳號各用了多少，都在戰情室。", "「戰情室」頁最上面 · 想深入看「戰情室」"],
 ["inbox-rows", "inbox", "", "信和訊息，先收進「收件」判讀", "Gmail、Slack、Teams 收到的訊息，看板先判讀哪些要你處理、分派標上資料夾；要處理時你自己按「帶整封信開新對話」，信引用在輸入框上方，不會自動送出。這個入口預設關，開啟後才出現在左欄。", "收件頁的訊息清單（入口開啟後才出現在左欄）· 想深入看「收件」"]];
@@ -5646,12 +5537,12 @@ const TOUR_CHAPTERS=[
 ["inbox-rows", "inbox", "", "分派只是標上資料夾", "路由比對到、或你自己指定資料夾，只是把這串訊息標成那個資料夾的事，不會自己開對話，也不會送出任何東西。判讀和分派都不會跳通知——左欄「收件」那列會寫幾件要你處理，要看就自己進來，看有效／無效／已完成那幾頁。", "收件頁清單裡標的資料夾"],
 ["thread-open", "thread", "", "要處理，自己按「帶整封信開新對話」", "點進一串訊息，按「帶整封信開新對話」（Slack／Teams 是先點選訊息，再按「帶選取的 N 則開新對話」），才會在分派的資料夾開新對話。信的內容引用在輸入框上方，不會自動送出——寫下你要它做的事，再自己送出。", "點進一串訊息後，上方的按鈕"],
 ["thread-done", "thread", "", "做完標成完成，沒有另外的總覽", "處理完回到這串按「標成完成」；對方再傳新訊息，它會自己回到未完成。開出來的對話就是一般對話，回到左欄跟其他對話排在一起看狀態；收件本身沒有另外的進度總覽，也不會因為有新訊息跳通知吵你。", "這串訊息上方的「標成完成」"]]],
-["schedule", "排程與合作", "到點自動做、多個對話一起完成目標", "約 2 分鐘",[
+["schedule", "排程與對話互傳", "到點自動做、請一個對話去找另一個", "約 2 分鐘",[
 ["sched-list", "sched", "", "排程：到點它自己做", "按右上「＋ 新增排程」把事情排好時間，到點看板會自動開對話去做，做完通知你。半夜跑、早上看結果也可以。", "排程頁的清單"],
 ["sched-row-quota", "sched", "", "額度用完，就排到重置後", "事情可以排到之後做：額度重置後、或每天固定時間，不用你守著等額度回來。", "排程頁裡那一筆"],
-["coop-form", "coop", "", "合作：多個對話一起做一件事", "在「開一個合作」寫共同目標、選成員，大目標就拆給幾個對話同時進行，各做各的部份，最後彙整，不用一個對話慢慢啃。", "合作頁「開一個合作」"],
-["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，Claude、Codex、Copilot、Gemini 成員都傳得到（Antigravity 成員還沒實測過）；你在旁邊看得到誰（哪一家）跟誰說了什麼、送到了沒，隨時插手。", "合作頁「它們之間的訊息」"],
-["list", "home", "", "誰在忙，一眼看清", "合作跑起來之後，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
+["at-mention", "chat", "", "打 @，請它去找別的對話", "在輸入框打 @，用標題找到另一個對話按一下，再寫要它去問什麼、交代什麼。送出後這個對話會自己去找對方，Claude、Codex、Copilot、Gemini、Antigravity 的對話都收得到；對方睡著了，看板會叫醒它，正在忙就先排隊。", "對話下方的輸入框"],
+["peer-thread", "chat", "", "兩邊說了什麼，一次看完", "對話之間的訊息會畫成「別的對話傳來」和「替你傳出去」的卡片。按卡片上的「完整往來」，兩邊說過的話照時間排在一起，每一則送到了沒也看得到。", "「別的對話傳來」卡片上的按鈕"],
+["list", "home", "", "誰在忙，一眼看清", "好幾個對話同時在跑時，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
 ["relay", "帳號與接力", "多帳號排成佇列，額度用完順順換下一個", "約 2 分鐘",[
 ["quota", "home", "", "先看現在用的是哪個帳號", "左下這張卡是目前帳號和額度。條子只看速度：用量超過時間比例變橘，超過 20 點變紅；期間前 10% 有寬限，用到 100% 一律紅。", "左下額度卡"],
 ["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex、Copilot、Gemini 和 Antigravity 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
@@ -5676,13 +5567,13 @@ const TOUR_CHAPTERS=[
 ["remote-sec", "settings", "", "手機連進來：用 Tailscale 開", "設定裡的「從另一台電腦操作」：打開「允許從 Tailscale 連進來」，只有你 Tailscale 帳號裡的裝置連得進來，連線全程加密。手機裝 Tailscale、用同一個帳號登入，再用「手機用這個網址」那個網址開看板、加入主畫面，就能收通知、用麥克風，離開電腦也接得上。", "設定 →「從另一台電腦操作」"],
 ["line-digest", "inbox", "", "LINE 小秘書與每天上班統整", "連上 LINE 後，你在 LINE 裡交代的事，小秘書會替你開對話去做，做完在 LINE 告訴你。「每天上班統整」在收件頁開關：上班時用 LINE 告訴你今天要做什麼、還有什麼沒做，送之前先核對你做了沒（預設週一到週五 09:30），也能按「現在送一次」。", "收件頁「每天上班統整」（收件開啟後才有）"]]]];
 const tourSegs = () => [TOUR_LAYER1, ...TOUR_CHAPTERS.map((c) => c[4])];
-const TOUR_PAGE_LABEL = { home: '首頁', chat: '對話畫面', war: '戰情室', office: '辦公室', inbox: '收件', thread: '收件裡的一串訊息', sched: '排程', coop: '合作', coopOne: '合作裡面', plugins: '外掛頁', settings: '設定' };
+const TOUR_PAGE_LABEL = { home: '首頁', chat: '對話畫面', war: '戰情室', office: '辦公室', inbox: '收件', thread: '收件裡的一串訊息', sched: '排程', plugins: '外掛頁', settings: '設定' };
 const TOUR_PEEK_LABEL = { 'file-md': '檔案預覽', 'file-mp4': '檔案預覽', changes: '「改了什麼」面板', fit: '外掛分析面板', claudemd: '「Claude 怎麼做事」面板' };
 // the small line before a move: what the next press does, when it changes page/panel/chapter (mockup nextHint)
 function tourNextHint(cur, next, nextChapter) {
   if (!next) return '';
   const cp = cur[1] || 'home', np = next[1] || 'home', parts = [];
-  if (np !== cp) parts.push(np === 'home' ? '接著回首頁' : np === 'thread' ? '接著點進一串訊息' : np === 'coopOne' ? '接著點進一個合作' : '接著到' + TOUR_PAGE_LABEL[np]);
+  if (np !== cp) parts.push(np === 'home' ? '接著回首頁' : np === 'thread' ? '接著點進一串訊息' : '接著到' + TOUR_PAGE_LABEL[np]);
   if (next[2] && TOUR_PEEK_LABEL[next[2]] !== TOUR_PEEK_LABEL[cur[2]]) parts.push((np !== cp ? '打開' : '接著打開') + TOUR_PEEK_LABEL[next[2]]);
   else if (!next[2] && cur[2] && np === cp) parts.push('接著關掉' + TOUR_PEEK_LABEL[cur[2]]);
   if (nextChapter && nextChapter !== TOUR_PAGE_LABEL[np]) parts.push('下一章「' + nextChapter + '」');
@@ -5769,8 +5660,8 @@ function tourTarget(step) {
     case 'thread-done': r = exact(tourText('#main .tb-row button', '標成完成')); if (!r) r = [main, false]; break;
     case 'sched-list': r = exact(first(tourQ('#main .sc-row'), tourQ('#main .pane'))); break;
     case 'sched-row-quota': r = exact(tourText('#main .sc-row', '額度')); if (!r) r = [main, false]; break;
-    case 'coop-form': r = exact(tourQ('#main .collab-new')); if (!r) r = [main, false]; break;
-    case 'coop-msgs': r = exact(first(tourText('#main h2', '它們之間的訊息'), tourQ('#main .collab-msg'))); if (!r) r = [main, false]; break;
+    case 'at-mention': r = exact(tourQ('#foot .composer')); if (!r) r = [first(tourQ('#foot'), main), false]; break;
+    case 'peer-thread': r = exact(tourQ('#col .peer-msg.in .pm-all')); if (!r) r = [tourQ('#col') || main, false, '這個對話還沒跟別的對話互傳過，亮的是卡片會出現的位置附近。']; break;
     case 'acct-portable': r = exact(first(tourText('#main .acct-more summary', '接力、換家和權限怎麼運作'), tourSection('帳號'))); break;
     case 'acct-hooks': r = exact(tourText('#main label.switch b', '轉過去的 hooks')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('帳號') || main, false]; if (!r) r = [main, false]; break;
     case 'sec': r = exact(first($('secBtn'))); if (!r) r = [first(tab('list'), $('list')) || main, false, '聲波按鈕現在不在畫面上：手機在「對話」分頁的最上面，左欄收起來時先展開。']; break;
@@ -5812,29 +5703,20 @@ function tourGo(step) {
     else if (page === 'inbox') { if (view !== 'inbox' || inboxOpen) drawInbox(); }
     else if (page === 'thread') { if (view !== 'inbox') drawInbox(); }
     else if (page === 'sched') { if (view !== 'sched') drawSched(); }
-    else if (page === 'coop') { if (view !== 'collab' || !document.querySelector('.collab-new')) drawCollab(null, true); }
-    else if (page === 'coopOne') { if (view !== 'collab') drawCollab(); }
     else if (page === 'plugins') { if (view !== 'plugins') drawPlugins(); }
     else if (page === 'settings') { if (view !== 'settings') drawSettings(); }
   });
-  // pages whose inside loads after the switch (a thread's rows, a collaboration's list): keep trying while this
+  // pages whose inside loads after the switch (a thread's rows): keep trying while this
   // step is current, each press wrapped as the tour's own move so setPlace does not end the tour (step 44/45)
-  if (page === 'thread' || page === 'coopOne') {
+  if (page === 'thread') {
     let tries = 0;
     const go = () => {
       if (!alive()) return;
       tourNavWrap(() => {
-        if (page === 'thread') {
-          if (inboxOpen) return;
-          const row = tourQ('#thrRows .thr');
-          if (row && row.dataset.threadId) drawThread(row.dataset.threadId, true);   // peek: unread stays unread
-          else if (row) row.click();
-        } else {
-          if (tourText('#main h2', '它們之間的訊息')) return;
-          const it = tourQ('#main .cb-item:not(.on), #main .collab-item') || tourQ('#main .cb-item');
-          if (it) it.click();
-          else if (view === 'collab' && document.querySelector('.collab-new')) drawCollab();
-        }
+        if (inboxOpen) return;
+        const row = tourQ('#thrRows .thr');
+        if (row && row.dataset.threadId) drawThread(row.dataset.threadId, true);   // peek: unread stays unread
+        else if (row) row.click();
       });
       if (tour) tour.place();
       if (++tries < 14) setTimeout(go, 400);
@@ -6329,19 +6211,18 @@ function drawSetup(box, items) {
 // A phone: a bar at the bottom of the pages reached from the menu (not in a conversation, which has its own box there).
 // Five (asked 2026-11-27): 戰情室, 辦公室, 新對話 in the middle (round, the main colour: the one thing the board is for),
 // 排程, 更多. 更多 is a sheet from the bottom, not a page (asked 2026-11-28: quicker to pick, and more will be added):
-// 收件 and 合作, which are work, then 設定 and 外掛, then the use bars. 辦公室 lists every conversation.
-const TAB_VIEWS = new Set(['home', 'office', 'list', 'inbox', 'settings', 'sched', 'collab', 'war', 'plugins', 'tour']);
+// 收件, which is work, then 設定 and 外掛, then the use bars. 辦公室 lists every conversation.
+const TAB_VIEWS = new Set(['home', 'office', 'list', 'inbox', 'settings', 'sched', 'war', 'plugins', 'tour']);
 const ICON_TAB = {
   war: '<path d="M4 19h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
   office: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   home: '<path d="M12 5v14M5 12h14"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
-  collab: '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.6.2 4.5 1.9 4.5 4.5"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const TAB_OF = { war: 'war', office: 'office', home: 'home', list: 'list', sched: 'more', collab: 'more', inbox: 'more', settings: 'more', plugins: 'more', tour: 'more' };
+const TAB_OF = { war: 'war', office: 'office', home: 'home', list: 'list', sched: 'more', inbox: 'more', settings: 'more', plugins: 'more', tour: 'more' };
 // (the side list's dot for a conversation waiting goes on 對話, where they are; 排程's on 更多 - 2026-11-30)
-const TAB_DOTS = { list: ['officeDot'], more: ['inboxDot', 'collabDot', 'schedDot'] };   // a dot on a tab while one of these says something wants you
+const TAB_DOTS = { list: ['officeDot'], more: ['inboxDot', 'schedDot'] };   // a dot on a tab while one of these says something wants you
 function syncTabbar() {
   let bar = $('tabbar');
   if (!bar) {
@@ -6419,7 +6300,7 @@ function openMoreSheet(btn) {
     return b;
   };
   menu.append(el('div', 'sheet-x sheet-title', '更多'));
-  menu.append(el('div', 'sheet-x more-g', '工作'), row('收件', $('inboxSub').textContent, yours('inboxDot'), drawInbox), row('合作', $('collabSub').textContent, yours('collabDot'), () => drawCollab()), row('排程', $('schedSub').textContent, yours('schedDot'), drawSched));
+  menu.append(el('div', 'sheet-x more-g', '工作'), row('收件', $('inboxSub').textContent, yours('inboxDot'), drawInbox), row('排程', $('schedSub').textContent, yours('schedDot'), drawSched));
   menu.append(el('div', 'sheet-x more-g', '設定'), row('設定', '字級、外觀、通知、自動隱藏', false, drawSettings), row('外掛', $('plugSub').textContent, false, drawPlugins));
   // the tour shows itself once, to a newcomer; again from here (2026-11-30: not in the settings, asked)
   menu.append(el('div', 'sheet-x more-g', '說明'), row('新手導覽', '一次亮一個地方，說它是做什麼的', false, () => drawTourCatalog()));
@@ -6558,7 +6439,7 @@ const foldKeep = (p, off) => { foldLive.add({ p, off });
   if (!foldWatch && typeof MutationObserver === 'function') { foldWatch = new MutationObserver((ms) => { if (ms.some((m) => m.removedNodes.length)) foldSweep(); });
     foldWatch.observe(document.documentElement, { childList: true, subtree: true }); } };
 function foldOne(p) {
-  if (p.dataset.fold || p.hidden || p.closest('.side, .msg, .thr, .bpop, .more-menu, label, button, .card, .collab-goal') || p.querySelector('input, select, textarea, button, a') || /^(讀不到|沒有|無法|看板程序|失敗|⚠)/.test(p.textContent.trim()) || /^pre/.test(getComputedStyle(p).whiteSpace)) return;
+  if (p.dataset.fold || p.hidden || p.closest('.side, .msg, .thr, .bpop, .more-menu, label, button, .card') || p.querySelector('input, select, textarea, button, a') || /^(讀不到|沒有|無法|看板程序|失敗|⚠)/.test(p.textContent.trim()) || /^pre/.test(getComputedStyle(p).whiteSpace)) return;
   p.dataset.fold = '1'; p.classList.add('help-fold');
   const b = el('button', 'help-more', '更多'); b.type = 'button'; b.setAttribute('aria-expanded', 'false'); b.hidden = true;
   // only when the line is really cut off (asked 2026-11-25: a 說明 that opens nothing): measured, again when the width changes;
@@ -6681,7 +6562,7 @@ function pageTitleA(head, into, up) {
   const move = () => { if (head.classList.contains('scrolled')) return; const f = document.activeElement; for (const x of [...head.children]) if (!x.matches('.back, .who, .pt-float')) acts.append(x); acts.hidden = !acts.children.length; if (f && acts.contains(f) && document.activeElement !== f) f.focus({ preventScroll: true }); };
   move(); new MutationObserver(move).observe(head, { childList: true });
   if (!sc) return;
-  // scrolled past: the page's own buttons are in the bar (they went out of reach with the heading - 儲存, 結束合作), back
+  // scrolled past: the page's own buttons are in the bar (they went out of reach with the heading - 儲存), back
   // beside the heading at the top
   const on = () => {
     sc.style.setProperty('--hbar', head.offsetHeight + 'px');
@@ -7490,7 +7371,7 @@ async function drawSettings() {
         ['登入', '加帳號就是登入：登入成功才會進佇列。加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好。Codex、Copilot、Gemini 和 Antigravity 沒登入的方案按「登入並加入」：Codex 和 Copilot 各給一組代碼到登入頁輸入（Copilot 用 GitHub 帳號；這台電腦已經登入過 GitHub 的話，Copilot 多半直接沿用，不用再登入），Gemini 是在 Google 登入頁拿一段代碼貼回來（登入後這台電腦的 Gemini CLI 會改用那個 Google 帳號），Antigravity 也是在 Google 登入頁拿一段代碼貼回來，個人的 Google 帳號也可以。用 API key 的方案不走帳號登入，那一列會寫怎麼把金鑰交給它。用的都是各家自己的登入，看板不經手密碼、金鑰和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini／Antigravity 也會用到同一份；看板在專案裡產生的檔案不會進 git）。Antigravity 有三點不同：MCP 不寫成檔案，只在看板開的對話裡交給它，終端機自己開的 Antigravity 用不到；settings 裡的環境變數與 model 也不寫成檔案，同樣只有看板開的對話有；專案的 hooks、MCP，和 settings 裡的環境變數與 model，只有那個資料夾在 Claude 按過「信任這個資料夾」才帶過去（settings 裡 permissions 的 deny／ask 不受影響，照樣擋）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini、Antigravity 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，Antigravity 照它自己的設定（它的授權卡只有「是」和「否」，沒有「之後不要再問」），四家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini、Antigravity 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，Antigravity 照它自己的設定（它的授權卡只有「是」和「否」，沒有「之後不要再問」），四家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -10060,498 +9941,7 @@ function schedWhen(s) {
   if (s.kind === 'monthly') { const ds = String(s.days).split(',').map(Number); const n = ds.filter((d) => d < 32); return '每月 ' + [n.length ? n.join('、') + ' 日' : '', ds.includes(32) ? '月底' : ''].filter(Boolean).join('、') + ' ' + s.at; }
   return '每隔 ' + s.everyHours + ' 小時';
 }
-// ── collaborations: two or more sessions on one goal (server: lib/collab.js) ──
-// The list, with a form to start one; preselect: a session to tick (the 「＋ 合作」 of a conversation).
-async function drawCollab(preselect, fresh) {   // fresh: the form asked for (＋ 新增合作)
-  view = 'collab'; active = null; closeStream(); setPlace('collab');
-  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex、Copilot、Gemini 都收得到；Antigravity 成員帶得上這個工具，但還沒實測過它傳不傳得出去），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
-  pageTitleA(head, pane.parentElement);
-  const wait = ldBox(); pane.append(wait);
-  let r; try { r = await api('/api/collabs'); } catch (e) { r = { ok: false, data: {} }; }
-  wait.remove();
-  if (view !== 'collab') return;
-  if (!r.ok) { pane.append(el('p', 'lead', '讀不到合作清單。')); return; }
-  const list = r.data.collabs || [];
-  const act = list.filter((c) => c.state === 'active');
-  $('collabSub').textContent = act.length ? act.length + ' 個進行中' : '幾個 session 一起完成一個目標';
-  // look A, wide: the page opens on the latest collaboration (one still going first); the form only when asked for,
-  // like 排程 (2026-11-25: 新增合作或排程為啥頁面行為不一樣)
-  if (layoutAll() && !preselect && !fresh && list.length && pane.parentElement.clientWidth >= 1000) {
-    const latest = (xs) => xs.reduce((a, c) => (Number(c.id) > Number(a.id) ? c : a));
-    return drawCollabOne((act.length ? latest(act) : latest(list)).id);
-  }
-  // starting one
-  const form = el('div', 'collab-new');
-  form.append(el('h2', '', '開一個合作'));
-  const goal = el('textarea'); goal.rows = 3; goal.style.width = '100%'; goal.placeholder = '共同目標，例如：ALPHA 與 BETA 對齊增量同步的規格，並完成雙方聯合測試'; goal.setAttribute('aria-label', '共同目標');
-  form.append(el('div', 'lab', '共同目標'), goal);
-  const memLab = el('div', 'lab'); form.append(memLab);
-  const cands = sessions.filter((s) => !s.headless && !s.notStarted && !s.programHidden);
-  // Chosen ones stay on top with what is written for them; the rest is searched and paged (2026-11-24: 一次列出全部要滾很久)
-  const rows = [];
-  const chosen = el('div', 'collab-pick'), tbl = el('div', 'collab-pick');
-  const mkRow = (s) => {
-    const row = el('div', 'cp-row');
-    const ck = el('input'); ck.type = 'checkbox'; ck.checked = s.sessionId === preselect; ck.setAttribute('aria-label', '加入：' + (s.title || s.sessionId));
-    const role = el('input'); role.placeholder = '角色，例如 ALPHA'; role.value = folderName(s.cwd); role.setAttribute('aria-label', '角色');
-    const does = growText('', '負責什麼', true); does.setAttribute('aria-label', '負責什麼');
-    const lab = el('div', 'cp-who'); lab.append(el('span', 't', s.title || s.sessionId.slice(0, 8)), el('span', 'm', folderName(s.cwd) + ' · ' + (s.owner === 'board' ? '看板對話' : '終端機') + (s.name ? ' · ' + s.name : '')));
-    row.append(ck, lab, role, does);
-    const x = { s, ck, role, does, row, hay: [s.title, folderName(s.cwd), s.cwd, s.name, s.sessionId].join('\n').toLowerCase() };
-    rows.push(x); return x;
-  };
-  for (const s of cands) mkRow(s);
-  const PER = 8; let at = 0;
-  const find = el('input'); find.type = 'search'; find.placeholder = '搜尋 session：標題、資料夾'; find.setAttribute('aria-label', '搜尋可以加入的 session');
-  const prev = el('button', 'btn', '上一頁'), next = el('button', 'btn', '下一頁'), where = el('span', 'cp-at'); prev.type = next.type = 'button'; where.setAttribute('role', 'status');
-  const bar = el('div', 'cp-find'); bar.append(find, where, prev, next);
-  const drawPick = () => {
-    const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const on = rows.filter((x) => x.ck.checked), rest = rows.filter((x) => !x.ck.checked), hit = rest.filter((x) => words.every((w) => x.hay.includes(w)));
-    const pages = Math.max(1, Math.ceil(hit.length / PER)); at = Math.max(0, Math.min(at, pages - 1));
-    memLab.textContent = '成員：已選 ' + on.length + ' 個' + (on.length < 2 ? '（要 2 個以上）' : '') + (on.length ? '。角色是其他成員怎麼稱呼它，負責什麼寫它那一半' : '');
-    for (const x of rows) x.row.classList.toggle('on', x.ck.checked);
-    chosen.replaceChildren(...on.map((x) => x.row)); chosen.hidden = !on.length;
-    tbl.replaceChildren(...hit.slice(at * PER, at * PER + PER).map((x) => x.row));
-    if (!cands.length) tbl.append(el('p', 'hint', '現在沒有可以加入的 session（背景執行的、還沒開始的不列）。'));
-    else if (!hit.length) tbl.append(el('p', 'hint', words.length ? '沒有符合「' + find.value.trim() + '」的 session。換個字，或清掉搜尋看全部 ' + rest.length + ' 個。' : '全部都選了。'));
-    where.textContent = hit.length ? '共 ' + hit.length + ' 個' + (pages > 1 ? '，第 ' + (at + 1) + '／' + pages + ' 頁' : '') : '';
-    prev.hidden = next.hidden = pages < 2; prev.disabled = !at; next.disabled = at >= pages - 1;
-  };
-  find.addEventListener('input', () => { at = 0; drawPick(); });
-  const turn = (d) => { const b = d < 0 ? prev : next; at += d; drawPick(); if (b.disabled) (d < 0 ? next : prev).focus(); };
-  prev.addEventListener('click', () => turn(-1)); next.addEventListener('click', () => turn(1));
-  // ticked: it moves up to the chosen ones (ticked off: back among the rest) - the keyboard goes on where it was, in whichever
-  // of the two it was (the search box, which opens a phone's keyboard, only when there is no row at all)
-  for (const x of rows) x.ck.addEventListener('change', () => {
-    const box = x.row.parentNode; if (!box) return drawPick();   // (not on the page of the list shown)
-    const i = [...box.children].indexOf(x.row); drawPick();
-    const n = [box, tbl, chosen].map((b) => b.children[Math.min(i, b.children.length - 1)]).find((r) => r && r.querySelector('input[type=checkbox]'));
-    (n ? n.querySelector('input[type=checkbox]') : find).focus({ preventScroll: true });
-  });
-  drawPick();
-  form.append(chosen, bar, tbl);
-  const folder = el('select'); folder.setAttribute('aria-label', '帳本放在哪個資料夾');
-  // A terminal session sends with Claude Code's own messaging, which holds a message between two permission modes; board
-  // conversations are written to by the board, whatever their modes (measured 2026-12-29: auto and bypass, both ways).
-  const termNote = el('div', 'hint collab-term', '⚠ 成員裡有終端機 session：它傳訊息給其他成員時，雙方的權限模式要一樣才送得到。它的模式看板改不了，請確認它和其他成員用同一種。');
-  termNote.setAttribute('role', 'status');
-  const fillFolders = () => {
-    termNote.hidden = !rows.some((x) => x.ck.checked && x.s.owner !== 'board');
-    const was = folder.value; folder.textContent = '';
-    const dirs = [...new Set(rows.filter((x) => x.ck.checked).map((x) => x.s.cwd))];
-    for (const d of dirs) { const o = el('option', '', d); o.value = d; folder.append(o); }
-    if (dirs.includes(was)) folder.value = was;
-  };
-  rows.forEach((x) => x.ck.addEventListener('change', fillFolders)); fillFolders();
-  // A new conversation as a member (asked 2026-12-08): only its folder is kept until 開始合作 - nothing is opened for a
-  // form left half filled; then it is opened there (/api/new), as a board conversation, and joins as the others do.
-  let freshN = 0;
-  const addFresh = (cwd) => {
-    const x = mkRow({ sessionId: 'new-' + (++freshN), cwd, title: '新對話', owner: 'board' });
-    x.fresh = true; x.hay = '新對話\n' + folderName(cwd).toLowerCase() + '\n' + cwd.toLowerCase();
-    x.ck.addEventListener('change', () => { drawPick(); fillFolders(); });
-    return x;
-  };
-  const freshFolders = () => [...new Set(sessions.filter((s) => s.cwd && !s.headless).sort((a, b) => (b.updatedAt || b.lastAt || 0) - (a.updatedAt || a.lastAt || 0)).map((s) => s.cwd))].slice(0, 30);
-  form.append(el('div', 'lab', '帳本放在（成員的資料夾之一，檔案是 .claude/collab/<編號>.md）'), folder);
-  const by = el('input'); by.type = 'checkbox'; by.checked = r.data.bypassDefault === true; by.id = 'collabBypass';
-  const byl = el('label', '', ' 看板對話改成「全部不問，直接做」（bypass）'); byl.htmlFor = 'collabBypass';
-  const go = el('button', 'btn primary', '開始合作'); go.type = 'button';
-  // 開始合作 in the page's own head, as every page's main button (2026-11-24: 別人的按鈕都在 fixed header): the form is under the list
-  const byLine = el('div', 'cp-line'); byLine.append(by, byl); head.append(go);
-  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '不勾也傳得到訊息：看板對話之間由看板轉送，權限模式不同也收得到。勾了，看板裡的成員改檔、跑指令都不再問你；Codex／Copilot／Gemini／Antigravity 對話也一樣，整台電腦放行（連網、資料夾外都不擋）。（Antigravity 用的是它自己的啟動參數，帶著它跑一整輪還沒實測過。）'), termNote);
-  form.append(byRow);
-  const msg = el('div', 'hint');
-  go.addEventListener('click', async () => {
-    let members = rows.filter((x) => x.ck.checked).map((x) => ({ sessionId: x.s.sessionId, role: x.role.value.trim(), does: x.does.value.trim() }));
-    const here = (x) => { x.scrollIntoView({ block: 'center' }); x.focus({ preventScroll: true }); };
-    if (!goal.value.trim()) { here(goal); return say('要寫共同目標', true); }
-    if (members.length < 2) { const st = form.querySelectorAll('.cw-step')[1]; if (st) st.click(); else here(find); return say('要加 2 位以上的成員', true); }
-    go.disabled = true; msg.textContent = '建立中：寫帳本、給每一位固定代號、送合作說明給每一位…'; msg.scrollIntoView({ block: 'nearest' });
-    // the new conversations picked: opened now, in their folders. Not made after all (one of them not opened, or the
-    // collaboration not made): those opened by this press are closed again and their rows are to be opened once more - so
-    // pressing again opens no second one, and none is left waiting for a collaboration it is not in (review 2026-12-08:
-    // kept instead, it was gone two minutes on - an empty conversation no page has open is let go, chat.js _reap)
-    const opened = [];
-    const undo = () => { for (const x of opened) { const sid = x.s.sessionId; x.s.sessionId = x.was; x.was = undefined; x.fresh = true; api('/api/close-empty', { sessionId: sid }).catch(() => {}); } };
-    for (const x of rows.filter((y) => y.ck.checked && y.fresh)) {
-      // (its answer lost - status 0 - though it was opened: not known here, so not closed; one nothing was sent in and no
-      // page has open is let go by the board two minutes on - chat.js _reap - so none is left. Review 2026-12-08)
-      let n; try { n = await api('/api/new', { cwd: x.s.cwd }); } catch (e) { n = { ok: false, data: { error: '看板沒有回應' } }; }
-      if (!n.ok) { undo(); go.disabled = false; msg.textContent = ''; return say('在「' + folderName(x.s.cwd) + '」開不了新對話：' + ((n.data && n.data.error) || ''), true); }
-      x.was = x.s.sessionId; x.s.sessionId = n.data.sessionId; x.fresh = false; opened.push(x);
-    }
-    members = rows.filter((x) => x.ck.checked).map((x) => ({ sessionId: x.s.sessionId, role: x.role.value.trim(), does: x.does.value.trim() }));
-    // what is sent, kept as sent: the form may be changed while the answer is awaited, and it is what the board's list
-    // is compared with if none comes (review 2026-12-08: the goal read again then, one made was taken for one not made)
-    const sent = { goal: goal.value.trim(), folder: folder.value, bypass: by.checked, members };
-    // none of them new: a collaboration of the same goal and members may be there already - its number, kept out of that
-    // comparison (one with a new conversation in it cannot be an earlier one: that conversation was opened just now)
-    let had = null;
-    // (waited for 3 seconds at most: the collaboration is not held back for it - not known, none is kept out)
-    if (!opened.length) { const stop = new AbortController(), t = setTimeout(() => stop.abort(), 3000); const r = await api('/api/collabs', undefined, stop.signal); clearTimeout(t); if (r.ok) had = new Set(((r.data && r.data.collabs) || []).map((k) => k.id)); }
-    let x; try { x = await api('/api/collab/create', sent); } catch (e) { x = { status: 0, ok: false, data: { error: '看板程序沒有回應' } }; }
-    // No answer at all (status 0: api() answers a network gone so, it never throws - review 2026-12-08): it may have been
-    // made. Asked of the board's list: made - as if answered; not made - undone as any failure; not known either - the rows
-    // back to be opened, but the new ones not closed (in it, if it was made), and said so.
-    if (!x.ok && x.status === 0) {
-      const want = sent.goal.slice(0, 2000), ids = sent.members.map((m) => m.sessionId).sort().join(' ');   // (the goal as the board keeps it: server.js createCollab)
-      let made; try { const r = await api('/api/collabs'); if (r.ok) made = ((r.data && r.data.collabs) || []).find((k) => k.state === 'active' && !(had && had.has(k.id)) && k.goal === want && (k.members || []).map((m) => m.sessionId).sort().join(' ') === ids) || false; } catch (e) {}
-      if (made) { go.disabled = false; collabDraft = null; say('合作 #' + made.id + ' 開始了'); return drawCollabOne(made.id); }
-      go.disabled = false; msg.textContent = '';
-      if (made === false) { undo(); return say('看板沒有回應，合作沒有建起來：再按一次「開始合作」', true); }
-      for (const y of opened) { y.s.sessionId = y.was; y.was = undefined; y.fresh = true; }
-      opened.length = 0;
-      return say('看板沒有回應：合作可能已經建好了，先看合作清單有沒有這個合作，沒有再按一次「開始合作」', true);
-    }
-    go.disabled = false;
-    if (!x.ok) { undo(); msg.textContent = ''; return say(x.data.error || '建不起來', true); }
-    say('合作 #' + x.data.id + ' 開始了');
-    collabDraft = null;
-    drawCollabOne(x.data.id, x.data.results);
-  });
-  form.append(msg);
-  // the ones there are (look A: on the left, see collabSide)
-  const A = layoutAll();
-  if (!A) {
-  const h = el('h2', '', '合作（' + list.length + '）'); h.style.marginTop = '32px';
-  pane.append(h);
-  if (!list.length) pane.append(el('p', 'hint', '還沒有合作。'));
-  }
-  for (const c of A ? [] : list) {
-    const b = el('button', 'collab-item'); b.type = 'button';
-    b.append(el('div', 't', '#' + c.id + '　' + c.goal.split('\n')[0].slice(0, 80)), el('div', 'm', (c.state === 'active' ? '進行中' : '已結束') + ' · ' + c.members.map((m) => m.role + (m.live ? '' : '（沒開著）')).join('、') + (c.modesAgree ? '' : ' · ⚠ 權限模式不一致')));
-    b.addEventListener('click', () => drawCollabOne(c.id));
-    pane.append(b);
-  }
-  pane.append(form);
-  if (A) {
-    // what was written before looking at a collaboration, back in its place
-    const d = collabDraft, full = !!(preselect && d && !d.members[preselect] && Object.keys(d.members).length >= COLLAB_MAX);
-    if (d) {
-      goal.value = d.goal;
-      for (const x of rows) { const m = d.members[x.s.sessionId]; if (m && !m.fresh) { x.ck.checked = true; x.role.value = m.role; x.does.value = m.does; } else if (full) x.ck.checked = false; }
-      for (const m of Object.values(d.members)) if (m.fresh) { const x = addFresh(m.fresh); x.ck.checked = true; x.role.value = m.role; x.does.value = m.does; }
-      drawPick(); fillFolders();
-      if ([...folder.options].some((o) => o.value === d.folder)) folder.value = d.folder;
-      by.checked = d.bypass;
-    }
-    if (full) say('上次填到一半的合作已經有 ' + COLLAB_MAX + ' 位（上限），這個對話沒有加進去：先移出一位', true);
-    else if (preselect && d && Object.keys(d.members).length) say('沿用上次填到一半的合作，並加入這個對話');
-    collabSteps({ form, goal, rows, folder, byRow, go, msg, draft: d, step: d && !preselect ? d.step : 0, addFresh, freshFolders });
-    collabSide(pane, list, 'new');
-    if (preselect || fresh || !list.length) pane.parentElement.classList.add('cb-open');   // none yet: the form at once, narrow too
-  }
-  if (preselect) goal.focus();
-}
-
-// Look A: the form as three steps (目標, 成員, 設定). The rows and their checkboxes stay the model, so 開始合作 reads them as before.
-function collabSteps(o) {
-  const { form, goal, rows, folder, byRow, go, msg } = o;
-  const byBox = byRow.querySelector('input[type=checkbox]');
-  // (a new conversation to open at 開始合作 is kept by its folder: its row is made again when the draft is - review 2026-12-08)
-  const save = () => { collabDraft = { goal: goal.value, step: at, folder: folder.value, bypass: byBox.checked, members: Object.fromEntries(picked().map((x) => [x.was || x.s.sessionId, Object.assign({ role: x.role.value, does: x.does.value }, x.fresh || x.was ? { fresh: x.s.cwd } : {})])) }; };   // (x.was: opened by a 開始合作 still under way - kept as one to open, should it be undone)
-  // kept once something was written or picked: a conversation that was merely brought along is not a draft
-  let touched = !!o.draft;
-  form.addEventListener('input', () => { touched = true; save(); }); form.addEventListener('change', () => { touched = true; save(); });
-  const title = form.querySelector('h2'), folderLab = folder.previousElementSibling;
-  form.classList.add('cw');
-  const hueOf = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
-  const ava = (x) => { const a = el('span', 'cw-ava', faceInitials(x.role.value.trim() || folderName(x.s.cwd))); a.style.setProperty('--hue', hueOf(folderName(x.s.cwd))); a.setAttribute('aria-hidden', 'true'); return a; };
-  const picked = () => rows.filter((x) => x.ck.checked);
-  const who = (x) => { const w = el('span', 'cw-who'); w.append(el('span', 't', x.s.title || x.s.sessionId.slice(0, 8)), el('span', 'm', folderName(x.s.cwd) + ' · ' + (x.fresh ? '開始合作時開新對話' : x.s.owner === 'board' ? '看板對話' : '終端機'))); return w; };
-  // the steps
-  const STEPS = ['共同目標', '小組成員', '設定'];
-  let at = 0;
-  const nav = el('ol', 'cw-steps'); nav.setAttribute('aria-label', '開合作的步驟');
-  const dots = STEPS.map((t, i) => { const li = el('li'), b = el('button', 'cw-step'); b.type = 'button'; b.append(el('span', 'n', String(i + 1)), el('span', 'l', t)); b.addEventListener('click', () => show(i)); li.append(b); nav.append(li); return b; });
-  const head = (t, sub) => { const h = el('div', 'cw-head'), w = el('div'); w.append(el('h3', '', t)); if (sub) w.append(sub); h.append(w); return h; };
-  // ① goal
-  const p1 = el('section', 'cw-panel');
-  p1.append(head('要一起完成什麼？', el('p', 'cw-sub', '每位成員都會收到這段目標。')), goal);
-  // ② members: one row each, grouped by folder like departments; 「＋ 加成員」 opens a list to pick from (picked ones stay where they are, marked 已加入)
-  const p2 = el('section', 'cw-panel');
-  const count = el('p', 'cw-sub'), h2 = head('小組成員', count);
-  const add = el('button', 'btn cw-add', '＋ 加成員'); add.type = 'button'; add.setAttribute('aria-haspopup', 'dialog');
-  h2.append(add);
-  const team = el('div', 'cw-team');
-  // picking happens in a pop-up window over the page (2026-11-25: 加成員 should open a popup)
-  const picker = el('dialog', 'cw-dlg'); picker.setAttribute('aria-labelledby', 'cwDlgT');
-  const dT = el('h3', '', '加成員'); dT.id = 'cwDlgT';
-  const dN = el('span', 'cw-sub'), dX = el('button', 'cw-rm', '×'); dX.type = 'button'; dX.setAttribute('aria-label', '關閉');
-  const dHead = el('div', 'cw-dlg-head'), dTw = el('div'); dTw.append(dT, dN); dHead.append(dTw, dX);
-  const q = el('input'); q.type = 'search'; q.placeholder = '搜尋標題或資料夾'; q.setAttribute('aria-label', '搜尋可以加入的 session');
-  const done = el('button', 'btn primary', '完成'); done.type = 'button';
-  const list = el('div', 'cw-list'), dFoot = el('div', 'cw-dlg-foot'); dFoot.append(done);
-  // a new conversation as a member: its folder now, the conversation itself at 開始合作 (drawCollab addFresh)
-  const fresh = el('div', 'cw-fresh'), fSel = el('select'), fAdd = el('button', 'btn', '＋ 開新對話當成員'); fAdd.type = 'button'; fSel.setAttribute('aria-label', '新對話開在哪個資料夾');
-  for (const d of (o.freshFolders ? o.freshFolders() : [])) { const op = el('option', '', folderName(d) + '　' + d); op.value = d; fSel.append(op); }
-  if (!REMOTE) { const op = el('option', '', '其他資料夾…'); op.value = ''; fSel.append(op); }
-  fresh.append(el('span', 'cw-sub', '或開一個新對話加入：'), fSel, fAdd);
-  if (!o.addFresh) fresh.hidden = true;
-  picker.append(dHead, q, list, fresh, dFoot);
-  form.append(picker);
-  // ticking several and removing them at once (2026-11-25: 一次太多要移除很久)
-  const sel = new Set();
-  const bulk = el('div', 'cw-bulk'), all = el('input'), allL = el('label', 'cw-all'), selN = el('span', 'n');
-  all.type = 'checkbox'; allL.append(all, el('span', '', '全選'));
-  const clear = el('button', 'btn', '取消選取'), drop = el('button', 'btn danger', '移出'); clear.type = drop.type = 'button';
-  bulk.append(allL, selN, clear, drop);
-  p2.append(h2, bulk, team);
-  const lines = new Map(), opts = new Map(), boxes = new Map();
-  const tick = (x, on) => { if (on) sel.add(x); else sel.delete(x); };
-  all.addEventListener('change', () => { for (const x of picked()) tick(x, all.checked); drawSel(); });
-  clear.addEventListener('click', () => { sel.clear(); drawSel(); all.focus(); });
-  drop.addEventListener('click', () => {
-    for (const x of sel) { x.ck.checked = false; x.ck.dispatchEvent(new Event('change')); }
-    say('移出 ' + sel.size + ' 位'); sel.clear(); drawTeam(); touched = true; save(); add.focus();
-  });
-  const line = (x) => {
-    if (lines.has(x)) return lines.get(x);
-    const r = el('div', 'cw-row'), a = ava(x);
-    const rm = el('button', 'btn rm-x', '✕'); rm.type = 'button'; rm.title = '移出小組'; rm.setAttribute('aria-label', '移出小組：' + (x.s.title || x.s.sessionId));
-    rm.addEventListener('click', () => { sel.delete(x); toggle(x, false); add.focus(); });
-    x.role.placeholder = '角色'; x.does.placeholder = '負責什麼';
-    x.role.addEventListener('input', () => { a.textContent = faceInitials(x.role.value.trim() || folderName(x.s.cwd)); });
-    const b = el('input', 'cw-tick'); b.type = 'checkbox'; b.setAttribute('aria-label', '選取：' + (x.s.title || x.s.sessionId));
-    b.addEventListener('change', () => { tick(x, b.checked); drawSel(); });
-    boxes.set(x, b);
-    r.append(b, a, who(x), x.role, x.does, rm); lines.set(x, r); return r;
-  };
-  const opt = (x) => {
-    if (opts.has(x)) return opts.get(x);
-    // a checkbox each: ticked = in the team, the way the rows outside are ticked (2026-11-25: 按加入完應該就 checked)
-    const b = el('label', 'cw-opt'), c = el('input', 'cw-tick'); c.type = 'checkbox';
-    c.addEventListener('change', () => toggle(x, c.checked));
-    b.append(c, ava(x), who(x));
-    opts.set(x, b); return b;
-  };
-  const drawList = () => {
-    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const hit = rows.filter((x) => words.every((w) => x.hay.includes(w)));
-    list.replaceChildren(...hit.map((x) => { const b = opt(x); b.querySelector('input').checked = x.ck.checked; return b; }));
-    dN.textContent = '已加入 ' + picked().length + ' 位（2 到 ' + MAX + ' 位）';
-    if (!rows.length) list.append(el('p', 'cw-empty', '現在沒有可以加入的 session（背景執行的、還沒開始的不列）。'));
-    else if (!hit.length) list.append(el('p', 'cw-empty', '沒有符合「' + q.value.trim() + '」的 session。'));
-  };
-  const drawTeam = () => {
-    const on = picked(), groups = new Map();
-    for (const x of on) { const f = folderName(x.s.cwd); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(x); }
-    const out = [];
-    for (const [f, xs] of groups) {
-      const g = el('div', 'cw-grp'); g.style.setProperty('--hue', hueOf(f));
-      const gb = el('input', 'cw-tick'); gb.type = 'checkbox'; gb.setAttribute('aria-label', '選取整組：' + f); gb.cw = xs;
-      gb.addEventListener('change', () => { for (const x of xs) tick(x, gb.checked); drawSel(); });
-      g.append(gb, el('span', 'dot'), el('span', 'f', f), el('span', 'c', xs.length + ' 位'));
-      const sect = el('div', 'cw-sect'); sect.style.setProperty('--hue', hueOf(f)); sect.append(g, ...xs.map(line)); out.push(sect);
-    }
-    team.replaceChildren(...out);
-    if (!on.length) { const e = el('button', 'cw-none'); e.type = 'button'; e.append(el('span', 'p', '＋'), el('span', '', '還沒有成員，按這裡挑 2 位以上')); e.addEventListener('click', () => openPick(true)); team.append(e); }
-    for (const t of team.querySelectorAll('textarea.grow')) t.dispatchEvent(new Event('input'));
-    count.textContent = on.length ? '已加入 ' + on.length + ' 位' + (on.length < 2 ? '，至少要 2 位' : '') : '至少要 2 位';
-    drawList(); drawSum(); drawSel();
-  };
-  // the ticks: rows, each group's box (part ticked: a dash), 全選, and what the bar offers
-  const drawSel = () => {
-    const on = picked(); for (const x of [...sel]) if (!x.ck.checked) sel.delete(x);
-    for (const x of on) { const b = boxes.get(x); if (b) { b.checked = sel.has(x); lines.get(x).classList.toggle('sel', sel.has(x)); } }
-    for (const gb of team.querySelectorAll('.cw-grp .cw-tick')) { const n = gb.cw.filter((x) => sel.has(x)).length; gb.checked = n === gb.cw.length; gb.indeterminate = n > 0 && n < gb.cw.length; }
-    all.checked = on.length > 0 && sel.size === on.length; all.indeterminate = sel.size > 0 && sel.size < on.length;
-    bulk.hidden = on.length < 2; bulk.classList.toggle('on', sel.size > 0);
-    selN.textContent = sel.size ? '已選 ' + sel.size + ' 位' : '';
-    clear.hidden = drop.hidden = !sel.size; drop.textContent = '移出 ' + sel.size + ' 位';
-  };
-  const MAX = COLLAB_MAX;
-  const toggle = (x, on) => { if (on && picked().length >= MAX) { say('一個合作最多 ' + MAX + ' 位', true); return drawList(); } x.ck.checked = on; x.ck.dispatchEvent(new Event('change')); drawTeam(); touched = true; save(); };
-  const openPick = (open) => { if (open) { q.value = ''; drawList(); if (!picker.open) picker.showModal(); q.focus(); } else if (picker.open) picker.close(); };
-  add.addEventListener('click', () => openPick(true));
-  done.addEventListener('click', () => openPick(false)); dX.addEventListener('click', () => openPick(false));
-  picker.addEventListener('click', (e) => { if (e.target === picker) openPick(false); });   // a click on the dimmed page around it
-  picker.addEventListener('close', () => add.focus());
-  q.addEventListener('input', drawList);
-  fAdd.addEventListener('click', async () => {
-    let cwd = fSel.value;
-    // (the folder picker opens on the board's computer: not offered on another device - REMOTE, as the server refuses it)
-    if (!cwd && REMOTE) return say('在這台裝置上不能開資料夾選擇視窗：從清單選一個資料夾', true);
-    if (!cwd) { let r; try { r = await api('/api/pick-folder', {}); } catch (e) { r = { ok: false, data: {} }; } cwd = r.ok && r.data && r.data.path ? r.data.path : ''; if (!cwd) return; }
-    if (picked().length >= MAX) return say('一個合作最多 ' + MAX + ' 位', true);
-    const x = o.addFresh(cwd); toggle(x, true); say('已加入：在「' + folderName(cwd) + '」開的新對話（按開始合作時才會開）');
-  });
-  // ③ settings, with what is about to start
-  const p3 = el('section', 'cw-panel');
-  const sum = el('div', 'cw-sum'), sumGoal = el('div', 'g'), sumTeam = el('div', 'cw-roles');
-  sum.append(sumGoal, sumTeam);
-  const drawSum = () => {
-    sumGoal.textContent = goal.value.trim().split('\n')[0] || '（還沒寫目標）';
-    sumTeam.replaceChildren(...picked().map((x) => { const r = el('span', 'cw-role'); r.append(ava(x), el('span', '', x.role.value.trim() || folderName(x.s.cwd))); return r; }));
-  };
-  p3.append(head('確認並開始', null), sum, folderLab, folder, byRow);
-  // footer
-  const back = el('button', 'btn back', '上一步'), nextB = el('button', 'btn primary', '下一步'); back.type = nextB.type = 'button';
-  const foot = el('div', 'cw-foot'); foot.append(back, nextB, go);
-  back.addEventListener('click', () => show(at - 1)); nextB.addEventListener('click', () => show(at + 1));
-  const panels = [p1, p2, p3];
-  // moving forward checks each step on the way; going back is always free
-  const ok = (i) => {
-    if (i === 0 && !goal.value.trim()) { say('要寫共同目標', true); show(0, true); goal.focus(); return false; }
-    if (i === 1 && picked().length < 2) { say('要加 2 位以上的成員', true); show(1, true); add.focus(); return false; }
-    return true;
-  };
-  function show(i, quiet) {
-    if (i < 0 || i >= panels.length) return;
-    if (!quiet) for (let k = at; k < i; k++) if (!ok(k)) return;
-    at = i; if (touched) save();
-    panels.forEach((p, k) => { p.hidden = k !== at; });
-    dots.forEach((d, k) => { d.classList.toggle('on', k === at); d.classList.toggle('done', k < at); d.querySelector('.n').textContent = k < at ? '✓' : String(k + 1); if (k === at) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current'); });
-    back.hidden = at === 0; nextB.hidden = at === panels.length - 1; go.hidden = at !== panels.length - 1;
-    if (at === 2) drawSum();
-    if (at === 1) for (const t of team.querySelectorAll('textarea.grow')) t.dispatchEvent(new Event('input'));
-    if (!quiet) { form.scrollIntoView({ block: 'nearest' }); (at === 0 ? goal : at === 1 ? (picked().length ? picked()[0].role : add) : folder).focus({ preventScroll: true }); }
-  }
-  form.replaceChildren(title, nav, p1, p2, p3, foot, msg, picker);
-  drawTeam(); show(o.step || 0, true);
-}
-
-var COLLAB_MAX = 8;       // how many one collaboration takes (server.js createCollab)
-var collabDraft = null;   // look A: what was written in 新的合作, kept while looking at a collaboration (cleared once one starts)
-function cwHue(t) { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; }
-// Look A: the collaborations as a list on the left and what is chosen on the right (2026-11-25: 左右分割像 side menu).
-// Over the list, ＋ 新增合作 (the same button as 排程's) opens the form on the right. Narrow: the list alone first;
-// choosing one shows it, and ← comes back to the list.
-function collabSide(pane, list, current) {
-  const scroll = pane.parentElement; scroll.classList.add('cb-scroll');
-  const nav = el('nav', 'cb-side'); nav.setAttribute('aria-label', '合作');
-  const item = (cls, on, fill, open) => {
-    const b = el('button', 'cb-item ' + cls); b.type = 'button';
-    if (on) { b.classList.add('on'); b.setAttribute('aria-current', 'page'); }
-    fill(b); b.addEventListener('click', open); return b;
-  };
-  const add = el('button', 'btn primary cb-add', '＋ 新增合作'); add.type = 'button';
-  if (collabDraft && (collabDraft.goal.trim() || Object.keys(collabDraft.members).length)) add.title = '有填到一半的，按了接著填';
-  add.addEventListener('click', () => {
-    if (current !== 'new') return drawCollab(undefined, true);
-    scroll.classList.add('cb-open'); const t = pane.querySelector('.cw-panel:not([hidden]) :is(textarea, input, select, button)'); if (t) t.focus();
-  });
-  { const hd = $('main').querySelector('.head'); if (hd) hd.append(add); else nav.append(add); }   // in the title row, as every page's own button (2026-11-27)
-  // one line each (2026-11-25: 好幾個合作會很長、一個資訊太多): the rest is on the right once it is chosen; 已結束 folds away
-  let endedOpen = false; try { endedOpen = localStorage.getItem('sb.cbEnded') === '1'; } catch (e) {}
-  for (const [on, label] of [[true, '進行中'], [false, '已結束']]) {
-    const xs = list.filter((c) => (c.state === 'active') === on);
-    if (!xs.length) continue;
-    const box = el('div', 'cb-group');
-    for (const c of xs) box.append(item(on ? 'live' : 'ended', String(current) === String(c.id), (b) => {
-      b.append(el('span', 'dot'), el('span', 'g', '#' + c.id + '　' + c.goal.split('\n')[0]));
-      if (!c.modesAgree) { const w = el('span', 'cb-warn', '⚠'); w.setAttribute('aria-label', '權限模式不一致'); b.append(w); }
-      b.title = c.goal.split('\n')[0] + '\n' + c.members.map((m) => m.role + (m.live ? '' : '（沒開著）')).join('、') + (c.modesAgree ? '' : '\n⚠ 權限模式不一致');
-    }, () => drawCollabOne(c.id)));
-    if (on) { nav.append(el('div', 'cb-h', label + '（' + xs.length + '）'), box); continue; }
-    const h = el('button', 'cb-h cb-fold'); h.type = 'button';
-    const open = endedOpen || xs.some((c) => String(current) === String(c.id));
-    const set = (v) => { box.hidden = !v; h.setAttribute('aria-expanded', String(v)); h.textContent = label + '（' + xs.length + '）' + (v ? ' ▾' : ' ▸'); };
-    h.addEventListener('click', () => { const v = box.hidden; set(v); try { localStorage.setItem('sb.cbEnded', v ? '1' : '0'); } catch (e) {} });
-    set(open); nav.append(h, box);
-  }
-  if (!list.length) nav.append(el('p', 'cb-none', '還沒有合作'));
-  const ph = scroll.querySelector(':scope > .pt-head'); if (ph) ph.after(nav); else scroll.prepend(nav);
-  const wide = () => scroll.classList.toggle('wide', scroll.clientWidth >= 1000); new ResizeObserver(wide).observe(scroll); wide();
-  if (current !== 'new') { scroll.classList.add('cb-open'); pane.classList.add('cb-one'); }
-  // narrow, on the form: ← goes back to the list before it leaves the page
-  const head = $('main').querySelector('.head');
-  if (head && current === 'new') head.addEventListener('click', (e) => {
-    if (!e.target.closest('.back') || scroll.classList.contains('wide') || !scroll.classList.contains('cb-open')) return;
-    e.stopPropagation(); scroll.classList.remove('cb-open'); scroll.scrollTop = 0;
-  }, true);
-}
-
 const MODE_WORD = { bypassPermissions: 'bypass（全部不問）', auto: 'auto', acceptEdits: 'acceptEdits（改檔不問）', default: 'default（會先問你）', dontAsk: 'dontAsk（沒允許的直接拒絕）', plan: 'plan（只規劃）' };
-// One collaboration: members, what is open in the ledger, decisions to make, the messages between them, the ledger.
-async function drawCollabOne(id, results) {
-  view = 'collab'; active = null; closeStream(); setPlace('collab-' + id);
-  const { head, pane } = inboxShell('合作 #' + id, '成員、帳本裡還開著的、要你裁定的、它們之間的訊息', () => drawCollab());
-  pageTitleA(head, pane.parentElement, '合作');
-  const oneWait = ldWhile(pane);
-  const sideP = layoutAll() ? api('/api/collabs').catch(() => null) : null;
-  let r; try { r = await api('/api/collab?id=' + id); } catch (e) { r = { ok: false, data: {} }; }
-  oneWait();
-  if (view !== 'collab') return;
-  if (sideP) { const sl = await sideP; if (view === 'collab' && pane.isConnected && !pane.parentElement.querySelector('.cb-side')) collabSide(pane, (sl && sl.ok && sl.data.collabs) || [], id); }
-  if (!r.ok) { pane.append(el('p', 'lead', r.data.error || '讀不到這個合作。')); return; }
-  const c = r.data;
-  pane.append(el('p', 'lead collab-goal', c.goal));
-  const ledgerLine = el('div', 'hint'); ledgerLine.append('帳本：', el('code', '', c.ledger), c.state === 'active' ? '' : '　（已結束）'); pane.append(ledgerLine);
-  if (results && results.length) {
-    const box = el('div', 'banner'); box.append(el('div', '', '剛才做了什麼：'));
-    for (const x of results) box.append(el('div', '', x.role + '：' + [x.bypass ? '權限 ' + (x.bypass === 'now' ? '已改成 bypass' : x.bypass === 'after-turn' ? '這輪做完後改成 bypass' : x.bypass) : '', x.rename === 'sent' ? '已送 /rename ' + x.name : x.rename === 'start' ? '代號 ' + x.name : x.rename === 'by-you' ? '要你在它的視窗打 /rename（見下方）' : x.rename === 'after-turn' ? '它正在忙：這輪做完後送 /rename ' + x.name : '改名：' + x.rename, '合作說明 ' + (x.brief === 'sent' ? '已送出' : x.brief === 'after-turn' ? '這輪做完後送' : '沒送到' + (x.note ? '（' + x.note + '）' : ''))].filter(Boolean).join('；')));
-    pane.append(box);
-  }
-  if (!c.modesAgree && c.modesUnknown && c.modesUnknown.length && c.modes.length <= 1) pane.append(el('div', 'banner warn', '⚠ 看不出 ' + c.modesUnknown.join('、') + ' 用的權限模式（終端機 session 要做過一件事才會記下來）。模式和其他成員不同的話，它傳出去的訊息會被扣住送不到；請確認它和其他成員用同一種模式。'));
-  else if (!c.modesAgree) pane.append(el('div', 'banner warn', '⚠ 成員的權限模式不一樣（' + c.modes.map((m) => MODE_WORD[m] || m).join('、') + '）。終端機 session 傳訊息給模式不同的成員時，對方會先扣住：對方是終端機 session 會跳出來問你，是看板對話就沒有人能核可、送不到。請讓它們用同一種模式。看板對話之間、看板傳給終端機的不受影響。'));
-  // members
-  pane.append(el('h2', '', '成員'));
-  const mt = el('div', 'collab-members');
-  for (const m of c.members) {
-    const row = el('div', 'cm-row');
-    const st = !m.live ? '沒開著' : m.status === 'busy' ? '忙' : m.status === 'waiting' ? '等你' : '閒';
-    row.append(el('span', 'dot' + (m.status === 'busy' ? ' running' : m.status === 'waiting' ? ' yours' : '')),
-      el('span', 'cm-role', m.role), el('span', 'cm-name', m.name + (m.actualName && m.actualName !== m.name ? '　現在登記成：' + m.actualName : '')),
-      el('span', 'cm-st', st + ' · ' + (m.owner === 'board' ? '看板對話' : '終端機') + ' · ' + (MODE_WORD[m.mode] || m.mode || '模式不明')));
-    const open = el('button', 'btn', '打開'); open.type = 'button'; open.addEventListener('click', () => openChat(m.sessionId)); row.append(open);
-    mt.append(row);
-  }
-  pane.append(mt);
-  const cmds = (c.renameCommands || []).filter((x) => !x.done);
-  if (cmds.length) {
-    const box = el('div', 'banner'); box.append(el('div', '', '終端機 session 的代號看板改不了（訊息裡的斜線指令不會執行），請到它的視窗貼上這一行：'));
-    for (const x of cmds) { const line = el('div', 'cmd-line'); const code = el('code', '', x.command); const cp = el('button', 'btn', '複製'); cp.type = 'button'; cp.addEventListener('click', async () => { try { await copyText(x.command); say('已複製，貼到「' + x.role + '」的終端機視窗'); } catch (e) { say('複製不了，請手動輸入：' + x.command, true); } }); line.append(x.role + '：', code, cp); box.append(line); }
-    pane.append(box);
-  }
-  // what is open in the ledger
-  const o = c.open || { promises: [], pending: [], interfaces: [] };
-  const left = o.promises.filter((p) => !p.done), behind = o.interfaces.filter((i) => i.behind.length);
-  pane.append(el('h2', '', '還開著的（' + (left.length + behind.length) + '）'));
-  if (!left.length && !behind.length) pane.append(el('p', 'hint', '帳本裡沒有沒做完的承諾，也沒有還沒跟上的介面。'));
-  for (const p of left) pane.append(el('div', 'collab-open', '承諾 · ' + (p.who || '（沒寫誰）') + '：' + p.text));
-  for (const i of behind) { const d = el('div', 'collab-open behind', '介面 · ' + i.name + (i.version ? '（' + i.version + '）' : '') + '：' + i.behind.join('、') + ' 還沒跟上'); pane.append(d); }
-  // decisions
-  const pend = o.pending.filter((p) => !p.done);
-  pane.append(el('h2', '', '要你裁定（' + pend.length + '）'));
-  if (!pend.length) pane.append(el('p', 'hint', '目前沒有。成員會把要你決定的事寫進帳本「待你裁定」。'));
-  for (const p of pend) {
-    const box = el('div', 'collab-decide');
-    const ta = el('textarea'); ta.rows = 2; ta.style.width = '100%'; ta.placeholder = '你的回答（會原話寫進帳本並送給每一位成員）'; ta.setAttribute('aria-label', '回答：' + p.question);
-    const b = el('button', 'btn primary', '送出裁定'); b.type = 'button';
-    b.addEventListener('click', async () => {
-      if (!ta.value.trim()) return say('要寫回答', true);
-      b.disabled = true; let x; try { x = await api('/api/collab/decide', { id: c.id, question: p.question, answer: ta.value }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
-      b.disabled = false; if (!x.ok) return say(x.data.error || '送不出去', true);
-      say('已寫進帳本，並送給 ' + x.data.results.filter((y) => y.state === 'sent').length + ' / ' + x.data.results.length + ' 位成員'); drawCollabOne(c.id);
-    });
-    box.append(el('div', 'q', p.question), ta, b); pane.append(box);
-  }
-  // the messages between them
-  const tl = c.timeline || [];
-  pane.append(el('h2', '', '它們之間的訊息（' + tl.length + '）'));
-  if (!tl.length) pane.append(el('p', 'hint', '還沒有。成員互傳的訊息都會列在這裡，排隊中的也會標出來。'));
-  for (const x of tl.slice().reverse()) {
-    const row = el('div', 'collab-msg ' + x.dir);
-    const when = x.at ? new Date(x.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-    const who = (role, prov) => role + (prov ? '（' + prov + '）' : '');
-    row.append(el('div', 'cmh', when + '　' + (x.dir === 'out' ? who(x.member, x.fromProvider) + ' → ' + x.peer + (x.toProvider ? '（' + x.toProvider + '）' : '') + (x.delivered ? '　✓ 對方收到' : x.queued ? '　排隊中，對方忙完就送達' : x.relay ? '　沒送到' : '') : who(x.member, x.toProvider) + ' ← ' + x.peer + (x.fromProvider ? '（' + x.fromProvider + '）' : ''))), el('div', 'cmt', x.text));
-    pane.append(row);
-  }
-  // the ledger itself
-  pane.append(el('h2', '', '帳本全文'));
-  pane.append(el('pre', 'collab-ledger', c.ledgerMissing ? '（帳本檔不見了：' + c.ledger + '）' : c.ledgerText));
-  if (c.state === 'active') {
-    const end = el('button', 'btn danger', '結束合作'); end.type = 'button'; end.title = '只是標成已結束，不動任何 session、不刪帳本；成員的權限模式也維持現在的樣子';
-    let armed = 0;   // (in the head it is a press away wherever you are on the page: asked once more)
-    end.addEventListener('click', async () => { if (Date.now() - armed > 5000) { armed = Date.now(); end.textContent = '確定？再按一次'; setTimeout(() => { if (Date.now() - armed >= 5000) end.textContent = '結束合作'; }, 5050); return; } if (Date.now() - armed < 400) return;   // (a double click is one press)
-      let x; try { x = await api('/api/collab/end', { id: c.id }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; } if (!x.ok) return say(x.data.error || '改不了', true); say('合作 #' + c.id + ' 已結束'); drawCollabOne(c.id); });
-    head.append(end);
-  }
-}
-
 async function drawSched() {
   view = 'sched'; active = null; closeStream(); setPlace('sched');
   const { head, pane } = inboxShell('排程', '到點自動開新對話或接續 session 做事，看板沒開而錯過的會列在最上面，等你決定要不要補跑', drawHome);
@@ -10613,7 +10003,7 @@ async function drawSched() {
     row.append(sw, main, acts); list.append(row);
   }
   if (!r.data.schedules.length && !schedEdit) list.append(el('p', 'lead', '還沒有排程。按「＋ 新增排程」加第一筆。'));
-  // two columns (2026-11-25, like 合作): the schedules on the left, what has run in a small card on the right;
+  // two columns (2026-11-25): the schedules on the left, what has run in a small card on the right;
   // a narrow page puts the card under the list
   let mainCol = pane, logTo = pane;
   if (layoutAll() && !schedEdit) {
@@ -12197,7 +11587,6 @@ function drawHeadNow() {
   // the relay queue's current item runs it, whoever runs this conversation (asked 2026-12-23). The title names no
   // provider: the queue can move on while this heading stays as drawn
   if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '用接力佇列目前輪到的那一家，在同一個資料夾開新對話：' + s.cwd; }
-  if (!s.headless) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們用看板的傳訊工具互傳、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the
   // list by itself. What is left here is the way back.
@@ -12512,7 +11901,7 @@ function withFiles(words, files) {
 }
 const picsToSend = (imgs) => imgs.map((x) => (x.tag ? { mime: x.mime, data: x.data, tag: x.tag } : { mime: x.mime, data: x.data }));
 // The round + at a box's left and its menu: {btn, menu, item(icon, name, what it is, run)}
-const ADD_ICON = { pic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
+const ADD_ICON = { at: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 5 2.2V12a9 9 0 1 0-4 7.5"/></svg>', pic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
   cmd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 4 9 20"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -13907,7 +13296,7 @@ document.addEventListener('drop', (e) => {
 // no permission flag for an ordinary conversation, so its own settings
 // decide - said plainly, with where to change them, and honestly that an
 // unconfigured headless default can be restrictive. access 'full' is only
-// a bypass the user opted into (collaboration / schedule); the board's
+// a bypass the user opted into (a schedule); the board's
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
 function provModeText(provider, access, source, detail) {
@@ -13927,7 +13316,7 @@ function provModeText(provider, access, source, detail) {
   if (access === 'full' && source === 'verify') return [name + ' 冒煙驗證中：整台電腦放行，不跳授權卡',
     '這是看板驗證設定轉換用的對話，要真的跑工具和 hook 才驗得到，所以整台放行；不是你勾的全部不問。' + tail];
   if (access === 'full') return [name + ' 全部不問：改檔、跑指令、連網、資料夾外都不問',
-    '你勾了全部不問（合作或排程），這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
+    '你勾了全部不問，這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
   // still carrying values the board imposed before (an old conversation, a
   // cancelled 全部不問): no card is promised until the next turn has
   // brought it back to the user's config (review 2026-12-21)
@@ -14378,11 +13767,13 @@ function drawFoot() {
   const imgPick = picInput(), filePick = fileInput();
   imgPick.addEventListener('change', () => { const fs2 = [...imgPick.files]; imgPick.value = ''; addMarked(fs2); });
   filePick.addEventListener('change', async () => { const fs = [...filePick.files]; filePick.value = ''; for (const f of fs) await uploadFile(f); });
+  let atList = null;   // the list @ opens (mentions, below, once the box is in its place)
   const { btn: pickBtn, menu: addMenu, item: menuItem } = addKit('加入圖片、檔案或指令');
   const stashItem = s.owner === 'board' ? menuItem('stash', '暫存', keyWord('把框裡的收起來，先說別的；再按一次拿回來（Ctrl+S）'), () => stashKey(s.sessionId)) : null;
   addMenu.append(
     menuItem('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
     menuItem('file', '上傳檔案', 'PDF、Word、Excel…（' + curWord() + ' 照路徑讀，30 天後自動刪）', () => filePick.click()),
+    menuItem('at', '找別的對話', '請它去問或交代另一個對話；在框裡打 @ 也一樣', () => { if (atList) atList.start(); }),
     menuItem('cmd', '指令', '這個資料夾能用的 / 指令', () => { ta.value = '/'; ta.focus(); showCmds(); fit(); }),
     // the mic's own words and what it learned from your corrections, open beside the conversation (asked 2026-11-21)
     menuItem('mic', '語音對照表', '這個專案的詞、聽錯改成什麼；可以加、可以刪', () => openVocab(s)));
@@ -14443,7 +13834,7 @@ function drawFoot() {
   const vst = el('div', 'voice-st'); vst.hidden = true; vst.setAttribute('role', 'status');
   if (s.owner === 'board') { const sr = el('div', 'stash-row'); sr.hidden = true; sr.setAttribute('role', 'note'); col.append(sr); }
   const vmk = el('div', 'voice-marks'); vmk.hidden = true; vmk.setAttribute('role', 'region'); vmk.setAttribute('aria-label', '語音整理的提醒');
-  col.append(pop, vst, vmk, box);
+  col.append(pop, vst, vmk, box); if (s.owner === 'board' || s.owner === 'terminal') atList = mentions(ta, col, s);
   if (s.owner === 'board') stashRow(s.sessionId);
   drawVoiceNotes();
   fit();
@@ -14549,6 +13940,82 @@ const NOT_ON_BOARD = new Map([['doctor', '它在看板裡不會回應，對話�
 // with that name goes first (not on the first page: no list of commands is known there).
 const BOARD_OWN = [{ name: 'voice', board: true, description: '小秘書：用說的問看板的狀況、交代事情。開著時說「嘿，小秘書」就醒' }];
 function isVoiceCmd(text, sid) { return /^\/voice$/i.test(String(text || '').trim()) && !((cmdCache.get(sid) || {}).commands || []).some((c) => c.name.toLowerCase() === 'voice'); }
+// ── @ in a box: another conversation picked by its title (asked 2026-12-31; it was: go there, copy its id, come back) ──
+// What is put in is "@its title（its fixed name）": you read the title, whoever runs this conversation writes to the name
+// (board_send_message, lib/collabrelay.js; a session in a terminal by SendMessage).
+// The @ being typed at the caret: {at, q}, or null. Not one inside a mail address or a package's name (a@b, x/@y).
+function mentionAt(text, caret) {
+  const from = Math.max(0, caret - 60), m = /(^|[^A-Za-z0-9._%+\-/])[@＠]([^\s@＠]{0,40})$/.exec((from ? 'x' : '') + text.slice(from, caret));
+  return m ? { at: caret - m[2].length - 1, q: m[2] } : null;
+}
+// (one in a terminal may have been renamed there: the name it goes by now is what another terminal's SendMessage finds it by)
+const mentionName = (s) => (s.owner === 'terminal' && /^[^\s（）()]{1,80}$/.test(s.addr || '') && s.addr) || s.code || folderName(s.cwd).replace(/[\s"'`$&|<>^%!;:(){}\[\]*?~#\\/,=@（）]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) + '-' + String(s.sessionId).slice(0, 8);
+const mentionTitle = (s) => String(s.title || '').replace(/[（）()@＠\s]+/g, ' ').trim().slice(0, 24).trim();
+// Who can be asked for from the conversation `self` (a session, or null: a new one): not itself, not a program's own; from
+// a terminal only Claude (it has Claude Code's own SendMessage, not the board's tool). Title first, then the folder.
+function mentionHits(q, self) {
+  const w = String(q || '').toLowerCase(), had = [];
+  for (const s of sessions) {
+    if (!s || !s.sessionId || s.headless || s.secretary || (self && s.sessionId === self.sessionId) || (self && self.owner !== 'board' && otherProv(s.provider))) continue;
+    if (s.owner !== 'board' && s.owner !== 'terminal') continue;
+    const at = !w ? 0 : String(s.title || '').toLowerCase().replace(/\s+/g, '').indexOf(w), dir = folderName(s.cwd).toLowerCase().includes(w);
+    if (at < 0 && !dir) continue;
+    if ((!w && s.hidden) || s.folderHidden) continue;   // (a folder you said never to list: not found by its words either)
+    had.push([at < 0 ? 2 : at > 0 ? 1 : 0, s]);
+  }
+  const when = (s) => s.activeAt || s.saidAt || s.since || 0, near = (s) => (self && folderName(s.cwd) === folderName(self.cwd) ? 0 : 1);
+  return had.sort((a, b) => a[0] - b[0] || (w ? 0 : near(a[1]) - near(b[1])) || when(b[1]) - when(a[1])).slice(0, 8).map((x) => x[1]);
+}
+// The list for a box: ta, where it is put (above the box, in a place of position: relative), whose box it is
+function mentions(ta, host, self) {
+  const pop = el('div', 'cmds at-list'); pop.hidden = true; pop.setAttribute('role', 'listbox'); pop.setAttribute('aria-label', '選一個對話'); pop.id = 'at' + Math.random().toString(36).slice(2, 8);
+  host.append(pop);   // (placed by its style; the / list stays the first of the two)
+  let hits = [], sel = 0, off = -1;   // off: the @ whose list was put away (Esc): not shown again for it
+  const hide = () => { pop.hidden = true; ta.removeAttribute('aria-activedescendant'); ta.removeAttribute('aria-controls'); };
+  const pick = (s) => {
+    const m = mentionAt(ta.value, ta.selectionStart); hide(); if (!m) return;
+    const put = '@' + (mentionTitle(s) || '對話') + '（' + mentionName(s) + '） ', end = ta.selectionStart;
+    ta.focus(); ta.setSelectionRange(m.at, end);
+    let typed = false; try { typed = document.execCommand('insertText', false, put); } catch (e) {}   // (as typing is, so Ctrl+Z takes it back)
+    if (!typed || !ta.value.startsWith(put, m.at)) { ta.setRangeText(put, m.at, ta.value.startsWith(put, m.at) ? m.at + put.length : end, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    try { ta.setSelectionRange(m.at + put.length, m.at + put.length); } catch (e) {}
+  };
+  const show = () => {
+    const m = ta.selectionStart === ta.selectionEnd && !ta.readOnly ? mentionAt(ta.value, ta.selectionStart) : null;
+    if (!m) off = -1;
+    hits = m && m.at !== off ? mentionHits(m.q, self) : [];
+    if (!hits.length) return hide();
+    if (sel >= hits.length) sel = 0;
+    pop.textContent = ''; pop.hidden = false; ta.setAttribute('aria-controls', pop.id);
+    hits.forEach((s, i) => {
+      const b = el('button', 'cmd at-row' + (i === sel ? ' sel' : '')); b.type = 'button'; b.tabIndex = -1; b.id = pop.id + '-' + i; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(i === sel));
+      const st = s.status === 'busy' ? '執行中' : s.status === 'waiting' ? '在等你' : '';
+      b.append(el('span', 'at-t', s.title || mentionName(s)), el('span', 'at-m', [folderName(s.cwd), s.owner === 'terminal' ? '終端機' : provWord(s.provider), st].filter(Boolean).join(' · ')));
+      b.title = s.title || '';
+      b.addEventListener('mousedown', (e) => { e.preventDefault(); pick(s); });   // (the box keeps the focus)
+      pop.append(b);
+    });
+    pop.append(el('div', 'cmd-note', '選了再寫要它去問什麼、交代什麼；對方忙的話會排隊'));
+    ta.setAttribute('aria-activedescendant', pop.id + '-' + sel);
+    const on = pop.querySelector('.sel'); if (on) on.scrollIntoView({ block: 'nearest' });
+  };
+  ta.addEventListener('input', () => { sel = 0; show(); });
+  ta.addEventListener('click', show); ta.addEventListener('blur', hide);
+  ta.addEventListener('keyup', (e) => { if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) show(); });
+  // (before the box's own keys: Enter picks here, it does not send)
+  ta.addEventListener('keydown', (e) => {
+    if (pop.hidden || e.isComposing || e.keyCode === 229) return;
+    const k = e.key;
+    if (k === 'ArrowDown' || k === 'ArrowUp') { sel = (sel + (k === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; show(); }
+    else if ((k === 'Enter' || k === 'Tab') && !e.shiftKey) pick(hits[sel]);
+    else if (k === 'Escape') { const m = mentionAt(ta.value, ta.selectionStart); off = m ? m.at : -1; hide(); }
+    else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, { capture: true });
+  // the ＋ menu's way in, for one who does not know of @ : an @ put at the caret, a space before it where one is needed
+  return { start: () => { ta.focus(); const at = ta.selectionStart, lead = at && !/[\s\u3000-\u9fff\uff00-\uffef]$/.test(ta.value.slice(0, at)) ? ' ' : ''; ta.setRangeText(lead + '@', at, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); } };
+}
+
 // The command the caret is in: {at: where its "/" is, q: what is typed of it}. At the start of the message any of it, "/" alone
 // too; within it after a space or a mark (in "前端/UI", a path or an address it is not one), with a letter after it.
 function cmdAt(text, caret) {
@@ -14817,6 +14284,7 @@ function landOnLedger(h) {
   setTimeout(stop, 30000);
 }
 function node(it) {
+  { const px = asPeer(it); if (px) return peerNode(px); }
   // Files Claude handed over (SendUserFile). They are on this computer, where Claude wrote them: each is a line that
   // opens in the preview panel, from where it can be opened or shown in Explorer.
   if (it.role === 'files') {
@@ -14852,7 +14320,7 @@ function node(it) {
   }
   if (it.role === 'user') {
     const m = el('div', 'msg user'); if (it.id) m.dataset.id = it.id;
-    // (another session's message, put in this one - often after Claude Code's own line saying so, as lib/collab.js reads
+    // (another session's message, put in this one - often after Claude Code's own line saying so, as lib/collabrelay.js wraps
     // it - and the line Claude Code writes when you press stop: drawn as they were, but not your answer to a blocked step's card)
     if (/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(it.text || '')) m.classList.add('from-other');
     // the files it carried (the "［檔N］ <path>" lines put at its end on sending) shown as cards, not as text
@@ -14945,16 +14413,59 @@ function node(it) {
   if (it.role === 'peerfail') { const m = it.useId && document.querySelector('.collab-msg[data-use="' + CSS.escape(it.useId) + '"]'); if (m && !m.querySelector('.cmf')) { if (m.matches('details')) m.querySelector('summary').append(el('span', 'cmf', ' 沒送到：' + it.reason)); else m.append(el('div', 'cmf', '沒送到：' + it.reason)); } return m ? null : el('div', 'collab-msg out fail', '一則給別的對話的訊息沒送到：' + it.reason); }
   return null;
 }
-// A message from or to another conversation, drawn as the collaboration room draws them (asked 2026-12-08: 這類訊息應該
-// 比照合作那樣顯示): which way it went above it; one that came, folded to its first lines when long.
+// A message from or to another conversation (asked 2026-12-08): which way it went above it; one that came, folded to its first lines when long.
 const PEER_FOLD = 600;
+// One that went by the board's own tool (lib/collabrelay.js) stands in a record as what you said, wrapped, and as a step of
+// another provider's: the same two cards. null: neither. (its relay-id: only the board writes one)
+const PEER_WRAP = /^\s*(?:Another Claude session sent a message:\s*)?<cross-session-message from-name="([^"<>\r\n]*)" relay-id="([A-Za-z0-9-]+)">\r?\n([\s\S]*?)\r?\n<\/cross-session-message>/;
+function asPeer(it) {
+  if (it.role === 'user') { const m = PEER_WRAP.exec(it.text || ''); return m ? { role: 'peer', dir: 'in', id: it.id, name: m[1], relayId: m[2], text: m[3], ts: it.ts } : null; }
+  return it.role === 'tool' && it.peer && !it.failed ? { role: 'peer', dir: 'out', id: it.id, useId: it.useId, to: it.peer.to, text: it.peer.text, ts: it.ts } : null;
+}
 // Claude Code names a conversation "<its folder>-<the first 8 of its id>" (seen 2026-12-11: Supplier_Code-6fb9c6eb): the
 // conversation on the board it points at, when exactly one is (null: an address, a helper's name, one not on the board)
 function peerSession(name) {
-  const m = /^(.+)-([0-9a-f]{8})$/i.exec(String(name || '')); if (!m) return null;
+  const n = String(name || ''), own = n ? sessions.filter((s) => s && (s.sessionId === n || s.code === n)) : []; if (own.length === 1) return own[0];
+  const m = /^(.+)-([0-9a-f]{8})$/i.exec(n); if (!m) { const l = n ? sessions.filter((s) => s && s.owner === 'terminal' && s.addr === n) : []; return l.length === 1 ? l[0] : null; }
   const hit = sessions.filter((s) => s && String(s.sessionId || '').toLowerCase().startsWith(m[2].toLowerCase()));
   const same = hit.filter((s) => folderName(s.cwd) === m[1]);
   return same.length === 1 ? same[0] : hit.length === 1 ? hit[0] : null;
+}
+// what a conversation was called by, its fixed name taken out of the "@title（name）" the page writes (mentions)
+const peerCodeIn = (n) => ((/[（(]([^（）()]+)[）)]\s*$/.exec(String(n || '')) || [])[1] || String(n || '')).replace(/^id\s+(?=[0-9a-f]{8}$)/i, '');
+// Everything two conversations said to each other, in one window (asked 2026-12-31: 往來集中看): this one's on the right,
+// the other's on the left, with what became of each (server: /api/peer-thread, lib/peerthread.js)
+// it: the message it was opened from - its own record, or when it was, says which of those that went by that name
+async function peerThreadOpen(sid, name, it = {}) {
+  const mine = sessions.find((x) => x.sessionId === sid) || {}, o0 = peerSession(peerCodeIn(name));
+  const d = el('dialog', 'cw-dlg pth-dlg'), h = el('h3', '', '和「' + ((o0 && o0.title) || name) + '」的完整往來'), sub = el('p', 'cw-sub'), x = el('button', 'cw-rm', '×');
+  const head = el('div', 'cw-dlg-head'), tw = el('div'), body = el('div', 'pth-body'), foot = el('div', 'cw-dlg-foot');
+  h.id = 'pthT'; d.setAttribute('aria-labelledby', h.id); x.type = 'button'; x.setAttribute('aria-label', '關閉'); body.tabIndex = 0; body.setAttribute('role', 'log'); body.setAttribute('aria-label', '往來的訊息');
+  tw.append(h, sub); head.append(tw, x); body.append(ldBox());
+  const shut = el('button', 'btn primary', '關閉'); shut.type = 'button'; shut.addEventListener('click', () => d.close()); foot.append(shut);
+  d.append(head, body, foot); x.addEventListener('click', () => d.close());
+  let down = null; d.addEventListener('pointerdown', (e) => { down = e.target; }); d.addEventListener('click', (e) => { if (e.target === d && down === d) d.close(); });
+  d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal(); body.focus();
+  let r; try { r = await api('/api/peer-thread?sid=' + encodeURIComponent(sid) + '&with=' + encodeURIComponent(peerCodeIn(name)) + (it.relayId ? '&rid=' + encodeURIComponent(it.relayId) : '') + (Date.parse(it.ts) || Number(it.ts) ? '&at=' + (Number(it.ts) || Date.parse(it.ts)) : '')); } catch (e) { r = { ok: false, data: {} }; }
+  if (!d.isConnected) return;
+  body.textContent = '';
+  if (!r.ok || !Array.isArray(r.data.items)) { body.append(el('p', 'hint', '讀不到這兩個對話的往來。看板剛更新過的話，重啟看板後再開一次。')); return; }
+  const list = r.data.items, o = r.data.other || {};
+  if (o.title) h.textContent = '和「' + o.title + '」的完整往來';
+  // (whom the board says it was, not whom the name looks like)
+  if (o.sessionId && o.sessionId !== sid && sessions.some((s) => s.sessionId === o.sessionId)) { const go = el('button', 'btn', '前往對話'); go.type = 'button'; go.addEventListener('click', () => { d.close(); openChat(o.sessionId); }); foot.prepend(go); }
+  const at = sessions.find((s) => s.sessionId === o.sessionId); sub.textContent = [at ? folderName(at.cwd) : '', o.provider ? provWord(o.provider) : '', list.length ? list.length + ' 則' : ''].filter(Boolean).join(' · ');
+  if (r.data.cut) body.append(el('p', 'hint pth-cut', '只列最近的部分，更早的沒有讀進來。'));
+  if (!list.length) body.append(el('p', 'hint', '找不到它們互相傳過的訊息。'));
+  const STATE = { sent: '已送達', queued: '排隊中，對方忙完就送達', failed: '沒送到', unknown: '不確定有沒有送到' };
+  for (const m of list) {
+    const out = m.dir === 'out', row = el('div', 'pth-m ' + (out ? 'out' : 'in') + (m.state === 'failed' ? ' failed' : '')), t = el('div', 'pth-t', m.text);
+    const when = m.at ? new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+    row.append(el('div', 'pth-w', [out ? (mine.title || '這個對話') : (o.title || o.name || name), when].filter(Boolean).join(' · ')), t);
+    if (out || m.state !== 'sent') row.append(el('div', 'pth-s', (STATE[m.state] || '') + (['failed', 'unknown'].includes(m.state) && m.note ? '：' + m.note : '')));
+    body.append(row); if (out || at) linkFiles(t, out ? sid : at.sessionId);   // (a file it names is one of its own folder's; its folder not known: not linked, rather than to another's)
+  }
+  body.scrollTop = body.scrollHeight;
 }
 const peerHue = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 // A message to this conversation's own subagent (asked 2026-12-13: 標成「交代給子代理」、跟對話之間的訊息分開，比較不重要):
@@ -14976,7 +14487,7 @@ function peerNode(it) {
   if (it.sub) return subNode(it);
   const inn = it.dir === 'in', m = el(inn ? 'div' : 'details', 'collab-msg peer-msg ' + (inn ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
   const name = inn ? it.name || '' : it.to || '';
-  const s = peerSession(name), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
+  const s = peerSession(peerCodeIn(name)), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
   const when = it.ts ? new Date(it.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
   const h = el('div', 'pm-h');
   const who = el('div', 'pm-who');
@@ -14986,8 +14497,12 @@ function peerNode(it) {
   h.append(who);
   if (s && !(cur() && cur().sessionId === s.sessionId)) {
     const go = el('button', 'btn small pm-go', '前往對話'); go.type = 'button'; go.title = '打開「' + ((s.title || name).slice(0, 60)) + '」';
-    go.addEventListener('click', () => { const t = peerSession(name); if (t) openChat(t.sessionId); else say('那個對話已經不在看板上', true); });
+    go.addEventListener('click', () => { const t = peerSession(peerCodeIn(name)); if (t) openChat(t.sessionId); else say('那個對話已經不在看板上', true); });
     h.append(go);
+  }
+  if (name && active) {
+    const all = el('button', 'btn small pm-all', '完整往來'); all.type = 'button'; all.title = '看這兩個對話互相說過的話，照時間排在一起';
+    all.addEventListener('click', () => peerThreadOpen(active, name, it)); h.append(all);
   }
   const text = String(it.text || '');
   if (!inn) {   // sent for you: one line, all of it when opened
@@ -15001,10 +14516,10 @@ function peerNode(it) {
   const way = el('div', 'pm-way'); way.append(peerIc('in'), '別的對話傳來');
   m.append(way, h);
   const long = text.length > PEER_FOLD || text.split('\n').length > 12;
-  const t = el('div', 'cmt', long ? text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…' : text); m.append(t); linkFiles(t, active);
+  const t = el('div', 'cmt', long ? text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…' : text); m.append(t); const of = s ? s.sessionId : active; linkFiles(t, of);   // (a file it names is one of its own folder's)
   if (long) {
     const b = el('button', 'btn cm-more', '展開全文'); b.type = 'button'; b.setAttribute('aria-expanded', 'false');
-    b.addEventListener('click', () => { const on = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(on)); b.textContent = on ? '收合' : '展開全文'; t.textContent = on ? text : text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…'; linkFiles(t, active); });
+    b.addEventListener('click', () => { const on = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(on)); b.textContent = on ? '收合' : '展開全文'; t.textContent = on ? text : text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…'; linkFiles(t, of); });
     m.append(b);
   }
   return m;
@@ -15597,7 +15112,7 @@ function place(it) {
   if (!col) return;
   const typing = col.querySelector('.typing');
   const before = typing || col.querySelector('.card.perm');
-  if (it.role === 'tool') {
+  if (it.role === 'tool' && !asPeer(it)) {
     const prev = before ? before.previousElementSibling : col.lastElementChild;
     let d = prev && prev.matches && prev.matches('details.tools') ? prev : null;
     if (!d) { d = el('details', 'tools'); d._item = true; d.append(el('summary')); col.insertBefore(d, before || null); }
@@ -16341,10 +15856,10 @@ function onLive(ev) {
     // round a refused step (bypassOf) - 2026-12-22, it was drawn as if it had gone through
     if (ev.toolFailed && !ev.declined && ev.useId) failedSteps.add(String(ev.useId));
     if (was) {
-      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!(ev.boardOk || was.boardOk), sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
+      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!(ev.boardOk || was.boardOk), sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key, peer: ev.peer });
       redrawTool(was);
     } else if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
-      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!ev.boardOk, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!ev.boardOk, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key, peer: ev.peer, ts: ev.peer ? Date.now() : undefined });
     }
     drawExtras(); queueDeniedBar();
   }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
@@ -16353,7 +15868,7 @@ function onLive(ev) {
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason, ts: Date.now() });
   else if (ev.type === 'authkept') { if (Array.isArray(ev.rules)) keptRules = ev.rules; authNotes = ev.notes || {}; redrawKept(); }
   // (one read from the transcript already, by its id there: told late, it was drawn twice - 2026-12-23)
-  else if (ev.type === 'peer') { if (!(ev.id && items.some((x) => x.id === ev.id))) append({ id: ev.id || undefined, role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true }); }
+  else if (ev.type === 'peer') { if (!(ev.id && items.some((x) => x.id === ev.id))) append({ id: ev.id || undefined, role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, relayId: ev.relayId, text: ev.text, ts: ev.ts, sub: ev.sub === true }); }
   // (its answer says a subagent took it - one called by its name: drawn again, as 交代給子代理)
   else if (ev.type === 'peersub') { const it = ev.useId && items.find((x) => x.role === 'peer' && x.useId === ev.useId); if (it && !it.sub) { it.sub = true; const old = document.querySelector('.collab-msg[data-use="' + CSS.escape(ev.useId) + '"]'); if (old) old.replaceWith(peerNode(it)); } }
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
@@ -17751,7 +17266,7 @@ async function loadStats(sid) {
     // transcript); no name at all: the whole id
     const ss = sessions.find((x) => x.sessionId === sid) || {}, id8 = String(sid).slice(0, 8).toLowerCase(), nm = ss.addr || ss.code || '';
     const tag = nm ? 'Session：' + nm + (nm.toLowerCase().includes(id8) ? '' : '（id ' + id8 + '）') : 'Session-id:' + sid;
-    const note = !nm ? '（這個 session 沒有開著，也沒有名字：傳不了訊息）' : !ss.addr ? '（這個對話現在沒在跑：在看板打開它、送一則訊息之後，別的對話才傳得到）' : ss.code && ss.code !== ss.addr ? '（閒下來後會改名為「' + ss.code + '」）' : '';
+    const note = !nm ? '（這個 session 沒有開著，也沒有名字：傳不了訊息）' : !ss.addr && ss.owner !== 'board' ? '（這個 session 現在沒開著：開起來之後，別的對話才傳得到）' : ss.code && ss.code !== ss.addr ? '（閒下來後會改名為「' + ss.code + '」）' : '';
     b.title = 'session ID：' + sid + (nm ? '\n名字：' + nm : '') + '\n按一下複製「' + tag + '」，貼到另一個對話的輸入框，' + (nm ? '它就能用名字傳訊息給這個 session、用 ID 找它的對話紀錄' : '它就能用 ID 找這個 session 的對話紀錄') + note;
     b.setAttribute('aria-label', '複製這個 session 的名字與 ID：' + tag);
     b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(tag); say('已複製 ' + tag); } catch (e) { say('複製不了，請自己選取：' + tag, true); } });
@@ -19700,11 +19215,10 @@ function syncBellM(m) {
 }
 new MutationObserver(() => { for (const m of document.querySelectorAll('.bell-m')) syncBellM(m); }).observe($('bellBtn'), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'title', 'hidden'] });
 // the dot on 更多 follows 收件's and 排程's
-for (const id of ['officeDot', 'schedDot', 'inboxDot', 'collabDot']) new MutationObserver(() => syncTabbar()).observe($(id), { attributes: true, attributeFilter: ['class'] });
+for (const id of ['officeDot', 'schedDot', 'inboxDot']) new MutationObserver(() => syncTabbar()).observe($(id), { attributes: true, attributeFilter: ['class'] });
 $('inboxBtn').addEventListener('click', drawInbox);
 $('officeBtn').addEventListener('click', drawOffice);
 $('schedBtn').addEventListener('click', drawSched);
-$('collabBtn').addEventListener('click', () => drawCollab());
 $('plugBtn').addEventListener('click', () => drawPlugins());
 $('homeBtn').addEventListener('click', drawHome);
 setInterval(() => { tickWar(); tickTasks(); tickOffice(); tickSched(); }, 1000);
@@ -19737,8 +19251,6 @@ function goPlace(at) {
   else if (at === 'past') drawPastPage();
   else if (at === 'office') drawOffice();
   else if (at === 'sched') drawSched();
-  else if (at === 'collab') drawCollab();
-  else if (/^collab-\d+$/.test(at)) drawCollabOne(Number(at.slice(7)));
   else if (at === 'plugins') drawPlugins();
   else if (at === 'more') drawHome();   // (更多 was a page for a day; it is a sheet now)
   else if (at === 'notices') { redrawLists(); drawNotices(); }

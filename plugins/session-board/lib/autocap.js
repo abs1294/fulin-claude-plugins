@@ -7,8 +7,8 @@
 // Counted in the database, so that starting the board again does not begin the count anew - and here as well, so that a
 // database that takes nothing does not let everything through.
 const HOUR_MS = 3600000;
-// messages between members of a collaboration have limits of their own (lib/collabrelay.js) and may be many; a schedule
-// may be set to every minute; a collaboration's brief is not counted here, it has its own (lib/briefguard.js); anything else is a handful a day
+// messages between conversations have limits of their own (lib/collabrelay.js) and may be many; a schedule
+// may be set to every minute; anything else is a handful a day
 const MAX = { relay: 60, schedule: 70, other: 20 };
 const kindOf = (k) => (Object.prototype.hasOwnProperty.call(MAX, k) ? k : 'other');
 

@@ -67,7 +67,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     // its menu: in sight, the two things, closed by Esc
     await p.click('.home-row .imgbtn');
     const menu = await p.evaluate(() => { const m = document.querySelector('.home-wrap .addmenu'), r = m.getBoundingClientRect(); return { on: !m.hidden, t: [...m.querySelectorAll('.am-t')].map((x) => x.textContent), inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0, top: document.elementFromPoint(r.left + 40, r.top + 20).closest('.addmenu') === m }; });
-    assert.deepStrictEqual(menu, { on: true, t: ['上傳圖片', '上傳檔案'], inside: true, top: true });
+    assert.deepStrictEqual(menu, { on: true, t: ['上傳圖片', '上傳檔案', '找別的對話'], inside: true, top: true });
     await p.keyboard.press('Escape'); assert.strictEqual(await p.evaluate(() => document.querySelector('.home-wrap .addmenu').hidden), true);
 
     // a picture and a file, words around them; send waits for the upload

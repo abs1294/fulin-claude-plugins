@@ -57,7 +57,7 @@
 //                   49,759 (the turn that ran the command), then 25,144 = inputTokens 2,288 + cachedReadTokens
 //                   22,835 + outputTokens 21 - the turnUsage in that turn's last usage_update, to the token.
 //   NOT measured: an "always allow", a turn that runs out of quota (its words are not known), a picture sent, a turn
-//   cancelled midway, the MCP tool of a collaboration member being called (a tool of another MCP server was - below),
+//   cancelled midway, the board's messaging tool being called (a tool of another MCP server was - below),
 //   whether plan mode writes nothing in an ACP session (in a headless run it wrote - below), anything off Windows.
 //
 // Measured 2026-12-27 for carrying Claude's setup over (0.108.0; asked: "不一樣的地方該改就改啊，請你全部做完"). The
@@ -229,8 +229,8 @@ function argsFor(o = {}) {
   return args;
 }
 const initializeParams = Gemini.initializeParams;
-// session/new, or session/load when a stored id passes the check: Gemini's params, and after the collaboration
-// member's messaging tool ({name, command, args, env: []} - lib/collabrelay.js geminiServers) the MCP servers Claude's
+// session/new, or session/load when a stored id passes the check: Gemini's params, and after the board's
+// messaging tool ({name, command, args, env: []} - lib/collabrelay.js geminiServers) the MCP servers Claude's
 // settings name (o.mcp, lib/portability.js antigravityMcp: {name: {command, args, env} | {url, headers}}), each in the
 // shape ACP gives it. Measured 2026-12-27 (agy 1.6.4): a stdio server handed in this way was started with its env and
 // its tool was called (as call_mcp_tool {ServerName: <name>, ToolName, Arguments}). An http one rides only when agy's
@@ -368,7 +368,7 @@ function approvalDecision(params, choice) {
 }
 // A full-access turn that is still asked, with no allow-once among the options (not seen: agy's two always had one)
 const FULL_CANCELLED = 'Antigravity 這一步沒有給只放行這一步的選項，看板不替你選別的，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。';
-// Is this request for the board's own collaboration messaging tool, to be let through without a card? It is when the
+// Is this request for the board's own messaging tool, to be let through without a card? It is when the
 // call is call_mcp_tool of exactly the board's server and one of its two tools - the structured names, never a
 // title or a command that mentions them. The shape is the one a real permission request had for another MCP server's
 // tool (header: MCP over ACP); the board's own tool was not itself called in a real turn. Anything else is "no", and

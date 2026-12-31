@@ -1,12 +1,15 @@
 'use strict';
-// Fixed names of sessions: what the other members of a collaboration reach a session by (SendMessage), the same whatever
-// its title becomes, however often its process is started again, and in every collaboration it joins. Kept in the board's
+// Fixed names of sessions: what another conversation reaches a session by (SendMessage, board_send_message), the same
+// whatever its title becomes and however often its process is started again. Kept in the board's
 // settings as 'sessionCodes': {n: the last number given, codes: {sessionId: name}, old: [names
 // that were given before and are one no more]}. Those given before 0.22.0 are in the
-// collaborations themselves (setting 'collabs'): of several, the one of a collaboration under way, then the latest.
+// collaborations there were until 2026-12-31 (setting 'collabs', still read for them): of several, the one of a collaboration under way, then the latest.
 // Also read by scripts/usage-scan.js and scripts/notify-hook.js, which run on their own: Claude Code writes a session's
 // name down as its title, and a fixed name says nothing of what the conversation is about.
-const Collab = require('./collab');
+// Only what needs no quoting anywhere, and never read as an option (it goes on command lines: --name).
+function safeName(v) {
+  return String(v || '').normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Extended_Pictographic}]/gu, '').replace(/[\s"'`$&|<>^%!;:(){}\[\]*?~#\\\/,=@]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+}
 
 const collabsOf = (value) => { const v = value('collabs', []); return Array.isArray(v) ? v.filter((c) => c && Array.isArray(c.members)).map((c) => Object.assign({}, c, { members: c.members.filter((m) => m && typeof m === 'object') })) : []; };
 const once = (value) => { const m = new Map(); return (k, d) => { if (!m.has(k)) m.set(k, value(k, d)); return m.get(k); }; };   // each setting read once
@@ -14,7 +17,7 @@ const once = (value) => { const m = new Map(); return (k, d) => { if (!m.has(k))
 function book(value) {
   const v = value('sessionCodes', {}), codes = {}, own = v && v.codes && typeof v.codes === 'object' ? v.codes : {};
   // (read out of the collaborations only while nothing is written down: freeze)
-  if (!(v && v.codes)) for (const c of collabsOf(value).sort((a, b) => (a.state === 'active') - (b.state === 'active') || (a.id || 0) - (b.id || 0))) for (const m of c.members) { const n = Collab.safeName(m.name); if (n && m.sessionId) codes[m.sessionId] = n; }
+  if (!(v && v.codes)) for (const c of collabsOf(value).sort((a, b) => (a.state === 'active') - (b.state === 'active') || (a.id || 0) - (b.id || 0))) for (const m of c.members) { const n = safeName(m.name); if (n && m.sessionId) codes[m.sessionId] = n; }
   Object.assign(codes, own);
   const seen = new Set();
   for (const sid of Object.keys(codes)) { if (seen.has(codes[sid])) codes[sid] = codes[sid].slice(0, 60) + '-' + sid.slice(0, 8); seen.add(codes[sid]); }
@@ -36,7 +39,7 @@ function fixed(sid, cwd) {
   const id = String(sid || ''), dir = String(cwd || '').replace(/[\\/]+$/, '');
   if (!/^[0-9a-f]{8}/i.test(id) || !String(cwd || '').trim()) return '';
   const base = dir.split(/[\\/]/).pop() || '';
-  return (Collab.safeName(base).slice(0, 40).replace(/-+$/, '') || 'x') + '-' + id.slice(0, 8).toLowerCase();
+  return (safeName(base).slice(0, 40).replace(/-+$/, '') || 'x') + '-' + id.slice(0, 8).toLowerCase();
 }
 // A name of this form (what fixed gives, or one left behind: "-old"): those written down are used; older forms are not
 // (only of what the board itself wrote down; every form own() below makes: "-<8 hex>", then more of its id, "-old-<8 hex>",
@@ -80,23 +83,6 @@ function remember(value, put, sid, name) {
   b.codes[sid] = n; put('sessionCodes', b);
   return n;
 }
-// The session's name, given now if it has none. put: (key, value) -> saves it; live: names in use now (a settings store
-// that was lost starts its numbers over, while sessions still carry the old ones)
-function give(value, put, sid, short, pattern, live = []) {
-  const b = book(value); if (b.codes[sid]) return b.codes[sid];
-  const taken = new Set(Object.values(b.codes).concat(b.old, live));
-  let name;
-  // a pattern that leaves the number out, or a name too long for it: the number first
-  do { b.n++; name = Collab.fixedName(pattern, b.n, short); if (!name || taken.has(name)) name = Collab.fixedName('', b.n, short); } while (taken.has(name));
-  b.codes[sid] = name; put('sessionCodes', b);
-  return name;
-}
-// A conversation that goes on as another one (a message edited and sent again): the name goes along. -> the name, or ''
-function move(value, put, from, to) {
-  const b = book(value), name = b.codes[from]; if (!name || from === to) return '';
-  delete b.codes[from]; b.codes[to] = name; put('sessionCodes', b);
-  return name;
-}
 // The same, for what asks at every refresh and every process start: read at most once a second, and again at once after
 // any change made here. One per settings store (value).
 let seen = { at: 0, value: null, codes: {}, known: new Set() };
@@ -108,4 +94,14 @@ function cached(value, put) {
   return seen;
 }
 const changed = (f) => (...a) => { try { return f(...a); } finally { seen.at = 0; } };
-module.exports = { fixed, isFixed, kept, carry: changed(carry), remember: changed(remember), book, known, cached, freeze: changed(freeze), give: changed(give), move: changed(move) };
+// What else a session was called by: its names in the collaborations there were (others may still write to it by them)
+// (all a member could be reached by then: the name it was given, the ones it was seen under)
+const namesOf = (m) => [m.name, safeName(m.name), m.seenName, m.addr, m.actualName].concat(Array.isArray(m.names) ? m.names : []).filter((x) => typeof x === 'string' && x);
+const also = (value, sid) => [...new Set(collabsOf(value).flatMap((c) => c.members.filter((m) => m.sessionId === sid).flatMap(namesOf)))];
+// The other way: whose a name written down is ('' nobody's, or more than one's)
+function whose(value, name) {
+  const b = book(value), ids = new Set(Object.keys(b.codes).filter((sid) => b.codes[sid] === name));
+  if (!ids.size) for (const c of collabsOf(value)) for (const m of c.members) if (m.sessionId && namesOf(m).includes(name)) ids.add(m.sessionId);
+  return ids.size === 1 ? [...ids][0] : '';
+}
+module.exports = { also, whose, safeName, fixed, isFixed, kept, carry: changed(carry), remember: changed(remember), book, known, cached, freeze: changed(freeze) };

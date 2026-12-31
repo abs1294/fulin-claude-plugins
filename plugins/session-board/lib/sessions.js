@@ -128,7 +128,7 @@ function lastTitles(file, o = {}) {
 // Caches keyed by file, invalidated by size+mtime, so a 3-second poll costs a
 // stat per session instead of a read.
 const titleCache = new Map();
-// Names the board gave sessions to be reached by (--name; lib/collab.js): Claude Code also writes them down as the
+// Names the board gave sessions to be reached by (--name; lib/codes.js): Claude Code also writes them down as the
 // session's title, and they say nothing of what the conversation is about - the title before is used.
 let codes = new Set();
 function setCodes(list) {

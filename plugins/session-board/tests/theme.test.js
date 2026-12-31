@@ -231,8 +231,7 @@ const ON_STATES = '<div class="desks">'
   + '<div class="head"><div class="who"><div class="s">' + ['review', 'sched', 'running', 'yours'].map((k) => '<b class="' + k + '" data-t="head b.' + k + '">字</b>').join('') + '</div></div></div>'
   + ['wait', 'stuck', 'sched', 'run', 'done'].map((k) => '<div class="lrow ' + k + '"><em data-t="lrow.' + k + ' em">字</em></div>').join('')
   + '<div class="more-row need"><small data-t="more-row.need small">字</small></div>'
-  + ['yours review', 'yours', 'stuck'].map((k) => '<div class="item ' + k + '"><div class="m" data-t="item.' + k.replace(' ', '.') + ' .m">字</div></div>').join('')
-  + '<div class="collab-open behind" data-t="collab-open.behind">字</div>';
+  + ['yours review', 'yours', 'stuck'].map((k) => '<div class="item ' + k + '"><div class="m" data-t="item.' + k.replace(' ', '.') + ' .m">字</div></div>').join('');
 const SURFACES = [['the page', 'var(--bg)'], ['the side', 'var(--side)'], ['a selected row', 'var(--active)']];
 const LOOKS = [];
 for (const [nm, g] of Object.entries(GROUNDS)) for (const mode of ['light', 'dark']) LOOKS.push([nm + ' ' + (mode === 'dark' ? '深色' : '淺色'), { mode, ground: g, glass: false }]);

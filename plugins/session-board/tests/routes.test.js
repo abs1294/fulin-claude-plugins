@@ -2561,192 +2561,65 @@ test('the model for small judgements: one setting for the next step, the inbox a
   await post('/api/config', { decideModel: 'haiku' });
 });
 
-test('collaborations: started (ledger, names, bypass, briefs), read back, a decision passed on, ended', async () => {
-  for (const r of ['GET /api/collabs', 'GET /api/collab', 'POST /api/collab/create', 'POST /api/collab/decide', 'POST /api/collab/end', 'POST /api/collab/relay']) asked.add(r);
-  let B = (await post('/api/new', { cwd: WORK })).json.sessionId;
+test('a conversation keeps the name others reach it by: carried on from an earlier message, /clear on the board and in a terminal; a copy has its own', async () => {
+  for (const r of ['POST /api/collab/relay', 'GET /api/peer-thread']) asked.add(r);
+  const Codes = require('../lib/codes'), dir = path.join(CLAUDE, 'projects', S.encodeCwd(WORK));
   const TT = uuid(77); terminalSession(TT); await new Promise((r) => setTimeout(r, 1100));   // a terminal session of its own (the earlier tests end theirs)
-  // what is refused
-  assert.strictEqual((await post('/api/collab/create', { goal: '', members: [{ sessionId: B }, { sessionId: TT }] })).status, 400, 'a goal');
-  assert.strictEqual((await post('/api/collab/create', { goal: 'x', members: [{ sessionId: B }] })).status, 400, 'two members at least');
-  assert.strictEqual((await post('/api/collab/create', { goal: 'x', members: [{ sessionId: B }, { sessionId: uuid(99) }] })).status, 404, 'a session that is not there');
-  assert.strictEqual((await post('/api/collab/create', { goal: 'x', folder: HOME, members: [{ sessionId: B }, { sessionId: TT }] })).status, 400, 'the ledger only in a member\'s folder');
-  const n0 = procs.length;
-  const r = await post('/api/collab/create', { goal: '對齊增量同步規格', bypass: true, members: [{ sessionId: B, role: 'ALPHA', does: '推送端' }, { sessionId: TT, role: 'BETA', does: '接收端' }] });
-  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
-  const id = r.json.id, ledger = r.json.ledger;
-  assert.strictEqual(ledger, path.join(WORK, '.claude', 'collab', id + '.md'));
-  const text = fs.readFileSync(ledger, 'utf8');
-  const codeA = r.json.results.find((x) => x.role === 'ALPHA').name, codeB = r.json.results.find((x) => x.role === 'BETA').name;
-  // each member's fixed name: its folder and the first 8 of its id (0.38.0)
-  // (the test's ids all begin 00000000: the second to take one name gets more of its id - lib/codes.js remember)
-  assert.ok(codeA === require('../lib/codes').fixed(B, WORK) && codeB.startsWith('work-' + TT.slice(0, 8)) && codeA !== codeB, codeA + ' ' + codeB);
-  for (const want of ['## 目標', '對齊增量同步規格', '## 成員與分工', codeA, codeB, '| 介面 | 提供方 | 版本／最後改動 | ALPHA | BETA |', '## 承諾清單', '## 待你裁定', '## 使用者裁定', '## 合作規則']) assert.ok(text.includes(want), 'ledger has ' + want);
-  const byRole = Object.fromEntries(r.json.results.map((x) => [x.role, x]));
-  assert.deepStrictEqual([byRole.ALPHA.rename, byRole.ALPHA.brief, byRole.BETA.rename], ['start', 'sent', 'by-you'], JSON.stringify(r.json.results));
-  assert.ok(['now', 'after-turn'].includes(byRole.ALPHA.bypass));
-  // the board conversation: started without approvals, told its name and the brief
-  assert.strictEqual(channels.get(B).skipPermissions, true);
-  let started = procs.slice(n0).find((x) => x.args.includes('--dangerously-skip-permissions'));
-  assert.ok(started, 'its process runs in bypass');
-  const said = started.p.stdin.written.map((w) => JSON.stringify(w)).join('\n');
-  assert.strictEqual(started.args[started.args.indexOf('--name') + 1], codeA, 'started under its fixed name');
-  assert.ok(!said.includes('/rename'), 'nothing to rename');
-  assert.ok(said.includes('【合作 #' + id + '】') && said.includes(codeB) && said.includes(ledger.replace(/\\/g, '\\\\')), 'brief: the other member by name, and the ledger');
-  // the list and one in full
-  const l = (await get('/api/collabs')).json;
-  assert.ok(l.collabs.some((c) => c.id === id && c.state === 'active' && c.members.length === 2));
-  const d = (await get('/api/collab?id=' + id)).json;
-  assert.deepStrictEqual([d.goal, d.ledgerMissing, d.members.map((m) => m.role)], ['對齊增量同步規格', false, ['ALPHA', 'BETA']]);
-  assert.deepStrictEqual(d.renameCommands.map((x) => x.command), ['/rename ' + codeB], 'the terminal session: the line to paste');
-  assert.strictEqual((await get('/api/collab?id=999')).status, 404);
-  // a member of a collaboration edits a message and sends it again: carried on in place, the same member under the same
-  // name; told of the collaboration again only when its notice was in the part gone back from
+  let B = (await post('/api/new', { cwd: WORK })).json.sessionId;
+  const codeA = channels.codeOf(B); assert.strictEqual(codeA, Codes.fixed(B, WORK), 'its folder and the first 8 of its id (0.38.0)');
+  // what the messages between two are asked with
+  assert.strictEqual((await get('/api/peer-thread?sid=' + uuid(99) + '&with=x')).status, 404, 'a conversation that is not there');
+  { const t = await get('/api/peer-thread?sid=' + B + '&with=' + encodeURIComponent('沒這個人')); assert.deepStrictEqual([t.status, t.json.items, t.json.other.sessionId], [200, [], '']); }
+  assert.strictEqual((await post('/api/collab/relay', { method: 'board_list_conversations' })).status, 401, 'the board\'s own token is no conversation\'s');
+  // a message edited and sent again: the same conversation under the same name; the very first one: a new one, that takes the name
   {
-    const dir = path.join(CLAUDE, 'projects', S.encodeCwd(WORK)), ts = new Date().toISOString();
+    const ts = new Date().toISOString();
     const said = (sid, u, p, text) => line({ type: 'user', uuid: uuid(u), parentUuid: p, sessionId: sid, cwd: WORK, timestamp: ts, message: { role: 'user', content: text } });
     const reply = (sid, u, p) => line({ type: 'assistant', uuid: uuid(u), parentUuid: uuid(p), sessionId: sid, cwd: WORK, timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } });
-    const rows = (sid) => [said(sid, 81, null, '第一句'), reply(sid, 82, 81), said(sid, 83, uuid(82), '（看板自動送出）【合作 #' + id + '】說明'), reply(sid, 84, 83), said(sid, 85, uuid(84), '第二句')].join('\n') + '\n';
     const go = async (from, at, text) => {
-      fs.writeFileSync(path.join(dir, from + '.jsonl'), rows(from)); const n0 = procs.length; delete channels.get(from).skipPermissions;   // (one that came from a terminal has none of its own)
+      fs.writeFileSync(path.join(dir, from + '.jsonl'), [said(from, 81, null, '第一句'), reply(from, 82, 81), said(from, 85, uuid(82), '第二句')].join('\n') + '\n'); const n0 = procs.length;
       const r = await post('/api/rewind', { sessionId: from, at: uuid(at), text }); assert.strictEqual(r.status, 200, r.text);
       const to = r.json.sessionId, pr = procs.slice(n0).find((x) => x.args.includes(to));
-      assert.strictEqual(pr.args[pr.args.indexOf('--name') + 1], codeA, 'under the same name');
-      assert.ok(pr.args.includes('--dangerously-skip-permissions'), 'and without asking, as its collaboration does');
-      if (r.json.inPlace) assert.deepStrictEqual([to, !!channels.get(from), channels.codeOf(to)], [from, true, codeA], 'the same conversation');
+      assert.strictEqual(pr.args[pr.args.indexOf('--name') + 1], codeA, 'started under the same name');
+      if (r.json.inPlace) assert.deepStrictEqual([to, channels.codeOf(to)], [from, codeA]);
       else { assert.deepStrictEqual([channels.get(from), channels.codeOf(to)], [null, codeA]); const left = channels.codeOf(from); assert.ok(left && left !== codeA, 'the one left behind: a name of its own (' + left + ')'); }
-      const now = (await get('/api/collab?id=' + id)).json;
-      assert.deepStrictEqual(now.members.map((m) => [m.role, m.sessionId, m.name]), [['ALPHA', to, codeA], ['BETA', TT, codeB]]);
-      const led = fs.readFileSync(ledger, 'utf8'); assert.ok(led.includes(to) && (to === from || !led.includes(from)), 'the ledger has the one that goes on');
-      return { to, pr, words: JSON.stringify(pr.p.stdin.written) };
+      channels.get(to).state = 'idle'; return to;
     };
-    const tt = procs.length;
-    const a = await go(B, 85, '改過的第二句'); assert.ok(a.words.includes('改過的第二句') && !a.words.includes('【合作 #'), 'it knows of the collaboration already');
-    const b = await go(a.to, 83, '回到說明之前'); assert.ok(b.words.includes('回到說明之前') && b.words.includes('【合作 #' + id + '】') && b.words.includes(codeB), 'from before it was told: told again');
-    { const w = b.pr.p.stdin.written.filter((x) => x.type === 'user').map((x) => JSON.stringify(x.message.content)); assert.deepStrictEqual([w.length, /回到說明之前/.test(w[0]) && !/合作 #/.test(w[0]), /看板自動送出/.test(w[1])], [2, true, true], 'yours by itself, first; the board\'s after it'); }
-    const c = await go(b.to, 81, '從頭'); assert.ok(c.words.includes('【合作 #' + id + '】'), 'started afresh: told again');
-    assert.strictEqual(channels.get(c.to).title, '從頭', 'the title from your words, not the board\'s');
-    assert.strictEqual(procs.length - tt, 3, 'nobody else was told anything');
-    const last = c.to, ch = channels.get(last);
-    started = procs.find((x) => x.args.includes(last)); B = last; ch.state = 'idle';
+    const a = await go(B, 85, '改過的第二句'); assert.strictEqual(a, B);
+    B = await go(a, 81, '從頭'); assert.notStrictEqual(B, a); assert.strictEqual(channels.get(B).title, '從頭');
   }
-  // a name given to it on the board: its own title there, not what the others reach it by
+  const cb = channels.get(B), started = procs.filter((x) => x.args.includes(B)).pop();
+  // a name given to it on the board: its title there, not what the others reach it by
   const rn = await post('/api/rename', { sessionId: B, name: '我取的標題' });
   assert.deepStrictEqual([rn.json.name, rn.json.synced], ['我取的標題', false]);
-  assert.ok(!started.p.stdin.written.map((w) => JSON.stringify(w)).join('\n').includes('/rename'), 'not renamed in Claude Code');
-  await post('/api/rename', { sessionId: B, name: '' });
-  // the terminal member's registered name changes (its process restarted): in the ledger's members section; nobody is told
-  const regFile = fs.readdirSync(path.join(CLAUDE, 'sessions')).map((n) => path.join(CLAUDE, 'sessions', n)).find((x) => { try { return JSON.parse(fs.readFileSync(x, 'utf8')).sessionId === TT; } catch (e) { return false; } });
-  const reg = JSON.parse(fs.readFileSync(regFile, 'utf8')); const firstName = reg.name;
-  const writes = () => procs.reduce((n, x) => n + (x.p.stdin.written || []).length, 0);
-  await get('/api/sessions'); await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions');   // seen once under its first name: nobody told
-  const before = [procs.length, writes()];
-  reg.name = 'project-b-zz'; fs.writeFileSync(regFile, JSON.stringify(reg));
-  await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions'); await new Promise((r) => setTimeout(r, 300));
-  assert.ok(fs.readFileSync(ledger, 'utf8').includes('代號 `' + codeB + '`（現在登記的名字是 `project-b-zz`'), 'the ledger has the new name next to the fixed one');
-  assert.deepStrictEqual([procs.length, writes()], before, 'no message to anyone, no process started');
-  reg.name = firstName; fs.writeFileSync(regFile, JSON.stringify(reg));
-  // a question in the ledger, answered: written word for word and sent to every member
-  fs.writeFileSync(ledger, fs.readFileSync(ledger, 'utf8').replace('## 待你裁定\n', '## 待你裁定\n\n- [ ] 髒資料誰處理？\n'));
-  assert.deepStrictEqual((await get('/api/collab?id=' + id)).json.open.pending, [{ done: false, question: '髒資料誰處理？' }]);
-  assert.strictEqual((await post('/api/collab/decide', { id, question: '沒有這題', answer: 'x' })).status, 404);
-  const dec = await post('/api/collab/decide', { id, question: '髒資料誰處理？', answer: '視為業務端的髒資料，人工處理' });
-  assert.strictEqual(dec.status, 200, JSON.stringify(dec.json));
-  const after = fs.readFileSync(ledger, 'utf8');
-  assert.ok(after.includes('- [x] 髒資料誰處理？') && after.includes('使用者原話：視為業務端的髒資料，人工處理'));
-  assert.ok(started.p.stdin.written.map((w) => JSON.stringify(w)).join('\n').includes('視為業務端的髒資料，人工處理'), 'passed on to the board conversation');
-  assert.strictEqual((await post('/api/collab/decide', { id, question: '髒資料誰處理？', answer: 'again' })).status, 404, 'decided once');
-  // its process is kept while the collaboration is under way - not when it also runs somewhere else
-  const cb = channels.get(B), procB = cb.proc;
-  const trB = path.join(CLAUDE, 'projects', S.encodeCwd(WORK), B + '.jsonl'), trT = S.findTranscript(TT, WORK, path.join(CLAUDE, 'projects'));
-  fs.writeFileSync(trB, line({ type: 'user', uuid: uuid(81), parentUuid: null, sessionId: B, cwd: WORK, timestamp: new Date().toISOString(), message: { role: 'user', content: 'x' } }) + '\n');
-  let tick = 0; const at = (t) => { fs.writeFileSync(trB, line({ type: 'assistant', uuid: uuid(82), parentUuid: null, sessionId: B, cwd: WORK, timestamp: new Date(t).toISOString(), message: { role: 'assistant', model: 'claude-x', content: [{ type: 'text', text: 'x' }] } }) + '\n' + line({ type: 'assistant', uuid: uuid(83), timestamp: new Date().toISOString(), message: { model: '<synthetic>', content: [] } }) + '\n'); tick++; fs.utimesSync(trB, Date.now() / 1000, Date.now() / 1000 - 60 + tick); };
-  if (trT) fs.rmSync(trT, { force: true });
-  cb.state = 'idle'; at(Date.now() - 3 * 86400000);   // (the file itself was written just now: a process started, not work)
-   assert.strictEqual(channels.keepAlive(B), false, 'nobody at work for days');
-  cb.state = 'busy'; assert.strictEqual(channels.keepAlive(B), true, 'in the middle of a turn');
-  cb.state = 'idle'; at(Date.now() - 3600000); assert.strictEqual(channels.keepAlive(B), true);
-  cb.proc = null;
-  const other = path.join(CLAUDE, 'sessions', '999901.json');
-  fs.writeFileSync(other, JSON.stringify({ pid: process.pid, sessionId: B, cwd: WORK, kind: 'interactive', entrypoint: 'cli', status: 'idle', name: 'x' }));
-  assert.strictEqual(channels.keepAlive(B), false, 'open in a terminal: left alone');
-  fs.rmSync(other); cb.proc = procB;
-  assert.deepStrictEqual([channels.keepAlive(B), channels.keepAlive(TT), channels.codeOf(B), channels.codeOf(uuid(98))], [true, false, codeA, '']);
-  // however it comes back onto the board, it runs without asking (its collaboration does)
-  { const back = channels.create(WORK, B); assert.deepStrictEqual([channels.bypasses(back), back.skipPermissions], [true, undefined], 'asked at every start, not written down'); channels.map.set(B, cb); const other = channels.create(WORK, uuid(97)); assert.strictEqual(channels.bypasses(other), false); channels.remove(uuid(97)); }
-  // a copy of it has a name of its own; a terminal opened for another session does not get this one's
-  const F = channels.create(WORK); F.forkOf = B;
-  const codeF = channels.codeOf(F.sessionId); assert.ok(codeF && codeF !== codeA && channels.codeOf(F.sessionId) === codeF, codeF);
-  channels.remove(F.sessionId);
-  const G = channels.create(WORK); G.forkOf = B; const trG = path.join(CLAUDE, 'projects', S.encodeCwd(WORK), G.sessionId + '.jsonl'); fs.writeFileSync(trG, '{}\n');
-  assert.strictEqual(channels.codeOf(G.sessionId), require('../lib/codes').fixed(G.sessionId, WORK), 'a copy that has long been going its own way: its own name, as every conversation of the board (0.38.0)'); channels.remove(G.sessionId); fs.rmSync(trG);
-  // running under another name when it joins another collaboration: told its own once, not at every one
-  const renames = () => procs.flatMap((x) => x.p.stdin.written || []).filter((w) => JSON.stringify(w).includes('/rename ' + codeA)).length;
-  cb.startedAs = 'x'; cb.state = 'idle';
-  for (let k = 0; k < 2; k++) await post('/api/collab/create', { goal: 'once ' + k, bypass: false, members: [{ sessionId: B, role: 'ALPHA' }, { sessionId: TT, role: 'BETA' }] });
-  // (0.92.0) an idle Claude member's process is restarted at joining so it starts with the messaging tool - and so under
-  // its own name: no /rename is needed then, and none is sent twice
-  assert.strictEqual(renames(), 0, 'renamed ' + renames() + ' times');
-  assert.strictEqual(channels.get(B).startedAs, codeA, 'running under its own name');
-  started = procs.filter((x) => x.args.includes(B)).pop(); assert.strictEqual(cb.proc, started.p, 'the process it was restarted into');
-  const extra = (await get('/api/collabs')).json.collabs.filter((c) => /^once /.test(c.goal)).map((c) => c.id); for (const k of extra) await post('/api/collab/end', { id: k });
-  // /clear: the conversation goes on under another id - its name, place, schedule and the name you gave it along
+  assert.ok(!JSON.stringify(started.p.stdin.written).includes('/rename'), 'not renamed in Claude Code');
+  // a copy of it has a name of its own
+  const F = channels.create(WORK); F.forkOf = B; const codeF = channels.codeOf(F.sessionId);
+  assert.ok(codeF && codeF !== codeA && channels.codeOf(F.sessionId) === codeF, codeF); channels.remove(F.sessionId);
+  // /clear: goes on under another id - its name and the title you gave it along
   {
-    const to = uuid(96), pB = cb.proc; await post('/api/rename', { sessionId: B, name: '我的名字' });
-    cb.proc = started.p; started.p.out({ type: 'conversation_reset', trigger: 'clear', session_id: B, new_conversation_id: uuid(95) }); started.p.out({ type: 'system', subtype: 'session_title_changed', session_id: to });
+    const to = uuid(96); cb.proc = started.p;
+    started.p.out({ type: 'conversation_reset', trigger: 'clear', session_id: B, new_conversation_id: uuid(95) }); started.p.out({ type: 'system', subtype: 'session_title_changed', session_id: to });
     assert.deepStrictEqual([channels.get(B), channels.get(to) === cb, channels.codeOf(to)], [null, true, codeA]);
-    const now = (await get('/api/collab?id=' + id)).json; assert.deepStrictEqual(now.members.map((m) => m.sessionId), [to, TT]);
-    assert.ok(fs.readFileSync(ledger, 'utf8').includes(to));
-    assert.strictEqual((await get('/api/sessions')).json.sessions.find((s) => s.sessionId === to).title, '我的名字');
-    await post('/api/rename', { sessionId: to, name: '' }); cb.proc = pB; B = to; cb.state = 'idle';
+    assert.strictEqual((await get('/api/sessions')).json.sessions.find((s) => s.sessionId === to).title, '我取的標題');
+    await post('/api/rename', { sessionId: to, name: '' }); cb.state = 'idle';
   }
-  // ended: kept, marked; no more decisions
-  assert.strictEqual((await post('/api/collab/end', { id })).status, 200);
-  assert.strictEqual((await get('/api/collab?id=' + id)).json.state, 'ended');
-  assert.strictEqual(channels.keepAlive(B), false, 'nor once it has ended');
-  assert.strictEqual((await post('/api/collab/decide', { id, question: 'x', answer: 'y' })).status, 409);
-  assert.strictEqual((await post('/api/collab/end', { id: 999 })).status, 404);
-  assert.strictEqual((await post('/api/collab/create', { goal: 'again', members: [{ sessionId: B, role: 'ALPHA' }, { sessionId: TT, role: 'BETA' }] })).json.id, id + 3, 'numbered on');
-  const again = (await get('/api/collab?id=' + (id + 3))).json.members.map((m) => m.name);
-  assert.deepStrictEqual(again, [codeA, codeB], 'the same fixed names in the next collaboration');
-  // a ledger left from an earlier database where the next one would go: skipped, not overwritten and not refused
-  const leftOver = path.join(WORK, '.claude', 'collab', (id + 4) + '.md'); fs.writeFileSync(leftOver, '舊的帳本');
-  const skip = await post('/api/collab/create', { goal: 'third', members: [{ sessionId: B, role: 'ALPHA' }, { sessionId: TT, role: 'BETA' }] });
-  assert.deepStrictEqual([skip.status, skip.json.id, fs.readFileSync(leftOver, 'utf8')], [200, id + 5, '舊的帳本']);
-  // a member whose permission mode cannot be read (a terminal session that has not written it yet): not taken as agreeing
-  const d3 = (await get('/api/collab?id=' + skip.json.id)).json;
-  const beta = d3.members.find((m) => m.role === 'BETA');
-  if (!beta.mode) assert.deepStrictEqual([d3.modesAgree, d3.modesUnknown], [false, ['BETA']], 'unknown is not agreeing');
-  // a board conversation that is busy when it joins: its name and brief wait until it is idle (its process is restarted
-  // for the new mode after the turn - what is written in the middle of it could go with it)
-  const C2 = (await post('/api/new', { cwd: WORK })).json.sessionId;
-  await post('/api/send', { sessionId: C2, text: 'busy' });
-  const ch2 = channels.get(C2); ch2.state = 'busy';
-  const busy = await post('/api/collab/create', { goal: 'fourth', bypass: true, members: [{ sessionId: C2, role: 'GAMMA' }, { sessionId: TT, role: 'BETA' }] });
-  const g = busy.json.results.find((x) => x.role === 'GAMMA');
-  assert.deepStrictEqual([g.rename, g.brief], ['after-turn', 'after-turn'], JSON.stringify(busy.json.results));
-  const written = () => procs.filter((x) => x.args.includes(C2) || (x.p.stdin.written || []).some((w) => JSON.stringify(w).includes('busy'))).flatMap((x) => x.p.stdin.written).map((w) => JSON.stringify(w)).join('\n');
-  assert.ok(g.name === require('../lib/codes').fixed(C2, WORK) && !written().includes('/rename ' + g.name), 'not sent while it is busy');
-  ch2.state = 'idle'; await get('/api/sessions'); await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions'); await new Promise((r) => setTimeout(r, 300));
-  // (it runs under its fixed name from its start - 0.38.0 - so no /rename is needed: only the brief)
-  const startedC2 = procs.filter((x) => x.args.includes(C2)).pop();
-  assert.ok(startedC2.args[startedC2.args.indexOf('--name') + 1] === g.name && written().includes('【合作 #' + busy.json.id + '】'), 'sent once it is idle');
-  const left = (await get('/api/collab?id=' + busy.json.id)).json.members.find((m) => m.role === 'GAMMA');
-  assert.ok(!left.pending, 'and not again');
-  // /clear typed in a member's terminal: the same process, another session id just begun - the member follows; /resume, to
-  // a conversation that was there before: it does not
+  // /clear typed in a terminal: the same process, another session id just begun - the name follows; /resume, to a
+  // conversation that was there before: it does not
   {
-    const cid = busy.json.id, nowBeta = async () => (await get('/api/collab?id=' + cid)).json.members.find((m) => m.role === 'BETA').sessionId, look = async () => { await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions'); await get('/api/sessions'); };
+    const look = async () => { await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions'); await get('/api/sessions'); };
     const f = fs.readdirSync(path.join(CLAUDE, 'sessions')).map((x) => path.join(CLAUDE, 'sessions', x)).find((x) => { try { return JSON.parse(fs.readFileSync(x, 'utf8')).sessionId === TT; } catch (e) { return false; } });
     const was = JSON.parse(fs.readFileSync(f, 'utf8')), as = (sid) => fs.writeFileSync(f, JSON.stringify(Object.assign({}, was, { sessionId: sid })));
+    const conf = require('../lib/config'), codeB = Codes.remember(conf.value, conf.setValue, TT, Codes.fixed(TT, WORK));   // (one that was the board's, open in a terminal now, has kept its name)
     await look();
-    const OLD = uuid(93), oldF = path.join(CLAUDE, 'projects', S.encodeCwd(was.cwd), OLD + '.jsonl'); fs.mkdirSync(path.dirname(oldF), { recursive: true }); fs.writeFileSync(oldF, '{}\n');
+    const OLD = uuid(93), oldF = path.join(CLAUDE, 'projects', S.encodeCwd(was.cwd), OLD + '.jsonl'); fs.mkdirSync(path.dirname(oldF), { recursive: true });
     // (one that was itself begun by clearing, long ago, and is resumed now: still not it)
     const cleared = (t) => line({ type: 'user', timestamp: new Date(t).toISOString(), message: { role: 'user', content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>' } }) + '\n';
-    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.deepStrictEqual([await nowBeta(), ((c) => c === '' || c.startsWith(require('../lib/codes').fixed(OLD, was.cwd)))(channels.codeOf(OLD))], [TT, true], 'its own name (0.38.0; none while its folder is not known yet), not carried from the member');
+    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.notStrictEqual(channels.codeOf(OLD), codeB, 'its own name, not carried');
     as(TT); await look();
-    const T2 = uuid(94), f2 = path.join(path.dirname(oldF), T2 + '.jsonl'); as(T2); await look(); assert.strictEqual(await nowBeta(), TT, 'nothing written yet: not decided');
+    const T2 = uuid(94), f2 = path.join(path.dirname(oldF), T2 + '.jsonl'); as(T2); await look(); assert.notStrictEqual(channels.codeOf(T2), codeB, 'nothing written yet: not decided');
     fs.writeFileSync(f2, line({ type: 'mode' }) + '\n' + cleared(Date.now())); await look();
-    assert.deepStrictEqual([await nowBeta(), channels.codeOf(T2)], [T2, codeB]);
+    assert.strictEqual(channels.codeOf(T2), codeB);
   }
 });
 

@@ -112,7 +112,7 @@ function initializeParams() {
 // (an id from the old stream-json runs may not load, header). mcpServers is
 function sessionParams(o = {}) {
   // mcpServers: Gemini reads its own settings' servers; the board adds only
-  // its collaboration messaging tool for a member (lib/collabrelay.js),
+  // its messaging tool (lib/collabrelay.js),
   // session-only, never written into Gemini's settings.json.
   const p = { cwd: String(o.cwd || ''), mcpServers: o.mcpEntry ? require('./collabrelay').geminiServers(o.mcpEntry) : [] };
   if (o.sessionId && SESSION_ID.test(String(o.sessionId))) p.sessionId = String(o.sessionId);

@@ -1222,7 +1222,7 @@ test('a message the board sends by itself leaves your draft and what you ran wit
 
 test('a command of the board\'s own (quietly) leaves your draft, what you ran and what is unread; /clear is followed; a kept process is renewed only after the old one is gone', () => {
   const d = tmp(), log = [];
-  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fakeSpawn(log), transcriptOf: () => null, keepAlive: () => true, mustBypass: (s) => s === 'x' });
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fakeSpawn(log), transcriptOf: () => null, keepAlive: () => true });
   const c = ch.create(d); ch.send(c.sessionId, '你好'); const p = log[0].p; p.out({ type: 'result', is_error: false });
   c.draft = '打到一半'; c.shellNotes = [{ id: 1 }]; c.lastSeenAt = c.lastResultAt = 5;
   assert.strictEqual(ch.quietly(c.sessionId, '/rename S1-a'), true); assert.strictEqual(ch.quietly(c.sessionId, 'again'), false, 'one at a time');

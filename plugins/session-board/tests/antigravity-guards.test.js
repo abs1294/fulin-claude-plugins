@@ -244,18 +244,8 @@ test('Antigravity\'s quota is read as every provider\'s: its own file only, aske
   assert.deepStrictEqual([up.usable, up.usedUp, /^額度用完/.test(up.status)], [false, true, true]);
 });
 
-test('an Antigravity member or conversation is said as Antigravity - the ledger, the message timeline, the LINE secretary - and one nobody knows as itself, never as Claude', () => {
-  const Collab = require('../lib/collab'), Relay = require('../lib/collabrelay'), { Secretary } = require('../lib/line');
-  const m = (provider, extra) => Object.assign({ owner: 'board', provider, role: 'R-' + provider, name: 'S-' + provider, sessionId: provider, cwd: 'C:/w' }, extra);
-  assert.deepStrictEqual(['claude', undefined, 'codex', 'copilot', 'gemini', 'antigravity', 'newcomer'].map((p) => Collab.providerWord(m(p))),
-    ['Claude', 'Claude', 'Codex', 'Copilot', 'Gemini', 'Antigravity', 'newcomer']);
-  assert.strictEqual(Collab.providerWord(m('antigravity', { owner: 'terminal' })), '終端機 Claude', 'a terminal member is a Claude session whatever it carries');
-  const members = [m('antigravity'), m('claude'), m('newcomer')];
-  const out = Relay.mergeTimeline([
-    { collabId: 1, at: 1000, deliveredAt: 2000, fromName: 'S-antigravity', fromRole: 'R-antigravity', toName: 'S-claude', toRole: 'R-claude', text: 'a', state: 'delivered' },
-    { collabId: 1, at: 3000, deliveredAt: 4000, fromName: 'S-newcomer', fromRole: 'R-newcomer', toName: 'S-antigravity', toRole: 'R-antigravity', text: 'b', state: 'delivered' },
-  ], [], members);
-  assert.deepStrictEqual(out.map((x) => [x.fromProvider, x.toProvider]), [['Antigravity', 'Claude'], ['newcomer', 'Antigravity']]);
+test('an Antigravity conversation is said as Antigravity by the LINE secretary - and one nobody knows as itself, never as Claude', () => {
+  const { Secretary } = require('../lib/line');
   assert.deepStrictEqual([undefined, {}, { provider: 'claude' }, { provider: 'codex' }, { provider: 'copilot' }, { provider: 'gemini' }, { provider: 'antigravity' }, { provider: 'newcomer' }].map((s) => Secretary.who(s)),
     ['Claude', 'Claude', 'Claude', 'Codex', 'Copilot', 'Gemini', 'Antigravity', 'newcomer']);
 });

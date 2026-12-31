@@ -16,7 +16,7 @@
 // Claude's permission mode onto Codex, and does not blanket full-access
 // either. Only board-owned conversations get an override: the integration
 // conversation read-only, smoke verification and an explicitly opted-in
-// collaboration/schedule bypass full (threadParams access), both with
+// schedule bypass full (threadParams access), both with
 // approvalPolicy 'never' so no card is owed to nobody.
 //
 // Wire format verified 2026-12-21 against the schema this machine's CLI
@@ -115,7 +115,7 @@ function trustOverride(trust) {
 function argsFor(o = {}) {
   const ov = trustOverride(o.trust);
   const out = ov ? ['app-server', '-c', ov] : ['app-server'];
-  // Session-only config overrides the board itself built (the collaboration
+  // Session-only config overrides the board itself built (the board's
   // messaging tool, lib/collabrelay.js): only -c pairs, nothing else rides.
   if (Array.isArray(o.overrides)) {
     for (let i = 0; i + 1 < o.overrides.length; i += 2) {

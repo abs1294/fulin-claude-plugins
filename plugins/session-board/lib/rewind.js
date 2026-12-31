@@ -83,41 +83,6 @@ function eachLine(file, onLine) {
 }
 const PIECE = 1024 * 1024;
 
-// Which of these the board itself told it of (a message of its own that begins with it - not merely mentioned, not quoted
-// by Claude) between two places of the transcript: carried on in place, the part gone back from - a collaboration's
-// notice there is no longer known to it and is told again. -> [words]
-// (read a megabyte at a time, however long that part is; a line is looked at only when it may hold the board's words -
-// written as they are, or as \\u escapes)
-const MARKS = [Buffer.from('看板自動送出'), Buffer.from('\\u770b\\u677f')];
-function told(file, from, to, words) {
-  if (!words.length || !(to > from)) return [];
-  const had = new Set();
-  const look = (line) => {
-    if (!MARKS.some((m) => line.includes(m))) return;
-    let e; try { e = JSON.parse(line.toString('utf8')); } catch (x) { return; }
-    const b = boardSaid(e); for (const w of words) if (b.includes(w)) had.add(w);
-  };
-  let fd;
-  try {
-    fd = fs.openSync(file, 'r');
-    // (a line longer than a notice can be - a picture's data, megabytes long - is skipped to its end, not gathered whole)
-    let pos = from, carry = Buffer.alloc(0), skipping = false;
-    while (pos < to) {
-      const b = Buffer.alloc(Math.min(1024 * 1024, to - pos)), n = fs.readSync(fd, b, 0, b.length, pos);
-      if (n <= 0) break;
-      pos += n;
-      let chunk = b.subarray(0, n);
-      if (skipping) { const k = chunk.indexOf(10); if (k < 0) continue; skipping = false; chunk = chunk.subarray(k + 1); }
-      const data = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-      let s = 0;
-      for (let k; (k = data.indexOf(10, s)) >= 0; s = k + 1) look(data.subarray(s, k));
-      carry = Buffer.from(data.subarray(s));
-      if (carry.length > 1024 * 1024) { carry = Buffer.alloc(0); skipping = true; }
-    }
-    if (carry.length) look(carry);
-  } catch (e) { return words.filter((w) => had.has(w)); } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
-  return words.filter((w) => had.has(w));
-}
 // The parts gone back from, with one more: overlapping or touching ones as one, in order (kept whole - with a cap the
 // oldest came back on the page once there were more than it)
 function addRange(list, r) {
@@ -127,13 +92,6 @@ function addRange(list, r) {
   for (const x of all) { const last = out[out.length - 1]; if (last && x[0] <= last[1]) last[1] = Math.max(last[1], x[1]); else out.push(x); }
   return out;
 }
-function boardSaid(e) {
-  // (said while it worked: an attachment; to a session in a terminal: inside a message from another session)
-  const c = e.type === 'attachment' ? e.attachment && e.attachment.type === 'queued_command' && e.attachment.prompt : e.type === 'user' && e.message ? e.message.content : '';
-  const t = (typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && b.type === 'text' ? b.text : '')).join('') : '').replace(/^\s*(Another Claude session sent a message:\s*)?(<cross-session-message\b[^>]*>)?\s*/, '');
-  return t.startsWith('（看板自動送出）') ? t.slice(0, 60) : '';
-}
-
 // a whole place to carry on from: a reply in words that calls no tool, or a tool's result (one entry by itself; the
 // reply it belongs to is judged in resumePoint: one written as several entries that calls a tool is not whole anywhere)
 function whole(e) {
@@ -153,4 +111,4 @@ function said(e) {
   return Array.isArray(c) && c.some((b) => b && (b.type === 'text' || b.type === 'image')) && !c.some((b) => b && b.type === 'tool_result');
 }
 
-module.exports = { resumePoint, told, addRange, UUID };
+module.exports = { resumePoint, addRange, UUID };

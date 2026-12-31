@@ -558,8 +558,8 @@ test('channels.integratePortability: the real ask path - read-only, no sync of i
       { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 1, outputTokens: 1 } } } },
       { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } }]);
   });
-  const ch = new Channels(path.join(home, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: home,
-    mustBypass: () => true });   // even with every conversation set to bypass, this one stays read-only
+  const ch = new Channels(path.join(home, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: home });
+  const make = ch.create.bind(ch); ch.create = (...a) => { const c = make(...a); c.skipPermissions = true; return c; };   // even with every conversation set to bypass, this one stays read-only
   try {
     const r = await ch.integratePortability('codex', '', { timeoutMs: 5000 });
     assert.deepStrictEqual(r.failed, [], JSON.stringify(r.failed));
