@@ -107,6 +107,7 @@ const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
 const VoiceSec = require('./lib/voicesec');
 const { AzureVoice } = require('./lib/azurevoice');
+const { EdgeVoice } = require('./lib/edgevoice');
 const WhisperLib = require('./lib/whisper');
 const Vocab = require('./lib/vocab');
 const Push = require('./lib/push');
@@ -342,6 +343,8 @@ const LOOPBACK = /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/;
 const viaServe = (req) => LOOPBACK.test(String(req.socket.remoteAddress || '')) && !!(req.headers['tailscale-user-login'] || req.headers['x-forwarded-for'] || req.headers['tailscale-funnel-request']);
 const clientAddr = (req) => (viaServe(req) ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : String(req.socket.remoteAddress || ''));
 const isLocal = (req) => !viaServe(req) && LOOPBACK.test(String(req.socket.localAddress || ''));
+// By a page on this computer, whichever of its addresses it was opened by (its own https one too): who hears its speakers
+const besideIt = (req) => isLocal(req) || Object.values(os.networkInterfaces()).flat().some((i) => i.address === clientAddr(req).replace(/^::ffff:/, ''));
 
 function sameToken(got, token) {
   // Shape first: timingSafeEqual throws when the BYTE lengths differ, which a
@@ -666,6 +669,8 @@ function createServer(token, port, deps = {}) {
   const openaiKey = () => { try { return String(JSON.parse(fs.readFileSync(OPENAI_FILE, 'utf8')).apiKey || '').trim(); } catch (e) { return ''; } };
   // the secretary's voice from Microsoft's speech service (lib/azurevoice.js): its key is kept as the one above is
   const azureVoice = new AzureVoice(path.join(DATA_DIR, 'azure-speech.json'), { fetch: deps.fetch });
+  // the same voices with no key, out of this computer's own speakers, by the Edge that is on it (lib/edgevoice.js)
+  const edgeVoice = deps.edgeVoice || new EdgeVoice(path.join(DATA_DIR, 'edge-voice'));
   // the https address tailscale serve gives this board ('' none), asked at most once a minute
   let served = { at: 0, url: '' };
   const httpsUrl = async () => { if (Date.now() - served.at > 60000) served = { at: Date.now(), url: await (deps.servedUrl || Remote.servedUrl)(port) }; return served.url; };
@@ -3958,11 +3963,18 @@ function createServer(token, port, deps = {}) {
         let st = nameEar.status(); if (!body.peek && st.state !== 'none' && st.state !== 'installing') { nameEar.touch(body.wake === true); st = nameEar.status(); }
         // open: this one is being read to you now - from here on a 「好」 answers it
         if (Number(body.open)) return send(res, 200, { ok: true, opened: voiceSecretary().open(Number(body.open)) });
-        return send(res, 200, { ok: true, ear: st.state, why: st.error || '', cloud: !!azureVoice.kept(), news: voiceSecretary().news().map((x) => ({ id: x.id })) });
+        return send(res, 200, { ok: true, ear: st.state, why: st.error || '', cloud: azureVoice.kept() ? 'key' : besideIt(req) && edgeVoice.can() ? 'here' : '', news: voiceSecretary().news().map((x) => ({ id: x.id })) });
       }
-      // its voice: say: what it reads aloud -> the sound (MP3), by Microsoft's service. voice: your key for that, tried before
+      // its voice: say: what it reads aloud -> the sound (MP3), by Microsoft's service; with no key, for a page on this
+      // computer: read here, answered once it is said to its end (played; warm: only made ready). voice: your key for that, tried before
       // it is kept (taken away with an empty one); never answered back
       if (p === '/api/secretary/say') {
+        if (!azureVoice.kept() && besideIt(req) && edgeVoice.can()) {
+          if (body.warm) { edgeVoice.warm(); return send(res, 200, { ok: true }); }
+          const gone = new AbortController(); res.on('close', () => { if (!res.writableEnded) gone.abort(); });   // (the page does not want it any more: silent at once)
+          const r = await edgeVoice.say(String(body.text || ''), String(body.voice || ''), body.rate, gone.signal); if (gone.signal.aborted) return; return r.ok ? send(res, 200, { ok: true, played: true }) : send(res, r.status, { ok: false, error: r.error });
+        }
+        if (body.warm) return send(res, 200, { ok: true });
         const r = await azureVoice.say(String(body.text || ''), String(body.voice || '')); return r.ok ? send(res, 200, { ok: true, audio: r.audio.toString('base64') }) : send(res, r.status, { ok: false, error: r.error });
       }
       if (p === '/api/secretary/voice') {
@@ -5095,7 +5107,7 @@ function createServer(token, port, deps = {}) {
   // when the outcome changes. -> a function that runs one try now (and returns its promise)
   let remoteTimer = null;
   server.cmdUse = cmdUse;
-  server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); if (nameEar.close) nameEar.close(); if (askEar.stop) askEar.stop(); });
+  server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); if (nameEar.close) nameEar.close(); if (askEar.stop) askEar.stop(); if (edgeVoice.close) edgeVoice.close(); });
   server.keepRemote = (every, say) => {
     let said = '', busy = false;
     const once = async () => {

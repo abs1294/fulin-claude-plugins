@@ -5651,8 +5651,8 @@ const TOUR_CHAPTERS=[
 ["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
 ["voice", "語音輸入與小秘書", "用講的打字，或說「嘿，小秘書」直接問看板", "約 2 分鐘",[
 ["mic", "home", "", "每個輸入框都有麥克風", "不想打字就按麥克風用講的，講完自動變文字填進輸入框，確認沒問題再送出。", "輸入框右邊的麥克風"],
-["sec", "home", "", "說「嘿，小秘書」，直接問看板", "不用按任何東西：問現在有什麼在跑、誰在等你、某個對話做到哪，或交代事情，它用說的回答（這個瀏覽器沒有可用的中文聲音時，只寫在畫面上）。會改東西的事，它先說打算怎麼做，你說「好」才做；做完會主動告訴你。可以一口氣說「嘿，小秘書，誰在等我？」，唸到一半再喊一次名字就打斷。按這顆聲波按鈕，或在對話打 /voice，也叫得醒它。", "左欄上方的聲波按鈕（手機在「對話」分頁的最上面）"],
-["sec-set", "settings", "", "小秘書第一次用，先在這裡安裝", "按「安裝」，裝好再按「打開小秘書」，瀏覽器問麥克風時選允許；聲音和語速也在這裡選；想要更自然的台灣口音，在同一段貼上微軟語音的金鑰。把你的話轉成字要用 faster-whisper，跑看板的電腦沒有的話要先裝。看板的頁面要開著，手機要亮著螢幕、停在這一頁，它才聽得到。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。", "設定 →「小秘書」"],
+["sec", "home", "", "說「嘿，小秘書」，直接問看板", "不用按任何東西：問現在有什麼在跑、誰在等你、某個對話做到哪，或交代事情，它用說的回答（找不到可用的中文聲音時，只寫在畫面上）。會改東西的事，它先說打算怎麼做，你說「好」才做；做完會主動告訴你。可以一口氣說「嘿，小秘書，誰在等我？」，唸到一半再喊一次名字就打斷。按這顆聲波按鈕，或在對話打 /voice，也叫得醒它。", "左欄上方的聲波按鈕（手機在「對話」分頁的最上面）"],
+["sec-set", "settings", "", "小秘書第一次用，先在這裡安裝", "按「安裝」，裝好再按「打開小秘書」，瀏覽器問麥克風時選允許；聲音和語速也在這裡選；在跑看板的電腦上，有裝 Edge 就預設用台灣口音的「曉臻」，你用哪個瀏覽器都可以，不用另外設定，要唸的回答會送到微軟。把你的話轉成字要用 faster-whisper，跑看板的電腦沒有的話要先裝。看板的頁面要開著，手機要亮著螢幕、停在這一頁，它才聽得到。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。", "設定 →「小秘書」"],
 ["voice-sec", "settings", "", "麥克風聽寫，三種辨識方式自己選", "輸入框的麥克風由誰來聽：瀏覽器內建（邊聽邊出字）、這台電腦的 Whisper（聲音不離開這台電腦）、OpenAI 轉錄。在設定裡切換，挑你順手的。", "設定 →「語音輸入」"],
 ["voice-vocab", "settings", "", "講錯的字，它會學起來", "在主輸入框把辨識錯的字改對，看板會記進詞庫，下次同樣的詞就辨識得準。其他輸入框的麥克風不學詞庫。", "設定 →「語音輸入」的詞庫"]]],
 ["watch", "不用一直盯著", "通知、卡住提醒、自動接著做、LINE 與手機", "約 2 分鐘",[
@@ -13373,7 +13373,7 @@ const secKept = (k, d) => { try { return localStorage.getItem('sb.sec.' + k) || 
 const secKeep = (k, v) => { try { localStorage.setItem('sb.sec.' + k, v); } catch (e) {} };
 const SEC_RATES = [['0.85', '慢'], ['1', '一般'], ['1.25', '快'], ['1.5', '很快']];
 // Chinese voices: this device's own first, then Taiwan's, then the natural ones. One of the network's sends what it reads
-// to its maker: never by itself, only when you picked it (review 2026-12-30)
+// to its maker: one of those only when you picked it (review 2026-12-30). (Microsoft's, by the board: SEC_CLOUD)
 function secVoices() {
   const rank = (v) => (v.localService ? 0 : 100) + (/^zh[-_]TW/i.test(v.lang) ? 0 : /^(zh|cmn)/i.test(v.lang) ? 10 : 30) + (/natural/i.test(v.name) ? 0 : /google/i.test(v.name) ? 1 : 2), sy = window.speechSynthesis;
   return sy ? [...sy.getVoices()].filter((v) => rank(v) % 100 < 30).sort((a, b) => rank(a) - rank(b)) : [];
@@ -13381,20 +13381,26 @@ function secVoices() {
 const secVoice = () => { const l = secVoices(), want = secKept('voice', ''); return want === 'none' ? null : l.find((v) => v.voiceURI === want) || l.find((v) => v.localService) || null; };
 // Microsoft's own voices, asked for by the board with your key (lib/azurevoice.js) and played by the page, so they are there
 // in any browser. The first is the one, once you gave the key and picked no other (picked by you 2026-12-31). '': none
+// (sec.cloud, from the board: 'key' the sound comes to the page; 'here' no key, the Edge on this computer reads it: lib/edgevoice.js)
 const SEC_CLOUD = [['zh-TW-HsiaoChenNeural', '曉臻'], ['zh-TW-HsiaoYuNeural', '曉雨'], ['zh-TW-YunJheNeural', '雲哲（男聲）']];
 // (secCloud: the one picked; secSpeak leaves it alone for a minute after it did not come: cloudOff)
 const secCloud = () => { const w = secKept('voice', ''); return !sec.cloud ? '' : w ? (SEC_CLOUD.find((v) => 'cloud:' + v[0] === w) || [''])[0] : SEC_CLOUD[0][0]; };
+// The day Microsoft's voices come (the Edge found, or a key given, here or on another device): a voice of this browser's own picked before gives way
+// to 曉臻 (asked 2026-12-31: 「我就是要聽到曉臻」), once in this browser; 不唸 stays, and so does what you pick from then on
+function secYield() { if (secKept('here', '')) return; secKeep('here', '1'); const w = secKept('voice', ''); if (w !== 'none' && !w.startsWith('cloud:')) secKeep('voice', ''); }
+function secCloudIs(v) { sec.cloud = v || ''; if (sec.cloud) secYield(); }
+const secWarm = () => { if (sec.cloud === 'here' && secCloud()) api('/api/secretary/say', { warm: true }).catch(() => {}); };   // (some two seconds to start: while you still speak)
 // One player for all of it: an iPhone lets a page play only with one that has played from a press, so a press plays it silent
 const secPlayer = () => sec.player || (sec.player = new Audio()), secSound = (b64, type) => URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type }));
 function secUnlock() { if (sec.unsay) return; try { const a = secPlayer(), url = secSound(secWav([new Float32Array(800)], 16000), 'audio/wav'); a.src = url; a.play().then(() => { if (!sec.unlocked) sec.cloudOff = 0; sec.unlocked = true; }, () => {}).then(() => URL.revokeObjectURL(url)); } catch (e) {} }
 // One thing said by it. over(why): '' said to its end. Given back: what stops it, over is not called then
 function secCloudSay(voice, text, over) {
   const a = secPlayer(), rate = Number(secKept('rate', '1')) || 1; let url = '', t = 0, gone = false;
-  const stop = () => { if (gone) return; gone = true; clearTimeout(t); a.onended = a.onerror = null; a.pause(); if (url) URL.revokeObjectURL(url); }, end = (why) => { if (gone) return; stop(); if (why) sec.cloudOff = Date.now() + 60000; over(why); };   // (one that did not come is not waited for again at once)
-  t = setTimeout(() => end('太久沒有回來'), 12000);
+  const cut = new AbortController(), stop = () => { if (gone) return; gone = true; clearTimeout(t); cut.abort(); a.onended = a.onerror = null; a.pause(); if (url) URL.revokeObjectURL(url); }, end = (why) => { if (gone) return; stop(); if (why) sec.cloudOff = Date.now() + 60000; over(why); };   // (one that did not come is not waited for again at once)
+  t = setTimeout(() => end('太久沒有回來'), sec.cloud === 'here' ? 25000 + text.length * 450 / rate : 12000);   // (here: answered when it is said to its end)
   (async () => {
-    let r; try { r = await api('/api/secretary/say', { text, voice }); } catch (e) { r = { ok: false, data: {} }; }
-    if (gone) return; if (!r.ok) return end((r.data && r.data.error) || '看板沒有回應');
+    let r; try { r = await api('/api/secretary/say', { text, voice, rate }, cut.signal); } catch (e) { r = { ok: false, data: {} }; }
+    if (gone) return; if (!r.ok) return end((r.data && r.data.error) || '看板沒有回應'); if (r.data.played) return end('');
     url = secSound(r.data.audio, 'audio/mpeg');
     a.onended = () => end(''); a.onerror = () => end('聲音放不出來'); a.src = url; a.defaultPlaybackRate = a.playbackRate = rate;
     try { await a.play(); } catch (e) { return end('瀏覽器沒有讓它放聲音'); }
@@ -13420,7 +13426,7 @@ async function secStart(wake) {
   const ask = async (o) => { try { return await api('/api/secretary/news', o); } catch (e) { return { ok: false, data: {} }; } };
   let r = await ask({ peek: true });
   if (!on()) return false;
-  sec.cloud = !!r.data.cloud; sec.cloudWhy = ''; sec.cloudOff = 0;
+  secCloudIs(r.data.cloud); sec.cloudWhy = ''; sec.cloudOff = 0;
   if (!r.ok) return off(!wake ? '' : r.status === 404 ? '看板還是舊的程式，重開看板後才有小秘書' : '看板沒有回應');
   if (r.data.ear === 'none' || r.data.ear === 'installing') { off(''); if (wake) { view === 'settings' ? drawSettings() : $('setBtn') && $('setBtn').click(); setTimeout(() => { const h = $('setSec'); if (h) h.scrollIntoView({ block: 'start' }); }, 900); say(r.data.ear === 'none' ? '小秘書第一次用要先裝，在設定這一段按「安裝」' : '小秘書還在安裝', r.data.ear === 'none'); } return false; }
   // one page of this browser listens: another one that has it - said, or (opened again by itself) waited for
@@ -13526,7 +13532,7 @@ function secEar(stream) {
 }
 for (const n of ['pointerdown', 'keydown']) addEventListener(n, () => { if (sec.ac && sec.ac.state === 'suspended') sec.ac.resume().catch(() => {}); }, { capture: true, passive: true });
 // (on again by itself after the page was opened again: the first press anywhere is the one its player needs)
-for (const n of ['click', 'keydown']) addEventListener(n, () => { if (sec.st !== 'off' && sec.cloud && !sec.unlocked) secUnlock(); }, { capture: true, passive: true });
+for (const n of ['click', 'keydown']) addEventListener(n, () => { if (sec.st !== 'off' && sec.cloud === 'key' && !sec.unlocked) secUnlock(); }, { capture: true, passive: true });
 function secWav(blocks, rate) {
   const n = blocks.reduce((a, b) => a + b.length, 0), out = new DataView(new ArrayBuffer(44 + n * 2)), str = (at, t) => { for (let i = 0; i < t.length; i++) out.setUint8(at + i, t.charCodeAt(i)); };
   str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
@@ -13565,6 +13571,7 @@ function secNear(x, at) {
 const secHush = () => { clearTimeout(sec.watch); sec.lines = []; sec.uttering = null; if (sec.unsay) { sec.unsay(); sec.unsay = null; } if (window.speechSynthesis) speechSynthesis.cancel(); };
 // from: the block it listens to you from - right after its name, when called by it: you may have gone on already
 function secWake(quietly, from) {
+  secWarm();
   if (sec.st === 'speak') sec.tell = 0; else secRead();   // (broken in on while it told you something: told again later)
   // pressed while it reads: its own voice dies away first, and only then does it say it listens (the chime, 「我在，請說」)
   if (sec.st === 'speak' && from === undefined) { sec.turn++; secHush(); sec.shown = false; sec.heard = sec.reply = sec.note = ''; sec.ask = 0; secDraw(); return secListen(!quietly); }
@@ -13659,7 +13666,7 @@ function secSpeak(text) {
 // Something it tells you by itself (what it handed out is done, or waits for your yes): when nothing else is going on
 async function secNews() {
   const run = sec.run; let r; try { r = await api('/api/secretary/news', { page: sec.page }); } catch (e) { return; }
-  if (sec.run !== run || !r.ok) return; sec.cloud = !!r.data.cloud;
+  if (sec.run !== run || !r.ok) return; secCloudIs(r.data.cloud);
   if (r.data.ear === 'off' || r.data.ear === 'none') return secStop('小秘書聽不到了：' + (r.data.why || '聽名字的程式不見了'));
   const x = (r.data.news || [])[0]; if (!x || sec.st !== 'wait' || sec.busy || sec.tell || sec.held || voice.state) return;
   const turn = ++sec.turn; sec.st = 'think'; sec.shown = false; sec.heard = sec.reply = sec.note = ''; secDraw();
@@ -13704,24 +13711,25 @@ async function secSettings(box) {
     if (r.data.ear === 'installing') { box.append(el('p', 'hint', '安裝中，約一分鐘…')); return setTimeout(draw, 2000); }
     const l = line(), b = el('button', 'btn' + (sec.st === 'off' ? ' primary' : ''), sec.st === 'off' ? '打開小秘書' : '關掉小秘書'); if (r.data.why) box.append(el('p', 'hint', '上次停掉的原因：' + r.data.why)); b.type = 'button'; l.append(b);
     b.addEventListener('click', async () => { if (sec.st === 'off') await secStart(true); else secStop('小秘書關掉了，不再聽', true); draw(); });
-    sec.cloud = !!r.data.cloud;
+    secCloudIs(r.data.cloud);
     const pick = (name, list, now, key) => { const s = el('select'); s.setAttribute('aria-label', '小秘書的' + name); s.style.maxWidth = '100%'; for (const [v, t] of list) { const o = el('option', '', t); o.value = v; o.selected = v === now; s.append(o); } s.addEventListener('change', () => { secKeep(key, s.value); sec.cloudOff = 0; const v = secVoice(), c = secCloud(); if (sec.st === 'speak') return; secHush(); if (c) return secUnlock(), void (sec.unsay = secCloudSay(c, '這是我的聲音。', (why) => { sec.unsay = null; if (why) say('唸不出來：' + why, true); })); if (v && sec.st !== 'speak') { const u = new SpeechSynthesisUtterance('這是我的聲音。'); u.voice = v; u.lang = v.lang; u.rate = Number(secKept('rate', '1')) || 1; speechSynthesis.speak(u); } }); l.append(s); };
     const vs = secVoices(), v = secVoice(), cs = sec.cloud ? SEC_CLOUD.map(([k, t]) => ['cloud:' + k, t + '（微軟，自然）']) : [], c = secCloud(); if (vs.length || cs.length) { pick('聲音', [['none', '不唸，只寫在畫面上']].concat(cs, vs.map((x) => [x.voiceURI, x.name.replace(/^Microsoft /, '').replace(/ Online \(Natural\)/, '（自然）') + (x.localService ? '' : '（線上）')])), c ? 'cloud:' + c : v ? v.voiceURI : 'none', 'voice'); pick('語速', SEC_RATES, secKept('rate', '1'), 'rate'); if (vs.some((x) => !x.localService)) box.append(el('p', 'hint', '標「線上」的聲音，要唸的文字會送到提供聲音的廠商。' + (sec.cloud ? '' : '不選就只用這台裝置自己的聲音。'))); }
     else box.append(el('p', 'hint', '這個瀏覽器沒有中文的聲音，回答只會寫在畫面上。'));
     // your key for Microsoft's voices: the board tries it, and keeps it on this computer
-    box.append(el('h3', '', '更自然的聲音（微軟）'));
-    const how = el('p', 'hint', sec.cloud ? '每個瀏覽器都能用微軟的聲音，選哪一個由各瀏覽器自己記。要唸的文字會送到微軟，微軟的說明寫不保存；拿不到時改用這台裝置的聲音。' : '台灣口音，每個瀏覽器都能用。要唸的文字會送到微軟，微軟的說明寫不保存。每月免費 50 萬字元，中文一個字算兩個。先到 '), go = el('a', '', 'Azure 建立「語音服務」');
+    let keyBox = box; if (sec.cloud === 'here') { box.append(el('p', 'hint', '標「微軟，自然」的聲音不用金鑰，每個瀏覽器都能用：看板叫這台電腦的 Edge 在背景唸，不會開視窗，聲音從這台電腦出來。要唸的文字會送到微軟。')); keyBox = el('details', 'acct-more'); keyBox.append(el('summary', '', '手機也要用這個聲音')); box.append(keyBox); }
+    else box.append(el('h3', '', '更自然的聲音（微軟）'));
+    const how = el('p', 'hint', sec.cloud === 'key' ? '每個瀏覽器都能用微軟的聲音，選哪一個由各瀏覽器自己記。要唸的文字會送到微軟，微軟的說明寫不保存；拿不到時改用這台裝置的聲音。' : '台灣口音，每個瀏覽器都能用。要唸的文字會送到微軟，微軟的說明寫不保存。每月免費 50 萬字元，中文一個字算兩個。先到 '), go = el('a', '', 'Azure 建立「語音服務」');
     go.href = 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices'; go.target = '_blank'; go.rel = 'noopener noreferrer';
-    if (!sec.cloud) how.append(go, '（價格層選 Free F0），再把它「金鑰和端點」那一頁的金鑰和區域貼到這裡。'); box.append(how);
-    const row = el('div', 'pathrow'), key = el('input'), region = noMic(el('input')), save = el('button', 'btn', '儲存金鑰'); key.type = 'password'; key.autocomplete = region.autocomplete = 'off'; key.setAttribute('aria-label', '微軟語音的金鑰'); key.placeholder = sec.cloud ? '已設定（要換金鑰或區域，兩格都重填）' : '微軟語音的金鑰，只存在跑看板的電腦';
-    region.type = 'text'; region.setAttribute('aria-label', '微軟語音的區域'); region.placeholder = '區域，例如 eastasia'; save.type = 'button'; row.style.flexWrap = 'wrap'; key.style.flex = '1 1 240px'; region.style.flex = '1 1 150px'; row.append(key, region, save); box.append(row);
+    if (sec.cloud !== 'key') how.append(go, '（價格層選 Free F0），再把它「金鑰和端點」那一頁的金鑰和區域貼到這裡。'); keyBox.append(how);
+    const row = el('div', 'pathrow'), key = el('input'), region = noMic(el('input')), save = el('button', 'btn', '儲存金鑰'); key.type = 'password'; key.autocomplete = region.autocomplete = 'off'; key.setAttribute('aria-label', '微軟語音的金鑰'); key.placeholder = sec.cloud === 'key' ? '已設定（要換金鑰或區域，兩格都重填）' : '微軟語音的金鑰，只存在跑看板的電腦';
+    region.type = 'text'; region.setAttribute('aria-label', '微軟語音的區域'); region.placeholder = '區域，例如 eastasia'; save.type = 'button'; row.style.flexWrap = 'wrap'; key.style.flex = '1 1 240px'; region.style.flex = '1 1 150px'; row.append(key, region, save); keyBox.append(row);
     const put = async (o) => {
       const had = sec.cloud, bs = row.querySelectorAll('button'); bs.forEach((b) => { b.disabled = true; }); let x; try { x = await api('/api/secretary/voice', o); } catch (e) { x = { ok: false, data: {} }; } bs.forEach((b) => { b.disabled = false; });
       if (!x.ok) return say((x.data && x.data.error) || '存不進去', true);
-      sec.cloud = x.data.set; sec.cloudWhy = ''; sec.cloudOff = 0; const mute = secKept('voice', '') === 'none'; if (x.data.set && !had && !mute) secKeep('voice', 'cloud:' + SEC_CLOUD[0][0]); say(x.data.set ? (mute ? '金鑰可以用。現在選的是「不唸」，要聽就在「聲音」選曉臻' : had ? '金鑰可以用，換好了' : '金鑰可以用，小秘書改用微軟的聲音') : '已刪掉金鑰，改用這台裝置的聲音'); draw();
+      secCloudIs(x.data.set ? 'key' : ''); sec.cloudWhy = ''; sec.cloudOff = 0; const mute = secKept('voice', '') === 'none'; say(x.data.set ? (had === 'here' ? '金鑰可以用，手機也能用這些聲音了' : mute ? '金鑰可以用。現在選的是「不唸」，要聽就在「聲音」選曉臻' : had ? '金鑰可以用，換好了' : secCloud() ? '金鑰可以用，小秘書用微軟的聲音' : '金鑰可以用。聲音還是你原本選的，要換就在「聲音」選曉臻') : '已刪掉金鑰'); draw();
     };
     save.addEventListener('click', () => (key.value.trim() ? put({ key: key.value, region: region.value }) : say('先貼上金鑰', true)));
-    if (sec.cloud) { const del = el('button', 'btn', '刪掉金鑰'); del.type = 'button'; del.addEventListener('click', () => put({ key: '' })); row.append(del); }
+    if (sec.cloud === 'key') { const del = el('button', 'btn', '刪掉金鑰'); del.type = 'button'; del.addEventListener('click', () => put({ key: '' })); row.append(del); }
   };
   await draw();
 }

@@ -130,6 +130,7 @@ test.before(async () => {
   const monthly = new Monthly({ run: (exe, args, opts, cb) => cb(null, JSON.stringify({ ok: true, month: args[1], computedAt: Date.now(), daysInMonth: 30, total: { cost: 12.5, tok: 1000 }, files: 1, sessions: [], roles: [], days: [], models: [], projects: [] })) });
   port = await freePort();
   server = createServer(TOKEN, port, {
+    edgeVoice: { can: () => secEars.edge === true, warm() {}, say: async (t) => { secEars.aloud.push(t); return { ok: true }; } },
     nameEar: { status: () => ({ state: 'ready' }), touch() {}, stop() { secEars.stopped++; }, check: async () => ({ ok: true, at: secEars.at }), install: async () => ({ ok: true }) },
     askEar: { probe: async () => ({ ok: secEars.whisper, error: 'no module' }), warm: async () => {}, stop() {}, transcribe: async () => { secEars.wrote++; return secEars.text === null ? { ok: false, error: 'x' } : { ok: true, text: secEars.text }; } },
     voiceSec: { talk: async (t, ask) => ({ reply: t + '/' + ask }), news: () => [{ id: 3, text: '做完了' }], open: () => ({ id: 3, text: '做完了' }) },
@@ -2064,11 +2065,12 @@ test('the secretary called by name: what each address takes and gives (lib/voice
   secEars.text = null; assert.strictEqual((await heard({ awake: true })).status, 502, 'not written out: said');
   assert.strictEqual((await post('/api/secretary/talk', { text: ' ' })).status, 400);
   assert.deepStrictEqual((await post('/api/secretary/talk', { text: '停掉它', ask: 7 })).json, { ok: true, reply: '停掉它/7' });
-  assert.deepStrictEqual((await post('/api/secretary/news', { page: 'p1' })).json, { ok: true, ear: 'ready', why: '', cloud: false, news: [{ id: 3 }] }, 'what it says is not in the list, only that there is some');
+  assert.deepStrictEqual((await post('/api/secretary/news', { page: 'p1' })).json, { ok: true, ear: 'ready', why: '', cloud: '', news: [{ id: 3 }] }, 'what it says is not in the list, only that there is some');
   assert.strictEqual((await post('/api/secretary/news', { page: 'p1', open: 3 })).json.opened.text, '做完了');
   await post('/api/secretary/news', { page: 'p2' }); await post('/api/secretary/news', { bye: 'p1' }); assert.strictEqual(secEars.stopped, 0, 'another page still listens');
   await post('/api/secretary/news', { bye: 'p2' }); assert.strictEqual(secEars.stopped, 1);
   assert.strictEqual((await post('/api/secretary/say', { text: '你好', voice: 'zh-TW-HsiaoChenNeural' })).status, 409, 'no key for the voice'); assert.strictEqual((await post('/api/secretary/voice', { key: 'short', region: 'eastasia' })).status, 400); assert.deepStrictEqual((await post('/api/secretary/voice', { key: '' })).json, { ok: true, set: false });   // (with a key: azurevoice.test.js, secretary.test.js)
+  secEars.edge = true; secEars.aloud = []; assert.strictEqual((await post('/api/secretary/news', { peek: true })).json.cloud, 'here'); assert.deepStrictEqual((await post('/api/secretary/say', { text: '你好', voice: 'zh-TW-HsiaoChenNeural' })).json, { ok: true, played: true }); assert.deepStrictEqual(secEars.aloud, ['你好']); secEars.edge = false;
   assert.deepStrictEqual((await post('/api/secretary/install', {})).json, { ok: true, ear: 'ready' });
   secEars.whisper = false; assert.match((await post('/api/secretary/install', {})).json.error, /pip install faster-whisper/);
 });
@@ -2778,13 +2780,14 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
       if (text === '不照教的') return { ok: true, text: '幫我⟦哥特→哥德⟧ commit，哥特 push', ms: 800 };   // (given 哥特 → git, and not keeping to it)
       onDelta('我想'); onDelta('我想看。'); return { ok: true, text: '我想看。', ms: 900 }; },
   };
-  const gate = { info: { ok: true, name: 'me.tail.ts.net' }, allows: async (a) => { seen.push(a); return a === '127.0.0.1' || a === '100.70.0.2'; }, refresh: async () => {} };
+  const gate = { info: { ok: true, name: 'me.tail.ts.net' }, allows: async (a) => { seen.push(a); return a === '127.0.0.1' || a === '100.70.0.2' || a === OWN; }, refresh: async () => {} };
+  const OWN = Object.values(require('os').networkInterfaces()).flat().map((i) => i.address).find((a) => /^\d/.test(a) && !a.startsWith('127.')), aloud = [], edgeVoice = { can: () => true, warm() {}, say: async (t) => { aloud.push(t); return { ok: true }; } };
   // a stand-in for this computer's Whisper (lib/whisper.js): what it was asked
   const wh = { warm: 0, stop: 0, touch: 0, probes: [], tx: [], fail: false };
   const whisper = { probe: async (again) => { wh.probes.push(!!again); return { ok: true, version: '1.2.1', cuda: 1, models: ['large-v3'], python: 'C:/Python/python.exe', bin: 'python', args: [] }; },
     warm: async () => { wh.warm++; }, stop: () => { wh.stop++; }, touch: () => { wh.touch++; }, status: () => ({ state: wh.warm ? 'ready' : 'off', error: '', info: null }),
     transcribe: async (audio, ext, words) => { wh.tx.push({ bytes: audio.length, ext, words }); return wh.fail ? { ok: false, error: '轉文字失敗：CUDA out of memory' } : { ok: true, text: '請幫我跑 unit test', ms: 900 }; } };
-  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, gate, tidy, whisper, servedUrl: async () => 'https://me.tail.ts.net/', fetch: fakeOpenAI });
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, gate, tidy, whisper, edgeVoice, servedUrl: async () => 'https://me.tail.ts.net/', fetch: fakeOpenAI });
   await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
   const raw = (pp, body, headers = {}) => new Promise((resolve) => {
     const b = body === undefined ? null : Buffer.from(JSON.stringify(body));
@@ -2922,6 +2925,10 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   // from the phone through https, what happens on this screen is refused
   const scr = await raw('/api/pick-folder', {}, serveH('100.70.0.2'));
   assert.strictEqual(scr.status, 403, scr.text);
+  // the secretary read aloud by the Edge on this computer: for a page on this computer, by its https address too; never for the phone
+  for (const [ip, here] of [[OWN, true], ['100.70.0.2', false]]) { if (!ip) continue;
+    const n = await raw('/api/secretary/news', { peek: true }, serveH(ip)); assert.strictEqual(n.status, 200, n.text); assert.strictEqual(JSON.parse(n.text).cloud, here ? 'here' : '');
+    aloud.length = 0; const s = await raw('/api/secretary/say', { text: '你好', voice: 'zh-TW-HsiaoChenNeural' }, serveH(ip)); assert.strictEqual(s.status, here ? 200 : 409, s.text); assert.deepStrictEqual(aloud, here ? ['你好'] : []); }
   assert.strictEqual(JSON.parse((await raw('/api/config')).text).httpsUrl, 'https://me.tail.ts.net/', 'switched on: the https address for the phone');
   cfg.setValue('remoteTailscale', false);
   // and the settings name the https address for the phone
