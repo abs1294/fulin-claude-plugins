@@ -1772,6 +1772,8 @@ test('files: preview, open, show - and what is refused', WIN_ONLY, async () => {
 
   const f = await get('/api/file?path=' + enc(note)); assert.strictEqual(f.status, 200); assert.strictEqual(f.text, '# hi\n'); assert.strictEqual(f.headers['x-content-type-options'], 'nosniff');
   assert.strictEqual((await get('/api/file?path=' + enc(path.join(WORK, 'nope.md')))).status, 404);
+  { const kept = path.join(require('os').homedir(), '.claude', 'session-board', 'azure-speech.json'); fs.writeFileSync(kept, '{"key":"k"}'); for (const u of ['/api/file?path=', '/api/file/download?path=']) for (const f of [kept, path.join(path.dirname(kept), 'x', '..', 'azure-speech.json')]) { const r = await get(u + enc(f)); assert.strictEqual(r.status, 403, u); assert.ok(!r.text.includes('"k"')); }
+    const office = path.join(path.dirname(kept), 'x.docx'); fs.writeFileSync(office, 'x'); assert.strictEqual((await get('/api/file/pdf?path=' + enc(office))).status, 403); assert.strictEqual((await post('/api/file/ticket', { path: office })).status, 403); fs.rmSync(office); fs.rmSync(kept); }   // (which files: board-kept.test.js)
   assert.strictEqual((await get('/api/file?path=' + enc('\\\\host\\share\\x.txt'))).status, 404);
   assert.strictEqual((await get('/api/file?path=' + enc(path.join(WORK, 'a.docx')))).status, 415);
 
@@ -2062,10 +2064,11 @@ test('the secretary called by name: what each address takes and gives (lib/voice
   secEars.text = null; assert.strictEqual((await heard({ awake: true })).status, 502, 'not written out: said');
   assert.strictEqual((await post('/api/secretary/talk', { text: ' ' })).status, 400);
   assert.deepStrictEqual((await post('/api/secretary/talk', { text: '停掉它', ask: 7 })).json, { ok: true, reply: '停掉它/7' });
-  assert.deepStrictEqual((await post('/api/secretary/news', { page: 'p1' })).json, { ok: true, ear: 'ready', why: '', news: [{ id: 3 }] }, 'what it says is not in the list, only that there is some');
+  assert.deepStrictEqual((await post('/api/secretary/news', { page: 'p1' })).json, { ok: true, ear: 'ready', why: '', cloud: false, news: [{ id: 3 }] }, 'what it says is not in the list, only that there is some');
   assert.strictEqual((await post('/api/secretary/news', { page: 'p1', open: 3 })).json.opened.text, '做完了');
   await post('/api/secretary/news', { page: 'p2' }); await post('/api/secretary/news', { bye: 'p1' }); assert.strictEqual(secEars.stopped, 0, 'another page still listens');
   await post('/api/secretary/news', { bye: 'p2' }); assert.strictEqual(secEars.stopped, 1);
+  assert.strictEqual((await post('/api/secretary/say', { text: '你好', voice: 'zh-TW-HsiaoChenNeural' })).status, 409, 'no key for the voice'); assert.strictEqual((await post('/api/secretary/voice', { key: 'short', region: 'eastasia' })).status, 400); assert.deepStrictEqual((await post('/api/secretary/voice', { key: '' })).json, { ok: true, set: false });   // (with a key: azurevoice.test.js, secretary.test.js)
   assert.deepStrictEqual((await post('/api/secretary/install', {})).json, { ok: true, ear: 'ready' });
   secEars.whisper = false; assert.match((await post('/api/secretary/install', {})).json.error, /pip install faster-whisper/);
 });

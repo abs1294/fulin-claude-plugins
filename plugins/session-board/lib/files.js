@@ -221,6 +221,20 @@ function realFile(p) {
   } catch (e) { return null; }
 }
 
+// The board's own files, its keys among them (OpenAI's, Microsoft's, Gmail's, LINE's, the push key, its token), are neither
+// previewed nor sent: a key given on a page is not to turn up on one again (review 2026-12-31). One rule, by the folder they
+// are kept in, so the next one is in it (its log too: the address in it has the token); what you sent is in folders below. No more than that is meant:
+// whoever has the board's token can run a command here (/api/shell) and read any file, so other programs' files are left alone
+function boardKept(abs, dir = path.join(os.homedir(), '.claude', 'session-board')) {
+  const plain = (x) => (process.platform === 'linux' ? x : x.toLowerCase()), real = (x) => { try { return fs.realpathSync.native(x); } catch (e) { return path.resolve(x); } };
+  const d = plain(real(dir)); return [path.resolve(abs), real(abs)].some((x) => plain(real(path.dirname(x))) === d);
+}
+// The file whose contents a page is given: every address that sends one takes it from here. { abs } or { status, error }
+function toSend(raw) {
+  const abs = realFile(raw); if (!abs) return { status: 404, error: '找不到這個檔案' };
+  return boardKept(abs) ? { status: 403, error: '這是看板自己的資料檔，裡面可能有金鑰，不給預覽或下載' } : { abs };
+}
+
 function cachePathFor(abs) {
   const st = fs.statSync(abs);
   const key = crypto.createHash('sha1').update(abs.toLowerCase() + '|' + st.size + '|' + st.mtimeMs).digest('hex');
@@ -277,4 +291,4 @@ async function officePdf(abs, convert) {
   return job;
 }
 
-module.exports = { isNetworkPath, kindOf, canOpen, mimeOf, resolve, check, isPage, realFile, findByName, searchableRoot, cachePathFor, contentPathFor, cachedPdf, officePdf, pruneCache, CACHE_DIR, TEXT_LIMIT, leadsToNetwork };
+module.exports = { boardKept, toSend, isNetworkPath, kindOf, canOpen, mimeOf, resolve, check, isPage, realFile, findByName, searchableRoot, cachePathFor, contentPathFor, cachedPdf, officePdf, pruneCache, CACHE_DIR, TEXT_LIMIT, leadsToNetwork };

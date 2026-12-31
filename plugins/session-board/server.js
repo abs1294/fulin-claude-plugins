@@ -106,6 +106,7 @@ const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
 const VoiceSec = require('./lib/voicesec');
+const { AzureVoice } = require('./lib/azurevoice');
 const WhisperLib = require('./lib/whisper');
 const Vocab = require('./lib/vocab');
 const Push = require('./lib/push');
@@ -393,7 +394,7 @@ function listDeltas(keep = 12) {
 function sendPage(res, html) {
   const nonce = crypto.randomBytes(18).toString('base64');
   const body = String(html).replace('<script>', '<script nonce="' + nonce + '">');
-  const csp = ["default-src 'none'", "script-src 'nonce-" + nonce + "'", "style-src 'unsafe-inline'", "img-src 'self' data: blob:", "connect-src 'self' https: data:", "frame-src blob: 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "manifest-src 'self'", "worker-src 'self'"].join('; ');
+  const csp = ["default-src 'none'", "script-src 'nonce-" + nonce + "'", "style-src 'unsafe-inline'", "img-src 'self' data: blob:", "connect-src 'self' https: data:", "frame-src blob: 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "manifest-src 'self'", "worker-src 'self'", "media-src blob:"].join('; ');
   const head = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': csp, 'X-Frame-Options': 'DENY' };
   if (!res.boardZip) { res.writeHead(200, head); return res.end(body); }
   // Packed for a browser that takes it packed: 1.7 MB is 560 KB then (measured 2026-12-25). Packed anew for each answer -
@@ -663,6 +664,8 @@ function createServer(token, port, deps = {}) {
   // your OpenAI API key, for the transcription (settings page); kept in this computer's board folder, never shown back
   const OPENAI_FILE = path.join(DATA_DIR, 'openai.json');
   const openaiKey = () => { try { return String(JSON.parse(fs.readFileSync(OPENAI_FILE, 'utf8')).apiKey || '').trim(); } catch (e) { return ''; } };
+  // the secretary's voice from Microsoft's speech service (lib/azurevoice.js): its key is kept as the one above is
+  const azureVoice = new AzureVoice(path.join(DATA_DIR, 'azure-speech.json'), { fetch: deps.fetch });
   // the https address tailscale serve gives this board ('' none), asked at most once a minute
   let served = { at: 0, url: '' };
   const httpsUrl = async () => { if (Date.now() - served.at > 60000) served = { at: Date.now(), url: await (deps.servedUrl || Remote.servedUrl)(port) }; return served.url; };
@@ -3248,8 +3251,7 @@ function createServer(token, port, deps = {}) {
         // Any kind (a .docx, a .zip ...), up to 500 MB; never a network path (lib/files.js realFile). It is only ever sent as
         // something to save, not shown, so the browser does not run what is in it.
         if (p === '/api/file/download') {
-          const abs = F.realFile(q.get('path'));
-          if (!abs) return send(res, 404, { error: '找不到這個檔案' });
+          const { abs, status, error } = F.toSend(q.get('path')); if (!abs) return send(res, status, { error });
           const size = fs.statSync(abs).size;
           if (size > 500 * 1024 * 1024) return send(res, 413, { error: '檔案超過 500 MB，請用別的方式拿' });
           const name = path.basename(abs);
@@ -3257,8 +3259,7 @@ function createServer(token, port, deps = {}) {
           return sendFile(fs.createReadStream(abs), res);
         }
         if (p === '/api/file') {
-          const abs = F.realFile(q.get('path'));
-          if (!abs) return send(res, 404, { error: '找不到這個檔案' });
+          const { abs, status, error } = F.toSend(q.get('path')); if (!abs) return send(res, status, { error });
           const kind = F.kindOf(abs);
           if (kind !== 'image' && kind !== 'pdf' && kind !== 'text') return send(res, 415, { error: '這種檔案不能預覽' });
           const size = fs.statSync(abs).size;
@@ -3268,7 +3269,7 @@ function createServer(token, port, deps = {}) {
           return sendFile(fs.createReadStream(abs, { start: 0, end: end - 1 }), res);
         }
         if (p === '/api/file/pdf') {
-          const abs = F.realFile(q.get('path'));
+          const { abs, status, error } = F.toSend(q.get('path')); if (status === 403) return send(res, status, { error });
           if (!abs || F.kindOf(abs) !== 'office') return send(res, 404, { error: '找不到這個 Office 檔案' });
           // is it there already? (what the page says while it waits: reading it, or converting it)
           if (q.get('ready') === '1') return send(res, 200, { cached: !!F.cachedPdf(abs) });
@@ -3957,7 +3958,16 @@ function createServer(token, port, deps = {}) {
         let st = nameEar.status(); if (!body.peek && st.state !== 'none' && st.state !== 'installing') { nameEar.touch(body.wake === true); st = nameEar.status(); }
         // open: this one is being read to you now - from here on a 「好」 answers it
         if (Number(body.open)) return send(res, 200, { ok: true, opened: voiceSecretary().open(Number(body.open)) });
-        return send(res, 200, { ok: true, ear: st.state, why: st.error || '', news: voiceSecretary().news().map((x) => ({ id: x.id })) });
+        return send(res, 200, { ok: true, ear: st.state, why: st.error || '', cloud: !!azureVoice.kept(), news: voiceSecretary().news().map((x) => ({ id: x.id })) });
+      }
+      // its voice: say: what it reads aloud -> the sound (MP3), by Microsoft's service. voice: your key for that, tried before
+      // it is kept (taken away with an empty one); never answered back
+      if (p === '/api/secretary/say') {
+        const r = await azureVoice.say(String(body.text || ''), String(body.voice || '')); return r.ok ? send(res, 200, { ok: true, audio: r.audio.toString('base64') }) : send(res, r.status, { ok: false, error: r.error });
+      }
+      if (p === '/api/secretary/voice') {
+        let r; try { r = await azureVoice.keep(body.key, body.region); } catch (e) { r = { ok: false, status: 500, error: '存不進去：' + String(e.message || e).slice(0, 200) }; }
+        return r.ok ? send(res, 200, r) : send(res, r.status, { ok: false, error: r.error });
       }
       // its parts downloaded (you pressed 安裝): answered at once, news tells how it goes
       if (p === '/api/secretary/install') {
@@ -4356,7 +4366,7 @@ function createServer(token, port, deps = {}) {
         return send(res, r.ok ? 200 : 500, r);
       }
       if (p === '/api/file/ticket') {
-        const abs = F.realFile(body.path);
+        const { abs, status, error } = F.toSend(body.path); if (status === 403) return send(res, status, { error });
         const kind = abs ? F.kindOf(abs) : '';
         const site = !!abs && /\.html?$/i.test(abs);   // a web page: served with what sits beside it (see /api/view)
         if (!abs || (kind !== 'pdf' && kind !== 'office' && !site)) return send(res, 404, { error: '找不到這個 PDF、Office 或網頁檔案' });
