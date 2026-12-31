@@ -15,7 +15,9 @@ const fake = (answers, log) => (bin, args, opt) => {
 test('asked of sonnet, no tools, the whole step as data; a rule comes back with the limits said by the board itself', async () => {
   const log = [], r = await J.judge({ tool: 'Bash', detail: 'git push origin dev' }, { spawn: fake([{ rule: '**把 demo 專案的功能分支推送到 origin**；不含 main。' }], log), reason: 'r', folder: 'C:/x', kept: ['甲'] });
   assert.deepStrictEqual(r, { ok: true, rule: '把 demo 專案的功能分支推送到 origin；不含 main' + J.LIMITS });
-  assert.match(J.LIMITS, /會花錢的/); assert.match(J.LIMITS, /救不回來/);
+  assert.match(J.LIMITS, /會花錢的/); assert.match(J.LIMITS, /救不回來/); assert.match(J.LIMITS, /要登入的網站或系統、資料庫、遠端主機、含密碼金鑰的檔，沒有寫明是哪一個的不算在內/);
+  // looking is not tied to a site (2027-01-01); what looking may lay bare, and what changes or sends, is named
+  assert.match(J.SYSTEM, /不要寫網域、網址、專案、資料夾或檔名/); assert.match(J.SYSTEM, /例外：看的是資料庫、遠端主機、要登入的網站或系統/); assert.match(J.SYSTEM, /不可以放寬成任何一個/); assert.match(J.SYSTEM, /只有一種要寫檔名：讀含密碼金鑰的檔/); assert.match(J.SYSTEM, /沒有寫明是這一個的，不算涵蓋/);
   const a = log[0].args; assert.strictEqual(a[a.indexOf('--model') + 1], 'sonnet'); assert.strictEqual(a[a.indexOf('--tools') + 1], ''); assert.strictEqual(a[a.indexOf('--setting-sources') + 1], '');
   assert.deepStrictEqual(log[0].input, { step: { tool: 'Bash', detail: 'git push origin dev' }, reason: 'r', folder: 'C:/x', kept: ['0. 甲'] });
 });

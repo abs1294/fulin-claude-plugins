@@ -241,6 +241,12 @@ test('a phone on its side: the phone layout, folded; most of the screen for the 
   assert.ok(sc.h >= 30 && sc.inside && sc.whole && sc.t === '不能永久授權：這' && !sc.over, JSON.stringify(sc)); assert.ok(c.scroll >= c.H * 0.35, 'room with a long reason: ' + c.scroll);
   await open(PLAIN); const b = await look(); t.diagnostic(JSON.stringify(b));
   assert.ok(b.scroll >= b.H * 0.55, 'the conversation has most of the screen: ' + b.scroll + ' of ' + b.H);
+  // what 永久授權 kept, a long rule: the card low too, its buttons there, still room
+  await p.evaluate(() => { window.__asked = askedScope; askedScope = () => ({ use: 'toolu_x', rule: { id: 'x', cwd: '', text: '在 Redcap 專案用 Playwright 瀏覽器開啟 web.archive.org 上 projectredcap.org 的歷史存檔頁面並讀取內容；不含登入、填寫或送出表單、下載執行檔案、要求存檔新網頁、瀏覽其他網站的存檔' + RULE_LIMITS } }); drawDeniedBar(); }); await p.waitForTimeout(300);
+  const k = await look(), kc = await p.evaluate(() => { const c = document.querySelector('#deniedBar .db-ask').getBoundingClientRect(), x = document.querySelector('#deniedBar .da-tx'); return { h: c.height, btns: [...document.querySelectorAll('#deniedBar button')].map((b) => { const r = b.getBoundingClientRect(); return b.textContent + (r.top >= c.top && r.bottom <= c.bottom && r.right <= c.right); }), read: x.getBoundingClientRect().height >= 30 && getComputedStyle(x).overflowY === 'auto', t: x.textContent, over: document.documentElement.scrollWidth > innerWidth }; }); t.diagnostic(JSON.stringify([k, kc]));
+  assert.deepStrictEqual(kc.btns, ['略過true', '同意（15）true']); assert.ok(kc.read && !kc.over && !/一律不算在內/.test(kc.t), JSON.stringify(kc)); assert.ok(k.scroll >= k.H * 0.35, 'room with the card: ' + k.scroll);
+  if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'scope-side.png') });
+  await p.evaluate(() => { askedScope = window.__asked; drawDeniedBar(); }); await p.waitForTimeout(200);
   // the ▾ opens the figures, and closes them; the page is the conversation's again
   await p.tap('.info .chips'); await p.waitForTimeout(300); assert.ok(await p.evaluate(() => document.querySelector('.info').classList.contains('open')));
   assert.ok((await look()).scroll > 60, 'open: still some of the conversation');

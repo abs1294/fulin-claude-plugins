@@ -17,7 +17,8 @@ const WORK = path.join(HOME, 'work'); fs.mkdirSync(WORK);
 const SID = '11111111-2222-3333-4444-555555555555';
 fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([{ sessionId: SID, cwd: WORK, title: 'denied test', createdAt: Date.now() - 60000 }]));
 const t0 = Date.now() - 50000, ts = (n) => new Date(t0 + n * 1000).toISOString();
-const SCOPE = '把 fulin-claude-plugins 的提交推送到 origin 的 mac-test/* 分支，不含 main 和強制推送';
+const SCOPE = '把 fulin-claude-plugins 的提交推送到 origin 的 mac-test/* 分支；不含 main 和強制推送';
+const LIMITS = require(SB + '/lib/authjudge').LIMITS, RULE = SCOPE + LIMITS;   // (as kept; the page shows SCOPE alone)
 const L = [];
 let u = 0; const id = () => 'u' + (++u);
 L.push({ type: 'user', uuid: id(), sessionId: SID, timestamp: ts(0), message: { role: 'user', content: '推上去跑 Mac CI' } });
@@ -122,7 +123,7 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     const { EventEmitter } = require('events'), said = [];
     out.fake = () => { const q = new EventEmitter(); q.pid = 0; q.stdout = new EventEmitter(); q.stderr = new EventEmitter(); q.stdin = Object.assign(new EventEmitter(), { write(x) { const m = JSON.parse(x); if (m.type === 'user') said.push(m.message.content); return true; }, end() {} }); q.kill = () => {}; return q; };
     const file = (sid) => path.join(CLAUDE, 'projects', 'work', sid + '.jsonl'), was = Object.fromEntries([SID, ...Object.keys(more).map(sidOf)].map((x) => [file(x), fs.readFileSync(file(x))]));
-    const bar = () => p.evaluate(() => { const b = document.getElementById('deniedBar'); return b.hidden ? null : { h: b.querySelector('.db-h').textContent, t: (b.querySelector('.db-scope') || {}).textContent, btns: [...b.querySelectorAll('button')].filter((x) => !x.hidden && !x.closest('.more-menu') && x.textContent !== '▾').map((x) => x.textContent), off: [...b.querySelectorAll('.db-keep button')].every((x) => x.disabled), over: document.documentElement.scrollWidth > innerWidth }; });
+    const bar = () => p.evaluate(() => { const b = document.getElementById('deniedBar'); return b.hidden ? null : { h: (b.querySelector('.db-h') || {}).textContent, ask: (b.querySelector('.da-tx') || {}).innerText, t: (b.querySelector('.db-scope') || {}).textContent, btns: [...b.querySelectorAll('button')].filter((x) => !x.hidden && !x.closest('.more-menu') && x.textContent !== '▾').map((x) => x.textContent), off: [...b.querySelectorAll('.db-keep button')].every((x) => x.disabled), over: document.documentElement.scrollWidth > innerWidth }; });
     const press = () => p.click('#deniedBar button:text-is("永久授權")'), settle = () => p.waitForTimeout(500);
     const on = async (sid) => { await p.evaluate((s) => { openChat(s); }, sid); await p.waitForFunction((s) => cur() && cur().sessionId === s && items.length > 0, sid, { timeout: 10000 }); await p.waitForTimeout(700); };
     // costs money, cannot be undone: not kept, not let through either; said why, 永久授權 not offered again
@@ -139,47 +140,72 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     await on(sidOf('two')); judge = async () => ({ ok: false, error: '歸納超過 60 秒沒有完成' }); await press(); await settle();
     const e1 = await bar(); check(e1 && /沒有記住，這一步也還沒放行：歸納超過 60 秒/.test(e1.t) && e1.btns.includes('永久授權') && rules().length === 0 && said.length === 0, 'not worded: said so', e1);
     // kept
-    judge = async (step, o) => { judged.push([step, o]); return { ok: true, rule: SCOPE }; };
+    judge = async (step, o) => { judged.push([step, o]); return { ok: true, rule: RULE }; };
     await setBox('我打到一半的字'); await press(); await settle();
     const k1 = await bar(), txt = said.length ? said[0].map((x) => x.text) : [];
-    check(k1 && k1.h === '已永久授權（所有專案）' && k1.t === '以後會放行：' + SCOPE && JSON.stringify(k1.btns) === JSON.stringify(['拒絕', '知道了']) && !k1.over, 'kept: shown whole, nothing more to press', k1);
+    check(k1 && k1.ask === '以後都可以' + SCOPE.replace('；', '，不用再問你？\n') && k1.btns[0] === '略過' && /^同意（1[0-5]）$/.test(k1.btns[1]) && !k1.over, 'kept: shown whole, nothing more to press', k1);
+    // as wide as the box, big enough to read, nothing cut; the pointer on it holds its time
+    const look = await p.evaluate(() => {
+      const c = document.querySelector('#deniedBar .db-ask'), r = c.getBoundingClientRect(), f = document.querySelector('#foot .composer').getBoundingClientRect(), px = (q) => parseFloat(getComputedStyle(c.querySelector(q)).fontSize);
+      return { q: px('.da-q'), not: px('.da-not'), btn: px('.btn'), h: [...c.querySelectorAll('.btn')].every((b) => b.getBoundingClientRect().height >= 40), wide: Math.abs(r.width - f.width) <= 2, above: r.bottom <= f.top + 1,
+        cut: [...c.querySelectorAll('.da-q, .da-not, button')].filter((x) => { const q = x.getBoundingClientRect(); return !q.width || q.left < r.left || q.right > r.right || q.bottom > r.bottom || x.scrollWidth > x.clientWidth + 1; }).length };
+    });
+    check(look.q === 20 && look.not === 16 && look.btn === 16 && look.h && look.wide && look.above && !look.cut, 'the card: read easily, as wide as the box, nothing cut', look);
+    // the seconds change outside what a screen reader is told: the bar is a live region
+    const live = await p.evaluate(async () => { const said = []; const o = new MutationObserver((ms) => { for (const m of ms) { const e = m.target.nodeType === 1 ? m.target : m.target.parentElement; if (!e.closest('[aria-hidden="true"]')) said.push(e.className); } }); o.observe(document.querySelector('#deniedBar .db-ask'), { subtree: true, childList: true, characterData: true }); const b = document.querySelector('#deniedBar .da-b .btn.primary'), t = b.textContent; await new Promise((r) => setTimeout(r, 1600)); o.disconnect(); return { said, ran: b.textContent !== t }; });
+    check(live.ran && !live.said.length, 'the seconds run, nothing read out again', live);
+    if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'scope-' + view.w + (view.dark ? 'd' : '') + '.png') });
+    await p.evaluate(() => { const c = document.querySelector('#deniedBar .db-ask'); for (const x of ['pointerenter', 'pointermove']) c.dispatchEvent(new PointerEvent(x, { clientX: 7, clientY: 7 })); }); await p.waitForTimeout(600);
+    const h0 = await p.evaluate(() => scopeLeft.get('toolu_two1')); check(h0 < 15000, 'come up under a pointer that stays still: its time runs', h0);
+    { const r = await p.evaluate(() => { const q = document.querySelector('#deniedBar .da-q').getBoundingClientRect(); return [q.left + 20, q.top + 10]; }); await p.mouse.move(...r); await p.mouse.move(r[0] + 9, r[1] + 3); } await p.waitForTimeout(400); const h1 = await p.evaluate(() => scopeLeft.get('toolu_two1')); await p.waitForTimeout(700);
+    const h2 = await p.evaluate(() => scopeLeft.get('toolu_two1')); check(h1 > 0 && h1 === h2 && (await bar()).btns[1] === '同意（暫停）', 'the pointer on it: held', [h1, h2]);
     check(said.length === 1 && /我授權你執行剛才被 auto 模式擋下的這一步：Bash Drop db/.test(txt[0]) && (txt[1] || '').includes(SCOPE), 'this once let through, the rule said beside it', said);
-    check(rules().length === 1 && rules()[0].text === SCOPE && rules()[0].cwd === '' && rules()[0].use === 'toolu_two1', 'kept for all projects, by its step', rules());
+    check(rules().length === 1 && rules()[0].text === RULE && rules()[0].cwd === '' && rules()[0].use === 'toolu_two1', 'kept for all projects, by its step', rules());
     check(await boxVal() === '我打到一半的字', 'the box left as it was', await boxVal());
-    await p.click('#deniedBar button:text-is("拒絕")'); await settle();
-    check(!(await bar()) && rules().length === 0, '拒絕: not kept any more, the bar gone', rules());
+    await p.click('#deniedBar button:text-is("略過")'); await settle();
+    check(!(await bar()) && rules().length === 0, '略過: not kept any more, the bar gone', rules());
     const cardOf = (i) => p.evaluate((i) => { const c = [...document.querySelectorAll('#col .card.denied')][i]; return { note: (c.querySelector('.ra-ok') || {}).textContent || '', btns: [...c.querySelectorAll('button')].filter((x) => !x.hidden && getComputedStyle(x).display !== 'none').map((x) => x.textContent) }; }, i);
     const r1 = await cardOf(1); check(!r1.note && r1.btns.includes('永久授權'), '拒絕: the card offers 永久授權 again, not said to be kept', r1);
     // from an older card, answered already: only kept, nothing sent; the rule and 拒絕 on the card itself
     const sent1 = said.length; await p.evaluate(() => [...document.querySelectorAll('#col .card.denied')][0].querySelector(':scope > .btn:not(.primary)').click()); await settle();
-    const o1 = await cardOf(0); check(o1.note.includes('以後會放行：' + SCOPE) && JSON.stringify(o1.btns) === JSON.stringify(['拒絕']) && said.length === sent1 && rules().length === 1, 'an answered card: kept, shown there with 拒絕, nothing sent', [o1, said.length]);
+    const o1 = await cardOf(0); check(o1.note.includes('以後會放行：' + SCOPE) && !o1.note.includes(LIMITS) && JSON.stringify(o1.btns) === JSON.stringify(['拒絕']) && said.length === sent1 && rules().length === 1, 'an answered card: kept, shown there with 拒絕, nothing sent', [o1, said.length]);
     await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok button').click()); await settle();
     const o2 = await cardOf(0); check(!o2.note && o2.btns.includes('永久授權') && rules().length === 0, '拒絕 on the card', [o2, rules()]);
     // kept, but this once could not be sent: said so, the rule shown, 本次授權 there
     await setBox(''); await on(sidOf('none')); const real = channels.send; channels.send = () => ({ ok: false, error: '叫不起來' });
     await press(); await settle(); channels.send = real;
-    const f1 = await bar(); check(f1 && f1.t.includes('以後會放行：' + SCOPE) && /這一次還沒放行/.test(f1.t) && JSON.stringify(f1.btns) === JSON.stringify(['查看', '本次授權']), 'not sent: the rule kept, this once still waiting', f1);
+    const f1 = await bar(); check(f1 && f1.t.includes('以後會放行：' + SCOPE + '。') && /這一次還沒放行/.test(f1.t) && JSON.stringify(f1.btns) === JSON.stringify(['查看', '本次授權']), 'not sent: the rule kept, this once still waiting', f1);
     await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok button').click()); await settle(); check(rules().length === 0 && (await bar()).btns.includes('永久授權'), 'refused: asked again', rules());
     // covered by one kept before, and this once not sent: which one, still waiting; taken away in the settings: offered again
-    const AR = require(SB + '/lib/authrules'), CF = require(SB + '/lib/config'); AR.add(CF.value, CF.setValue, { text: SCOPE, cwd: '', use: 'toolu_elsewhere' });
+    const AR = require(SB + '/lib/authrules'), CF = require(SB + '/lib/config'); AR.add(CF.value, CF.setValue, { text: RULE, cwd: '', use: 'toolu_elsewhere' });
     judge = async () => ({ ok: true, same: 0 }); channels.send = () => ({ ok: false, error: '叫不起來' }); await press(); await settle(); channels.send = real;
-    const g1 = await bar(); check(g1 && g1.t.startsWith('這一類動作之前就永久授權過了：' + SCOPE) && /這一次還沒放行/.test(g1.t) && g1.btns.includes('本次授權'), 'covered, not sent: which one, still waiting', g1);
+    const g1 = await bar(); check(g1 && g1.t.startsWith('這一類動作之前就永久授權過了：' + SCOPE + '。') && /這一次還沒放行/.test(g1.t) && g1.btns.includes('本次授權'), 'covered, not sent: which one, still waiting', g1);
     await p.evaluate((id) => api('/api/authrules', { remove: id }), rules()[0].id); await settle();
     const g2 = await bar(); check(rules().length === 0 && g2 && /以後同一類動作也放行/.test(g2.t), 'taken away elsewhere: this page told', g2);
-    judge = async () => ({ ok: true, rule: SCOPE }); channels.send = () => ({ ok: false, error: '叫不起來' }); await press(); await settle(); channels.send = real;
+    judge = async () => ({ ok: true, rule: RULE }); channels.send = () => ({ ok: false, error: '叫不起來' }); await press(); await settle(); channels.send = real;
     await p.evaluate((id) => api('/api/authrules', { remove: id }), rules()[0].id); await settle();
     const g3 = await cardOf(0); check(!g3.note && g3.btns.includes('永久授權'), 'taken away elsewhere: the card offers it again', g3);
     // only this project; the page on another conversation meanwhile: there when you come back; 知道了: put away, still kept
     await setBox(''); await on(sidOf('none')); judge = () => new Promise((r) => { go = r; });
     await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(150); await p.click('.more-menu:not([hidden]) button:has-text("只在這個專案")'); await p.waitForTimeout(200);
-    await on(SID); go({ ok: true, rule: SCOPE }); await settle();
+    await on(SID); go({ ok: true, rule: RULE }); await settle();
     // (what was sent, as Claude writes it into the transcript: the one made up does not)
     fs.appendFileSync(file(sidOf('none')), JSON.stringify({ type: 'user', uuid: id(), sessionId: sidOf('none'), timestamp: new Date().toISOString(), message: { role: 'user', content: said[said.length - 1] } }) + '\n');
     await on(sidOf('none'));
-    const k2 = await bar(); check(k2 && k2.h === '已永久授權（這個專案）' && rules().length === 1 && path.resolve(rules()[0].cwd) === path.resolve(WORK), 'only this project, seen when back', [k2, rules()]);
+    const k2 = await bar(); check(k2 && /^以後在這個專案都可以/.test(k2.ask) && rules().length === 1 && path.resolve(rules()[0].cwd) === path.resolve(WORK), 'only this project, seen when back', [k2, rules()]);
     const note = await p.evaluate(() => (document.querySelector('#col .card.denied .ra-ok') || {}).textContent); check(/已永久授權（這個專案）/.test(note || ''), 'the card says so', note);
-    if (k2) { await p.click('#deniedBar button:text-is("知道了")'); await settle(); }
-    check(!(await bar()) && rules().length === 1, '知道了: put away, still kept', rules());
+    if (k2) { await p.click('#deniedBar .da-b .btn.primary'); await settle(); }
+    check(!(await bar()) && rules().length === 1, '同意: put away, still kept', rules());
+    // not answered: its time runs out, agreed to
+    await p.mouse.move(5, 5); await p.evaluate(() => { localStorage.removeItem('sb.scopeSeen'); scopeGone.clear(); scopeLeft.set('toolu_none0', 1500); drawDeniedBar(); }); await p.waitForTimeout(300);
+    const q1 = await bar(); await p.waitForTimeout(2000); check(q1 && /^同意（[12]）$/.test(q1.btns[1]) && !(await bar()) && rules().length === 1, 'time run out: put away, still kept', [q1, rules()]);
+    // taken away and pressed again for the same step: its card again, with all its time; covered by another: 知道了 alone
+    await p.evaluate((id) => api('/api/authrules', { remove: id }), rules()[0].id); await settle(); await p.evaluate(() => scopeLeft.set('toolu_none0', 1500));
+    judge = async () => ({ ok: true, rule: RULE }); await p.evaluate(() => document.querySelector('#col .card.denied > .btn:not(.primary)').click()); await settle();
+    const q2 = await bar(); check(q2 && /^同意（1[0-5]）$/.test(q2.btns[1]) && rules().length === 1, 'pressed again: asked again, from the start', [q2, rules()]);
+    await p.evaluate(() => { window.__asked = askedScope; askedScope = () => ({ use: 'toolu_y', again: '甲' + RULE_LIMITS }); drawDeniedBar(); });
+    const q3 = await bar(); check(q3.ask === '之前就永久授權過了：甲' && q3.btns.length === 1 && /^知道了（\d+）$/.test(q3.btns[0]), 'covered before: 知道了 alone', q3);
+    await p.evaluate(() => { askedScope = window.__asked; }); { const A = require(SB + '/lib/authrules'), C = require(SB + '/lib/config'); for (const r of A.list(C.value)) A.remove(C.value, C.setValue, r.id); A.add(C.value, C.setValue, { text: RULE, cwd: WORK, use: 'toolu_none0' }); }
     // one kept covers another step: no second one, this once let through; no 拒絕 (it is not this pressing's)
     for (const x of [SID, sidOf('two'), sidOf('none')]) channels.setDraft(x, '');   // (the next view starts with an empty box)
     out.fake = null; for (const [f, x] of Object.entries(was)) fs.writeFileSync(f, x);
