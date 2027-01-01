@@ -203,6 +203,9 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     await p.evaluate((id) => api('/api/authrules', { remove: id }), rules()[0].id); await settle(); await p.evaluate(() => scopeLeft.set('toolu_none0', 1500));
     judge = async () => ({ ok: true, rule: RULE }); await p.evaluate(() => document.querySelector('#col .card.denied > .btn:not(.primary)').click()); await settle();
     const q2 = await bar(); check(q2 && /^同意（1[0-5]）$/.test(q2.btns[1]) && rules().length === 1, 'pressed again: asked again, from the start', [q2, rules()]);
+    // the tour lights this card itself, not as the bar that asks; its time waits while the tour stands over the page
+    const tr = await p.evaluate(async () => { const a = tourTarget(['auth-ask']), d = tourTarget(['denied-bar']); tour = {}; await new Promise((r) => setTimeout(r, 300)); const x = scopeLeft.get('toolu_none0'); await new Promise((r) => setTimeout(r, 700)); const y = scopeLeft.get('toolu_none0'); tour = null; return { lit: a[0].className, exact: a[1], bar: d[1], still: x === y && x > 0 }; });
+    check(tr.lit === 'db-ask' && tr.exact && !tr.bar && tr.still, 'the tour: lights the card, its time held', tr);
     await p.evaluate(() => { window.__asked = askedScope; askedScope = () => ({ use: 'toolu_y', again: '甲' + RULE_LIMITS }); drawDeniedBar(); });
     const q3 = await bar(); check(q3.ask === '之前就永久授權過了：甲' && q3.btns.length === 1 && /^知道了（\d+）$/.test(q3.btns[0]), 'covered before: 知道了 alone', q3);
     await p.evaluate(() => { askedScope = window.__asked; }); { const A = require(SB + '/lib/authrules'), C = require(SB + '/lib/config'); for (const r of A.list(C.value)) A.remove(C.value, C.setValue, r.id); A.add(C.value, C.setValue, { text: RULE, cwd: WORK, use: 'toolu_none0' }); }

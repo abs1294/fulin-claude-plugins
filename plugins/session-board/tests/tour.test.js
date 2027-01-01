@@ -23,7 +23,7 @@ test('layer 1 is 7 steps and there are 12 chapters, one continuous route', () =>
     '對話畫面,授權不用一直點,檔案預覽與開啟,改了什麼與外掛,戰情室,辦公室與舊對話,收件,排程與對話互傳,帳號與接力,換一家也不丟東西,語音輸入與小秘書,不用一直盯著');
   const segs = g.tourSegs();
   assert.strictEqual(segs.length, 13);
-  assert.strictEqual(segs.reduce((n, s) => n + s.length, 0), 64, '7 + 57 steps, nothing dropped');
+  assert.strictEqual(segs.reduce((n, s) => n + s.length, 0), 66, '7 + 59 steps, nothing dropped');
   // every step: [target, page, peek, title, body, where], all words present, page a real board page
   const pages = new Set(['home', 'chat', 'war', 'office', 'inbox', 'thread', 'sched', 'plugins', 'settings']);
   for (const s of segs.flat()) {
@@ -53,10 +53,10 @@ test('the next-stop hint names page, panel and chapter changes, and stays quiet 
   assert.strictEqual(g.tourNextHint(step('chat'), null, null), '');
 });
 
-// The walk in a real browser, on the real board: all 64 steps in order, desktop and phone (390x844 and
+// The walk in a real browser, on the real board: all 66 steps in order, desktop and phone (390x844 and
 // 390x900 - the taller phone caught steps 7/38 the shorter missed, review 2026-12-17) - the card never
 // covers what it lights, the panel lit is the step's own (not the last step's), 「完整往來」 is really lit
-// (jumping straight to step 44, and back from 45, does not close the tour), and nothing the tour opens is marked
+// (jumping straight to step 46, and back from 47, does not close the tour), and nothing the tour opens is marked
 // seen (the conversation's unread and the inbox thread's unread survive the walk). Review 2026-12-17.
 const { tmpDir, inTmpDir } = require('./_tmp');
 const SB = path.join(__dirname, '..');
@@ -85,7 +85,7 @@ fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), [
   ...earlier,
   { type: 'user', uuid: 'u1', sessionId: SID, timestamp: ts, message: { role: 'user', content: '看一下' } },
   { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n筆記在 `note.md`，影片在 `clip.mp4`。' }] } },
-  // the other conversation's message: its card has 「完整往來」, that step 44 lights
+  // the other conversation's message: its card has 「完整往來」, that step 46 lights
   { type: 'user', isMeta: true, uuid: 'u3', sessionId: SID, timestamp: ts, origin: { kind: 'peer', from: 'uds:x', name: 'work-' + SID2.slice(0, 8), body: '另一半做完了' }, message: { role: 'user', content: '另一半做完了' } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
 const config = require(SB + '/lib/config');
@@ -108,7 +108,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 }, { w: 390, h: 900 }, { w: 390, h: 844, engine: 'webkit' }]) test('the tour walks all 64 steps on the real board (' + view.w + 'x' + view.h + (view.engine ? ' ' + view.engine : '') + ')', async (t) => {
+for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 }, { w: 390, h: 900 }, { w: 390, h: 844, engine: 'webkit' }]) test('the tour walks all 66 steps on the real board (' + view.w + 'x' + view.h + (view.engine ? ' ' + view.engine : '') + ')', async (t) => {
   let b, server;
   if (!pw) return t.skip('no playwright');
   for (const o of view.engine ? [{}] : [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw[view.engine || 'chromium'].launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -170,30 +170,35 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
         dotCur: document.querySelectorAll('.tour-dot[aria-current="step"]').length,
       };
     });
-    const PANEL = { 20: 'note.md', 21: 'clip.mp4', 22: 'clip.mp4', 23: '改了什麼', 24: '改了什麼', 25: '外掛分析', 26: 'Claude 怎麼做事' };
+    const PANEL = { 22: 'note.md', 23: 'clip.mp4', 24: 'clip.mp4', 25: '改了什麼', 26: '改了什麼', 27: '外掛分析', 28: 'Claude 怎麼做事' };
     const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = [], atEdge = []; let scrolled = 0;
-    for (let step = 1; step <= 64; step++) {
+    for (let step = 1; step <= 66; step++) {
       await p.waitForTimeout(650);
-      if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
-      if (step === 44) await p.waitForFunction(() => !!document.querySelector('#col .peer-msg.in .pm-all'), null, { timeout: 6000 }).catch(() => {});
+      if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 18000 }).catch(() => {});
+      if (step === 46) await p.waitForFunction(() => !!document.querySelector('#col .peer-msg.in .pm-all'), null, { timeout: 6000 }).catch(() => {});
+      if (step === 21) await p.waitForFunction(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#setAuth'); if (!b) return false; const r = b.getBoundingClientRect(); return r.top >= h.top - 4 && r.bottom <= h.bottom + 4; }, null, { timeout: 6000 }).catch(() => {});   // (設定 above it still coming in moves it)
       const c = await card();
       assert.ok(!c.gone, 'tour still open at step ' + step);
       assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
       assert.ok(c.focusIn, 'the keyboard stays in the card at step ' + step + ' (' + c.title + ')');
       assert.strictEqual(c.dotCur, 1, 'one dot says it is the current step at step ' + step);
       if (step === 1) assert.strictEqual(c.back, true, 'first step: 上一步 disabled');
-      if (step === 64) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
+      if (step === 66) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
       if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '% hole ' + Math.round(c.holeTop) + '-' + Math.round(c.holeBottom) + ' tip ' + Math.round(c.tipTop) + '-' + Math.round(c.tipBottom) + '/' + c.vh);
       // a lit place that could have been scrolled to the middle is not flush with an edge, and no fixed or
       // sticky header stands over it (a taller-than-screen place is lit in its top part, so it may run long)
       if (c.canScroll && c.holeH < c.vh * 0.55 && (c.centre < 0.2 || c.centre > 0.8 || c.holeTop < 12 || c.holeBottom > c.vh - 12 || c.stickyOver || c.headOver))
         atEdge.push(step + ' ' + c.title + ' centre ' + Math.round(c.centre * 100) + '% top ' + Math.round(c.holeTop) + ' bottom ' + Math.round(c.holeBottom) + '/' + c.vh + (c.stickyOver ? ' sticky-over' : '') + (c.headOver ? ' head-over' : ''));
       if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
-      if ([52, 57, 58, 62, 63].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
+      if ([54, 59, 60, 64, 65].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
       // the secretary's two steps light its own button (on a phone it is on another tab: said so) and its own part of 設定
-      if (step === 56) { const lit = await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#secBtn').getBoundingClientRect(); return { on: b.width > 0 && Math.abs((h.left + h.right) / 2 - (b.left + b.right) / 2) < 12 && Math.abs((h.top + h.bottom) / 2 - (b.top + b.bottom) / 2) < 12, shown: b.width > 0, note: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent }; }); assert.ok(lit.shown ? lit.on && !lit.note : /「對話」分頁/.test(lit.note), 'step 56 lights the secretary: ' + JSON.stringify(lit)); if (view.w === 1300) assert.ok(lit.shown, 'its button is on the first screen of a computer'); }
-      if (step === 57) assert.ok(await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#setSec').getBoundingClientRect(); return b.top >= h.top - 4 && b.bottom <= h.bottom + 4; }), 'step 57 lights 小秘書 in 設定');
-      if (step === 44) assert.ok(c.peerAll, 'step 44 lights 「完整往來」 on the other conversation\'s card');
+      if (step === 58) { const lit = await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#secBtn').getBoundingClientRect(); return { on: b.width > 0 && Math.abs((h.left + h.right) / 2 - (b.left + b.right) / 2) < 12 && Math.abs((h.top + h.bottom) / 2 - (b.top + b.bottom) / 2) < 12, shown: b.width > 0, note: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent }; }); assert.ok(lit.shown ? lit.on && !lit.note : /「對話」分頁/.test(lit.note), 'step 58 lights the secretary: ' + JSON.stringify(lit)); if (view.w === 1300) assert.ok(lit.shown, 'its button is on the first screen of a computer'); }
+      if (step === 59) assert.ok(await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#setSec').getBoundingClientRect(); return b.top >= h.top - 4 && b.bottom <= h.bottom + 4; }), 'step 59 lights 小秘書 in 設定');
+      // 永久授權's own card, hardly ever there: an example in the tour's card, said to be one, nothing in it to press; on no other step
+      const ex = await p.evaluate(() => { const x = document.querySelector('.tour-ex'); return x.hidden ? null : { t: x.textContent, press: x.querySelectorAll('button, a, input').length, wide: x.scrollWidth <= x.clientWidth + 1 }; });
+      if (step === 19) { assert.ok(ex && /^範例以後都可以用 Playwright 開啟網頁來看，不用再問你？略過同意（15）$/.test(ex.t) && !ex.press && ex.wide, JSON.stringify(ex)); assert.match(c.absent, /按了「永久授權」才會出現/); if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'tour19-' + view.w + 'x' + view.h + (view.engine || '') + '.png') }); } else assert.strictEqual(ex, null, 'no example at step ' + step);
+      if (step === 21) { assert.strictEqual(c.absent, '', '「記住的授權」 is there'); assert.ok(await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = document.querySelector('#setAuth').getBoundingClientRect(); return b.top >= h.top - 4 && b.bottom <= h.bottom + 4; }), 'step 21 lights 記住的授權'); if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'tour21-' + view.w + 'x' + view.h + (view.engine || '') + '.png') }); }
+      if (step === 46) assert.ok(c.peerAll, 'step 46 lights 「完整往來」 on the other conversation\'s card');
       // a card whose words are longer than its room: they scroll to their end and stay there when the card is placed
       // again (every 300 ms, then every second; each scroll too), and the next step starts at its top
       const down = await p.evaluate(async () => {
@@ -217,7 +222,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
         assert.strictEqual(probe.more, true, 'earlier messages really are there to fetch, or the next line checked nothing');
         assert.strictEqual(probe.older, 0, 'the tour does not load earlier messages');
       }
-      if (step < 64) await p.click('.tour-acts .btn.primary');
+      if (step < 66) await p.click('.tour-acts .btn.primary');
     }
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
     assert.deepStrictEqual(atEdge, [], 'what it lights sits about the middle, not flush with an edge or under a header');
@@ -230,17 +235,17 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
     assert.strictEqual(channels.unread(channels.get(SID)), true, 'the conversation is still unread after the tour opened it');
     assert.strictEqual(inbox.inbox.threads({}).find((x) => x.thread_id === 'gmail:t1').unread, 1, 'the inbox thread is still unread');
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
-    // jump straight to step 44 (schedule chapter, 4th dot): the tour stays, on 「完整往來」;
-    // next to 45, back to 44: same
+    // jump straight to step 46 (schedule chapter, 4th dot): the tour stays, on 「完整往來」;
+    // next to 47, back to 46: same
     await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[7].click());
     await p.waitForSelector('.tour-tip');
     await p.evaluate(() => document.querySelectorAll('.tour-dot')[3].click());
     await p.waitForFunction(() => { const h = document.querySelector('.tour-hole'), b = document.querySelector('#col .peer-msg.in .pm-all'); if (!h || !b) return false; const x = h.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.top >= x.top - 4 && y.bottom <= x.bottom + 4 && y.left >= x.left - 4 && y.right <= x.right + 4; }, null, { timeout: 8000 }); await p.waitForTimeout(500);   // (the light slides to it)
-    let c = await card(); assert.ok(!c.gone && c.peerAll, 'jumped to 44: tour open, on 「完整往來」');
+    let c = await card(); assert.ok(!c.gone && c.peerAll, 'jumped to 46: tour open, on 「完整往來」');
     await p.click('.tour-acts .btn.primary'); await p.waitForTimeout(650);
     await p.click('.tour-acts .btn:not(.primary)');
     await p.waitForFunction(() => { const h = document.querySelector('.tour-hole'), b = document.querySelector('#col .peer-msg.in .pm-all'); if (!h || !b) return false; const x = h.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.top >= x.top - 4 && y.bottom <= x.bottom + 4 && y.left >= x.left - 4 && y.right <= x.right + 4; }, null, { timeout: 8000 }); await p.waitForTimeout(500);   // (the light slides to it)
-    c = await card(); assert.ok(!c.gone && c.peerAll, 'back from 45 to 44: tour open, on 「完整往來」');
+    c = await card(); assert.ok(!c.gone && c.peerAll, 'back from 47 to 46: tour open, on 「完整往來」');
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
     // skip layer 1: hint bar, both buttons on one row
     await p.click('.tour-cat-l1 .btn.primary'); await p.waitForSelector('.tour-tip');

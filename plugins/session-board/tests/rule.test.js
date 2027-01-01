@@ -31,7 +31,7 @@ Cal.setCountry('TW');
 
 const T = (y, m, d, h = 0, n = 0) => new Date(y, m - 1, d, h, n).getTime();
 const show = (ts) => ts.map((x) => { const d = new Date(x.at || x); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); });
-const up = (o, now, made, n = 5) => { const c = R.check(o); assert.ok(c.ok, c.error); return show(R.upcoming(c.rule, now, made, n)); };
+const up = (o, now, made, n = 5) => { const c = R.check(o); assert.ok(c.ok, c.error); return show(R.upcoming(c.rule, now, made || now, n)); };   // (made at the test's own time: left out, it is the real clock's, and the dates here go by)
 
 test('working days: holidays off, a make-up Saturday worked, a year without a calendar Monday to Friday', () => {
   assert.strictEqual(Cal.isWorkday(new Date(2027, 0, 1)), false);   // New Year's Day, a Friday

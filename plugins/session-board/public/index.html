@@ -2731,6 +2731,15 @@
   .tour-t { margin: 0; font-size: var(--fs-lg); font-weight: 700; }
   .tour-s { margin: 0; color: var(--dim); line-height: 1.6; }
   .tour-where { font-size: var(--fs-sm); color: var(--dim); }
+  /* what a step is about, drawn small: for a card that is hardly ever on the page (auth-ask). A picture, said to be one - nothing to press */
+  .tour-ex { display: grid; gap: var(--sp-2); padding: var(--sp-3); border: 1px dashed var(--line); border-radius: var(--r-m); background: var(--bg); }
+  .tour-ex[hidden] { display: none; }
+  .tour-ex .ex-n { font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
+  .tour-ex .ex-q { font-weight: 600; line-height: 1.6; color: var(--ink); }
+  .tour-ex mark { padding: 0 var(--sp-1); border-radius: var(--r-s); background: var(--tint); color: var(--accent); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  .tour-ex .ex-b { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+  .tour-ex .ex-b span { padding: var(--sp-1) var(--sp-3); border-radius: var(--r-m); font-size: var(--fs-sm); font-weight: 600; background: var(--btn); color: var(--btn-ink); }
+  .tour-ex .ex-b span.yes { background: var(--accent); color: var(--accent-ink); }
   .tour-absent { font-size: var(--fs-sm); color: var(--amber); }
   .tour-nextup { font-size: var(--fs-sm); color: var(--accent); font-weight: 600; }
   .tour-dots { display: flex; gap: 2px; justify-content: center; }
@@ -5487,6 +5496,12 @@ let tour = null, tourWait = 0, tourDone = false, tourNav = false, tourNavUntil =
 const tourNavWrap = (fn) => { tourNav = true; tourNavUntil = Date.now() + 6000; try { return fn(); } finally { tourNav = false; } };
 const tourSeenCh = () => { try { return new Set(JSON.parse(localStorage.getItem(TOUR_CH_SEEN) || '[]')); } catch (e) { return new Set(); } };
 const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStorage.setItem(TOUR_CH_SEEN, JSON.stringify([...s])); } catch (e) {} };
+// the 永久授權 card as drawScopeBar draws it, small, for its step
+function tourExample() {
+  const box = el('div', 'tour-ex'), q = el('div', 'ex-q'), b = el('div', 'ex-b'); box.hidden = true;
+  q.append('以後都可以', el('mark', '', '用 Playwright 開啟網頁來看'), '，不用再問你？');
+  b.append(el('span', '', '略過'), el('span', 'yes', '同意（15）')); box.append(el('div', 'ex-n', '範例'), q, b); return box;
+}
 // [target, page, peek, title, body, where] - the words are the approved mockup's, checked against the real board.
 const TOUR_LAYER1=[
 ["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
@@ -5506,11 +5521,13 @@ const TOUR_CHAPTERS=[
 ["chat-jump", "chat", "", "長對話，捲動定位不用拉捲軸", "右下角這排：↑ 最舊、↑ 我上一則、↓ 我下一則、↓ 最新，只出現從現在位置跳得到的那幾顆。往上捲會自動載入更早的對話，不用按任何按鈕。", "對話右下角"],
 ["chat-input", "chat", "", "輸入框：暫存、指令、貼截圖拖檔案", "打到一半想先說別的，按 Ctrl+S 把框裡的收起來（上面會出現「已暫存」），再按一次拿回來。打「/」會跳出這個資料夾能用的指令清單，選了就填進去。截圖直接 Ctrl+V 貼上，圖檔、檔案拖進來也可以；左邊的＋是「加入圖片、檔案或指令」。", "對話下面的輸入框"],
 ["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
-["auth", "授權不用一直點", "授權卡、被擋提示、記住你的決定", "約 90 秒",[
+["auth", "授權不用一直點", "授權卡、被擋提示、同意或略過、記住的授權", "約 2 分鐘",[
 ["auth-card", "chat", "", "被擋下來的步驟，會跳這張卡", "auto 模式擋下某一步時，對話裡會出現這張卡：寫清楚擋了什麼、為什麼，你授權了它才會照做。", "對話裡的授權卡"],
 ["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」會由 Sonnet 歸納成一條規則記住，之後看板開的對話遇到同一類動作多半不再被擋；會花錢或救不回來的動作不能永久授權；要刪掉到設定的「記住的授權」。Codex／Copilot／Gemini 對話的授權卡照 Claude Code 自己的問法：「要繼續嗎？」是／是，這次對話都不要再問／是，之後不要再問：…／否，只在那一家有提供時才出現那個選項，範圍寫在選項上給你看。", "授權卡的兩個按鈕"],
 ["denied-bar", "chat", "", "輸入框上方也會提醒你", "有步驟被擋下、等你授權時，輸入框上方會出現這條：「查看」捲到被擋的那一步，也可以直接在這裡按永久授權或本次授權，不用先捲回去找卡。", "輸入框上方的提示條"],
-["bell", "chat", "", "不在畫面前也收得到", "等你授權、做完、額度快到，通知鈴鐺都會記下來，點開就能跳回那個對話處理。", "左欄上方的鈴鐺"]]],
+["auth-ask", "chat", "", "按了永久授權，會再問你一句", "按「永久授權」，看板當場記住這類動作，多半會跳出這張字卡；有底色的那段就是記住的內容。「同意」：留著，以後多半不再問。「略過」：把這條拿掉。15 秒沒按當作同意；用電腦時，滑鼠在字卡上動一下就暫停。以前記過同類的，只有「知道了」。會花錢、救不回來的不能永久授權，會告訴你原因。", "輸入框上方的字卡"],
+["bell", "chat", "", "不在畫面前也收得到", "等你授權、做完、額度快到，通知鈴鐺都會記下來，點開就能跳回那個對話處理。", "左欄上方的鈴鐺"],
+["auth-kept", "settings", "", "記住了哪些，這裡看、這裡刪", "永久授權記住的都列在這裡，15 秒沒按而留下的也在。每一條寫著可以做什麼、在哪些專案有效；哪些情況不算在內，看完導覽再到設定的這一段看說明，沒顯示完就按「更多」。後悔了就按那一條的「刪除」；正在忙的對話，要等它下次重新啟動才會照新的。", "設定 →「記住的授權」"]]],
 ["files", "檔案預覽與開啟", "圖片、PDF、Office 直接看，影片用預設程式開", "約 1 分鐘",[
 ["peek-body", "chat", "file-md", "檔案不用下載就能看", "對話裡提到的檔案點開，右邊就打開預覽：圖片、PDF、Office 直接看，文字檔排版好給你讀，不用另外存下來找程式開。", "對話右邊的檔案預覽"],
 ["peek-acts", "chat", "file-mp4", "不能預覽的，用預設程式開啟", "像 MP4 這種不能在這裡播的，一顆按鈕就能用你電腦的預設程式打開，不用先去檔案總管翻。", "預覽上方的按鈕"],
@@ -5639,7 +5656,9 @@ function tourTarget(step) {
     case 'chat-ask': r = exact(tourQ('#col .card.ask')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
     case 'auth-card': r = exact(tourQ('#col .card.denied, #col .card.perm:not(.ask)')); if (!r) r = [tourQ('#col'), false]; break;
     case 'auth-btns': { const c = tourQ('#col .card.denied, #col .card.perm:not(.ask)'); r = c ? [c, true] : [tourQ('#col'), false]; break; }
-    case 'denied-bar': r = exact(tourQ('#deniedBar:not([hidden])')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
+    case 'denied-bar': r = exact(tourQ('#deniedBar:not([hidden]):not(:has(> .db-ask))')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
+    case 'auth-ask': r = exact(tourQ('#deniedBar .db-ask')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false, '這張字卡按了「永久授權」才會出現，亮的是它會出現的位置附近，樣子像上面的範例。']; break;
+    case 'auth-kept': r = exact(tourSection('記住的授權')); if (!r) r = [main, false]; break;
     case 'peek-body': r = tourPeekIs('file-md') ? exact(tourQ('#peekBody')) : [tourFileLink(TOUR_VIEW_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有能預覽的檔案連結，亮的是它會出現的位置附近。']; break;
     case 'peek-acts': r = tourPeekIs('file-mp4') ? exact(tourQ('#peek .peek-head')) : [tourFileLink(TOUR_MEDIA_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有 MP4 這種不能預覽的檔案連結，不拿別的檔案充數；亮的是它會出現的位置附近。']; break;
     case 'chg-git': case 'chg-ask': r = tourPeekIs('changes') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('改了什麼') || tourQ('#main .head.chat') || tourQ('#col'), false, '「改了什麼」面板現在沒打開，亮的是打開它的按鈕（手機上收在對話上方的 ⋯ 裡）。']; break;
@@ -5749,7 +5768,8 @@ function tourGo(step) {
     }
     if (pressed && tourPeekIs(peek)) { tour.peekOpened = true; tour.peekKind = peek; }
     tour.place();
-    if (!tourPeekIs(peek) && ++peekTries < 14) setTimeout(pressPanel, 400);
+    // (a file's link comes with its conversation, opened anew after a step on another page: a long one on a busy computer took over 6 s)
+    if (!tourPeekIs(peek) && ++peekTries < (peek.startsWith('file-') ? 40 : 14)) setTimeout(pressPanel, 400);
     else if (!tourPeekIs(peek) && !$('peek').hidden) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; tour.place(); }
   };
   setTimeout(pressPanel, 60);
@@ -5819,7 +5839,7 @@ function startTour(seg0) {
   const secA = el('button', 'btn'), secB = el('button', 'btn'), back = el('button', 'btn', '上一步'), next = el('button', 'btn primary', '下一步');
   for (const b of [secA, secB, back, next]) b.type = 'button';
   second.append(secA, secB); acts.append(back, next); foot.append(second, acts);
-  tip.append(n, t, d, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
+  const ex = tourExample(); tip.append(n, t, d, ex, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
   const before = document.activeElement;
   // the board behind the tour is not to be typed into or tabbed to while it is open (a conversation the tour
   // opens puts the cursor in its ask box by itself - measured focus TEXTAREA under the card, review 2026-12-19);
@@ -5971,7 +5991,7 @@ function startTour(seg0) {
     const steps = segs[seg], step = steps[idx], last = idx === steps.length - 1;
     tourGo(step);
     n.textContent = (seg === 0 ? '第一層 · 60 秒看懂看板' : TOUR_CHAPTERS[seg - 1][1]) + '　' + (idx + 1) + ' / ' + steps.length;
-    t.textContent = step[3]; d.textContent = step[4];
+    t.textContent = step[3]; d.textContent = step[4]; ex.hidden = step[0] !== 'auth-ask';
     where.textContent = step[5] ? '位置：' + step[5] : ''; where.hidden = !step[5];
     const nextStep = idx < steps.length - 1 ? steps[idx + 1] : (seg < segs.length - 1 ? segs[seg + 1][0] : null);
     const nextChapter = last && seg < segs.length - 1 ? TOUR_CHAPTERS[seg][1] : null;
@@ -7331,7 +7351,7 @@ async function drawSettings() {
   {
     // 記住的授權 (lib/authrules.js): each one, where it holds, and a way to take it away
     const h2 = el('h2', '', '記住的授權'); h2.style.marginTop = '40px'; h2.id = 'setAuth'; pane.append(h2);
-    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，按「永久授權」就會列在這裡。看板開的對話會帶著這些授權，同一類動作多半不會再被擋（由判斷器讀這些文字決定，不保證每次都放行）；2026-12-29 以後記的每一條，都不含會花錢的、做了救不回來的動作。2027-01-01 以後記的，看要登入的網站、資料庫、遠端主機或含密碼的檔，沒寫明是哪一個的也不算。終端機的對話不受影響。'));
+    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，按「永久授權」就會列在這裡。看板開的對話會帶著這些授權，同一類動作多半不會再被擋（由判斷器讀這些文字決定，不保證每次都放行）；2026-12-29 以後記的每一條，都不含會花錢的、做了救不回來的動作。2027-01-01 以後記的，看要登入的網站或系統、資料庫、遠端主機、含密碼金鑰的檔，沒寫明是哪一個的也不算。終端機的對話不受影響。'));
     const box = el('div', 'auth-list'); pane.append(box);
     const draw = (rules, over) => {
       box.textContent = '';
@@ -14758,7 +14778,8 @@ function drawScopeBar(bar) {
   let hover = false, at = '', last = Date.now();
   const moved = (e) => { const p = e.clientX + ',' + e.clientY; if (at && p !== at) hover = true; at = p; };
   card.addEventListener('pointerenter', moved); card.addEventListener('pointermove', moved); card.addEventListener('pointerleave', () => { hover = false; at = ''; });
-  const held = () => hover || ok.disabled || card.contains(document.activeElement), left = () => (scopeLeft.has(got.use) ? scopeLeft.get(got.use) : SCOPE_ASK_MS);
+  // (the tour over the page holds it too: it cannot be pressed then)
+  const held = () => hover || ok.disabled || !!tour || card.contains(document.activeElement), left = () => (scopeLeft.has(got.use) ? scopeLeft.get(got.use) : SCOPE_ASK_MS);
   // (the seconds not read out: the bar is a status, said again at every change - the button is 「同意」 there)
   const sec = el('span'); sec.setAttribute('aria-hidden', 'true'); ok.append(sec);
   const show = () => { const t = '（' + (held() && !ok.disabled ? '暫停' : Math.ceil(left() / 1000)) + '）'; if (sec.textContent !== t) sec.textContent = t; };
