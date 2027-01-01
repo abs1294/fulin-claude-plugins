@@ -648,7 +648,7 @@ function createServer(token, port, deps = {}) {
     const L = require('./lib/line');
     voiceSec = new VoiceSec.VoiceSecretary({ board: L._boardApi(port, token), ask: L._claudeAsk() });
     // what it handed out is looked after, one at a time with what you say to it
-    if (!deps.noTimers) { let busy = false; const t = setInterval(() => { if (busy) return; busy = true; voiceSec.queue = voiceSec.queue.then(() => voiceSec.follow()).catch(() => {}).then(() => { busy = false; }); }, 8000); if (t.unref) t.unref(); }
+    if (!deps.noTimers) { let busy = false; const t = setInterval(() => { if (busy) return; busy = true; voiceSec.queue = voiceSec.queue.then(() => voiceSec.follow()).catch(() => {}).then(() => { busy = false; }); }, 8000); if (t.unref) t.unref(); const d = setInterval(() => voiceSec.tidy().catch(() => {}), L.TIDY_MS); if (d.unref) d.unref(); }
     return voiceSec;
   };
   // where the mic's own words come from besides you: this board's conversations' titles and folders (lib/vocab.js autoTerms)

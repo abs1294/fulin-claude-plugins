@@ -117,8 +117,9 @@ class VoiceSecretary extends Line.Secretary {
     const at = this.now(), t = answer(String(text || '').slice(0, 2000));
     const go = async () => {
       const was = this.state.asks[ask] || null; this.state.pending = was; delete this.state.asks[ask]; this.save();
+      this.heard = String(text || '').trim();   // (「對」 is 「好」 to what waits; to what is kept it is 「對」)
       let out; try { out = await this.think(t, at); } catch (e) { if (e.ignored) { this.state.pending = null; return Object.assign({ ignored: true }, this.asked(was && this.now() - was.at < Line.ASK_MS ? was : null)); } out = '出錯了：' + (/[\u4e00-\u9fff]/.test(String(e.message)) ? e.message : '這次沒有處理成功，稍後再試') + '。'; }
-      this.exchange(t, out);
+      this.exchange(t, out, at); this.reached();
       const p = this.state.pending; this.state.pending = null; return Object.assign({ reply: out, speak: spoken(out) }, this.asked(p));
     };
     const r = this.queue.then(go); this.queue = r.catch(() => {}); return r;

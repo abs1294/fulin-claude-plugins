@@ -114,6 +114,107 @@ test('what an older board kept in its state leaves the disk as it starts; one th
   fs.rmdirSync(v); h.line.more = { text: '別的說法', at: Date.now() }; await h.write('忘掉週報', { reply: '好。', action: { type: 'forget', ids: [1] } }); h.line.laters = new Map([[1, '別的說法']]); assert.strictEqual(await h.write('好'), '忘掉了。'); assert.ok(!h.line.more && !h.line.laters.size); assert.strictEqual(h.mem.items().length, 1);
   const k = rig(); await k.write('週報寄給小陳喔', keep('週報寄給小陳', '週報寄給小陳喔')); await k.write('週報寄給小陳喔，會議都排下午', keep('會議都排下午', '週報寄給小陳喔，會議都排下午')); await k.write('忘掉週報', { reply: '好。', action: { type: 'forget', ids: [1] } }); assert.strictEqual(await k.write('好'), '忘掉了。'); assert.ok(!/小陳/.test(fs.readFileSync(k.mem.file, 'utf8')) && k.mem.items().length === 1, 'nor in your words for another thing');
 });
+const DAY = 86400000, iso = (t) => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+test('what was said to end, ends: on its last day it still holds, the day after it is put away, and gone after 30 days', async () => {
+  const g = rig(); let off = 0; g.line.now = () => Date.now() + off; const last = iso(Date.now() + 3 * DAY);
+  await g.write('小陳這週請假喔', keep('小陳請假', '小陳這週請假喔', { kind: 'fact', until: last })); await g.write('咖啡不加糖', keep('咖啡不加糖', '咖啡不加糖', { until: '2020-01-01' })); await g.write('會議排下午', keep('會議排下午', '會議排下午', { until: '2027-02-31' }));
+  assert.deepStrictEqual(g.mem.items().map((x) => x.until), [last, undefined], 'over already: not kept; a day that there is not: none');
+  off = 3 * DAY; await g.write('嗯', { reply: '嗯。', action: null }); assert.ok(g.prompts.pop().includes('，到 ' + last + ' 為止）小陳請假'));
+  off = 4 * DAY; assert.strictEqual(await g.write('嗯', { reply: '嗯。', action: null }), '嗯。', 'you knew'); const p = g.prompts.pop(); assert.match(p, /收起來的（已經不算數[^\n]*\n記1（到期了）小陳請假/); assert.ok(!/記1（事實/.test(p));
+  off = 40 * DAY; await g.write('嗯', { reply: '嗯。', action: null }); assert.ok(!/小陳/.test(fs.readFileSync(g.mem.file, 'utf8')));
+});
+test('not confirmed for long: asked before it is used; you say it holds, and it is as new; for twice as long: put away, told once, and back when you say so', async () => {
+  const g = rig(); let off = 0; g.line.now = () => Date.now() + off; const P = M.LIFE.project, no = { reply: '嗯。', action: null };
+  await g.write('星河卡這一版由小陳負責', keep('星河卡由小陳負責', '星河卡這一版由小陳負責', { kind: 'project' })); await g.write('週報都用表格', keep('週報都用表格', '週報都用表格'));
+  off = (P + 1) * DAY; await g.write('嗯', no); assert.match(g.prompts.pop(), new RegExp('，' + (P + 1) + ' 天沒確認，可能過時）星河卡由小陳負責'));
+  await g.write('天氣好', { reply: '嗯。', action: null, confirm: [1] }); assert.ok(!g.mem.items()[0].seen, 'not what was being spoken of');
+  await g.write('星河卡誰負責', { reply: '我記得星河卡是小陳負責，還對嗎？', action: null }); await g.write('對', { reply: '好。', action: null, confirm: ['記1'] }); await g.write('嗯', no); assert.ok(!/沒確認/.test(g.prompts.pop()));
+  off += (2 * P + 1) * DAY; const real = g.line.line; g.line.line = async () => ({ status: 429, json: {} }); await g.write('嗯', no); g.line.line = real;
+  assert.strictEqual(await g.write('嗯', no), '嗯。\n（先收起來了：星河卡由小陳負責，很久沒確認。還對的話跟我說）', 'LINE did not take it the first time'); assert.strictEqual(await g.write('嗯', no), '嗯。');
+  assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['週報都用表格']);
+  assert.match(await g.write('星河卡還是小陳啦', { reply: '好。', action: null, confirm: [1] }), /（放回來了：星河卡由小陳負責）/); assert.strictEqual(g.mem.items().length, 2);
+  off += 800 * DAY; await g.write('嗯', no); assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['週報都用表格'], 'a rule of yours is only asked about');
+  off = 0; await g.write('忘掉星河卡', { reply: '好。', action: { type: 'forget', ids: [1] } }); await g.write('好'); assert.ok(!/星河卡/.test(fs.readFileSync(g.mem.file, 'utf8')), 'forgotten from what was put away too');
+});
+test('once a day what you said since is held against what is kept: what it goes by has to be there, later, and of the same thing', async () => {
+  const g = rig(); let off = 0; g.line.now = g.voice.now = () => Date.now() + off; const no = { reply: '嗯。', action: null };
+  assert.strictEqual(await g.line.tidy(), 0); assert.strictEqual(g.prompts.length, 0, 'nothing kept: no model');
+  await g.write('週報窗口是小陳', keep('週報窗口是小陳', '週報窗口是小陳', { kind: 'person' })); off = 100; await g.write('會議都排下午', keep('會議都排下午', '會議都排下午')); off = 200; await g.write('客戶是遠東銀行', keep('客戶是遠東銀行', '客戶是遠東銀行', { kind: 'project' }));
+  off = 1000; await g.write('小陳上週離職了', no); await g.write('會議改排上午喔', keep('會議都排上午', '會議改排上午喔'));
+  g.answers.push({ old: [{ id: 3, said: 3 }, { id: 2, said: 1 }, { id: 2, said: 99 }, { id: 1, by: 3, said: '話3' }, { id: 2, by: 4 }, { id: 3, said: '小陳上週離職了' }, { id: 3, by: 4 }, { id: 3, said: '遠東銀行不做了' }, null] }); g.prompts.length = 0;
+  assert.strictEqual(await g.line.tidy(), 2); assert.match(g.prompts[0], /記1（[^）]*）週報窗口是小陳[\s\S]*他最近說的話：[\s\S]*\n話3 \[[^\]]*\] "小陳上週離職了"/);
+  assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['客戶是遠東銀行', '會議都排上午']);
+  assert.strictEqual(await g.voice.tidy(), 0); assert.strictEqual(g.prompts.length, 1, 'once a day, for both');
+  g.answers.push(no); const a = await g.voice.talk('嗯'); assert.match(a.reply, /先收起來了：週報窗口是小陳，你後來說的不一樣；會議都排下午，你後來說的不一樣。還對的話跟我說/); g.answers.push(no); assert.strictEqual((await g.voice.talk('嗯')).reply, '嗯。');
+  // the other way round: what is newer is not put away for what is older; changed meanwhile: left
+  off = 2 * DAY; await g.write('嗯嗯嗯', no); g.answers.push({ old: [{ id: 4, said: '會議都排下午' }] }); assert.strictEqual(await g.line.tidy(), 0);
+  off = 4 * DAY; assert.strictEqual(await g.line.tidy(), 0); await g.write('好喔', no); const ask = g.line.ask; g.line.ask = async () => { off += 1000; g.mem.keep([{ text: '客戶是遠東銀行', said: '客戶是遠東銀行' }], '客戶是遠東銀行', 'line', g.line.now()); return { ok: true, text: '{"old":[{"id":3,"said":"客戶是遠東銀行"}]}' }; }; assert.strictEqual(await g.line.tidy(), 0); g.line.ask = ask;
+});
+test('a day the model failed is looked through the next, and more than 60 things said are all looked through; told late, still there to have back', async () => {
+  const g = rig(); let off = 0; g.line.now = g.voice.now = () => Date.now() + off; const no = { reply: '嗯。', action: null }, ask = g.line.ask;
+  await g.write('週報窗口是小陳', keep('週報窗口是小陳', '週報窗口是小陳', { kind: 'person' })); off = 1000; await g.write('小陳上週離職了', no);
+  for (const bad of [{ ok: false, error: 'x' }, { ok: true, text: '不是 JSON' }, { ok: true, text: '{}' }]) { g.line.ask = async () => bad; assert.strictEqual(await g.line.tidy(), 0); off += DAY; }
+  g.line.ask = ask; for (let i = 0; i < 210; i++) g.line.remember('me', '第' + i + '件閒聊'); g.prompts.length = 0;
+  g.answers.push({ old: [] }); await g.line.tidy(); assert.match(g.prompts[0], /小陳上週離職了/); assert.ok(!/第209件/.test(g.prompts[0]));
+  assert.strictEqual(await g.line.tidy(), 0); assert.strictEqual(g.prompts.length, 1, 'once a day'); off += DAY;
+  g.answers.push({ old: [{ id: 1, said: '小陳上週離職了' }] }); assert.strictEqual(await g.line.tidy(), 1, 'the rest the day after'); assert.match(g.prompts[1], /第209件/); assert.ok(!/小陳上週/.test(g.prompts[1].split('最近說的話')[1]));
+  // not told for 40 days (you wrote nothing): told then, and 30 days from then to have it back
+  off += 40 * DAY; const real = g.line.line; g.line.line = async () => ({ status: 429, json: {} }); await g.write('嗯', no); g.line.ask = async () => ({ ok: false, error: 'x' }); g.line.line = real; await g.write('嗯');
+  g.line.ask = ask; assert.match(await g.write('嗯', no), /先收起來了：週報窗口是小陳/, 'an answer that did not tell it does not count as told');
+  off += 20 * DAY; await g.write('嗯', no); assert.match(await g.write('週報窗口還是小陳', { reply: '好。', action: null, confirm: [1] }), /放回來了/);
+});
+test('it still holds only when you say so: not for a no, nor for going on to something else', async () => {
+  const q = '我記得週報窗口是小陳，還對嗎？', put = '（先收起來了：週報窗口是小陳，很久沒確認。還對的話跟我說）';
+  const run = (wrote, told, old) => { const g = rig(), now = Date.now(); g.mem.keep([{ text: '週報窗口是小陳', said: '週報窗口是小陳' }], '週報窗口是小陳', 'line', now); if (old) { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', now); g.mem.save(j); } const r = g.mem.confirm([1], wrote, told, now + 5); return old ? r.back.length === 1 : !!g.mem.items()[0].seen; };
+  for (const w of ['對', '對啊', '嗯', '是', '沒錯', '沒變', '還對', '小陳沒換', '沒有變', '不變', '不用改']) assert.ok(run(w, q), w);
+  for (const w of ['不對', '不是', '已經不是小陳了', '對了，讀一下那封信', '是不是該休息了', '讀一下那封信', '小陳早就走了', '週報窗口是誰', '週報窗口換人了', '小陳離職了', '還對嗎']) assert.ok(!run(w, q), w);
+  for (const w of ['還對', '那條還對', '對', '放回來', '還是小陳啦']) assert.ok(run(w, put, true), w);
+  for (const w of ['嗯', '好', '讀一下那封信', '不對', '不用放回']) assert.ok(!run(w, put, true), w);
+});
+test('what is kept is touched only by what you said after it; what it was before is still forgotten; back at 60: what had to go is said', async () => {
+  const g = rig(); let off = 0; g.line.now = g.voice.now = () => Date.now() + off; const no = { reply: '嗯。', action: null }, last = iso(Date.now() + 3 * DAY);
+  await g.write('小陳這週請假喔', keep('小陳請假', '小陳這週請假喔', { until: last })); off = 5000;
+  await g.write('讀一下那封信', keep('小陳請假', '小陳這週請假喔')); await g.write('讀一下那封信', keep('小陳一直請假', '小陳這週請假喔', { replaces: 1 })); await g.write('讀一下那封信', keep('小陳一直請假', '小陳這週請假', { replaces: 1 })); assert.deepStrictEqual(g.mem.items().map((x) => [x.text, x.until]), [['小陳請假', last]]);
+  await g.write('小陳請假延長了喔', no); off += 1000; await g.write('記一下', keep('小陳請假', '小陳請假延長了喔', { until: iso(Date.now() + 3 * DAY) })); assert.strictEqual(g.mem.items()[0].said, '小陳這週請假喔'); assert.ok(g.mem.items()[0].seen, 'said one message ago, and later than it');
+  off = 4 * DAY; await g.write('讀一下那封信', keep('小陳請假', '小陳這週請假喔')); assert.strictEqual(g.mem.items().length, 0, 'nor brought back'); await g.write('讀一下那封信', keep('小陳又請假', '小陳這週請假', { replaces: 1 })); assert.strictEqual(g.mem.items().length, 0);
+  await g.write('會議排下午喔', keep('會議排下午', '會議排下午喔')); off += 1000; await g.write('會議改上午喔', no); off += 1000; await g.write('對，記一下', keep('會議排上午', '會議改上午喔', { replaces: 2 })); assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['會議排上午'], 'said one message ago, after it');
+  { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', g.line.now()); g.mem.save(j); } off += 1000; await g.write('會議排上午啦', keep('會議排上午', '會議排上午啦')); assert.ok(g.mem.items()[0].was.includes('會議排下午'));
+  // told on LINE, answered by voice; 「對」 by voice is a 「對」
+  { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', g.line.now()); g.mem.save(j); } assert.match(await g.write('早', no), /先收起來了/);
+  g.answers.push({ reply: '好。', action: null, confirm: [3] }); const id = g.mem.read().old.find((x) => x.text === '會議排上午').id; g.answers[g.answers.length - 1].confirm = [id]; assert.match((await g.voice.talk('對啊')).reply, /放回來了：會議排上午/);
+  { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', g.line.now()); for (let i = 0; i < 60; i++) j.items.push({ id: 100 + i, kind: 'fact', text: '客戶' + i, at: g.line.now() }); g.mem.save(j); }
+  assert.match(await g.write('會議還是排上午', { reply: '好。', action: null, confirm: [id] }), /放回來了：會議排上午）\n（記滿了，先收起最久沒確認的：客戶0）/);
+  off += 41 * DAY; g.line.ask = async () => ({ ok: false, error: 'x' }); await g.line.tidy(); assert.ok(!/小陳/.test(fs.readFileSync(g.mem.file, 'utf8')), 'gone after 30 days with nobody asking');
+});
+test('by its number, what was put away is changed in one: what it was is not left; the sentence a thing was made of is no reason against it, one confirmed later is', async () => {
+  const g = rig(); let off = 0; g.line.now = () => Date.now() + off; const no = { reply: '嗯。', action: null };
+  await g.write('週報窗口是小陳', keep('週報窗口是小陳', '週報窗口是小陳')); g.answers.push({ old: [{ id: 1, said: '週報窗口是小陳' }, { id: 1, said: '窗口是小陳' }] }); g.line.remember('me', '嗯嗯', g.line.now() + 50); assert.strictEqual(await g.line.tidy(), 0);
+  { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', g.line.now()); g.mem.save(j); } off = 1000; await g.write('週報窗口換成小李了', keep('週報窗口是小李', '週報窗口換成小李了', { replaces: 1 })); { const j = g.mem.read(); assert.deepStrictEqual([j.old.length, j.items.length, j.items[0].was], [0, 1, ['週報窗口是小陳', '週報窗口是小陳']]); }
+  off = 2000; await g.write('週報窗口是小王喔', keep('週報窗口是小王', '週報窗口是小王喔')); off = 3000; await g.write('週報窗口還是小李', { reply: '好。', action: null, confirm: [g.mem.items()[0].id] });
+  off = 2 * DAY; g.line.remember('me', '嗯', g.line.now()); const [li, wang] = g.mem.items(); g.answers.push({ old: [{ id: li.id, by: wang.id }, { id: wang.id, by: li.id }] }); assert.strictEqual(await g.line.tidy(), 1); assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['週報窗口是小李']);
+});
+test('put away is not brought back out of an old sentence in other words; changed into what is there already: one of them, and the older words go when it is forgotten', async () => {
+  const g = rig(); let off = 0; g.line.now = () => Date.now() + off; const no = { reply: '嗯。', action: null }, put = () => { const j = g.mem.read(); g.mem.away(j, j.items[0], 'long', g.line.now()); g.mem.save(j); };
+  await g.write('喔小陳這週請假喔', keep('小陳請假', '小陳這週請假')); off = 1000; put(); await g.write('讀一下那封信', keep('小陳這週都請假', '喔小陳這週請假喔')); assert.strictEqual(g.mem.items().length, 0);
+  await g.write('小陳下週請假', keep('小陳下週請假', '小陳下週請假')); off = 2000; await g.write('改成小陳下週請假', keep('小陳下週請假', '改成小陳下週請假', { replaces: 1 })); const j = g.mem.read(); assert.deepStrictEqual([j.items.length, j.old.length], [1, 0]); assert.ok(j.items[0].was.includes('小陳請假'));
+  await g.write('會議排下午喔', keep('會議排下午', '會議排下午喔')); off = 3000; assert.match(await g.write('會議改成小陳下週請假那樣', keep('小陳下週請假', '小陳下週請假', { replaces: 3 })), /記住了：小陳下週請假/, 'one went: it is said'); assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['小陳下週請假']);
+  // kept by the board before: the sentence has the time of the answer
+  const h = rig(); await h.write('週報窗口是小陳喔', keep('週報窗口是小陳', '週報窗口是小陳')); const l = h.mem.all(); for (const x of l) { x.at += 20000; delete x.came; } h.mem.write(h.mem.talk, l.map((x) => JSON.stringify(x) + '\n').join('')); h.line.now = () => Date.now() + 60000;
+  await h.write('讀一下那封信', keep('週報窗口一直是小陳', '週報窗口是小陳喔', { replaces: 1 })); assert.deepStrictEqual(h.mem.items().map((x) => x.text), ['週報窗口是小陳']);
+});
+test('said otherwise a minute after, in the same words and more, is later; so is what you said after it was put away and before you were told; taken back into one there: said', async () => {
+  const g = rig(); let off = 0; g.line.now = () => Date.now() + off; const no = { reply: '嗯。', action: null }, a = iso(Date.now() + 3 * DAY), b = iso(Date.now() + 9 * DAY);
+  await g.write('小陳請假喔', keep('小陳請假', '小陳請假', { until: a })); off = 60000; await g.write('小陳請假延長到月底', no); off = 61000; assert.match(await g.write('記一下', keep('小陳請假', '小陳請假延長到月底', { until: b })), /記住了：小陳請假/); assert.strictEqual(g.mem.items()[0].until, b);
+  off = 120000; await g.write('剛剛說小陳請假，取消了', no); g.answers.push({ old: [{ id: 1, said: '剛剛說小陳請假，取消了' }] }); assert.strictEqual(await g.line.tidy(), 1);
+  const real = g.line.line; off = 130000; g.line.line = async () => ({ status: 429, json: {} }); await g.write('小陳又請假了，到月底', no); g.line.line = real; off = 140000; await g.write('嗯', no); assert.ok(!g.mem.toTell().length);
+  off = 150000; await g.write('記一下', keep('小陳請假', '小陳又請假了，到月底', { until: b })); assert.deepStrictEqual(g.mem.items().map((x) => x.text), ['小陳請假']);
+  await g.write('會議排下午喔', keep('會議排下午', '會議排下午喔')); { const j = g.mem.read(); g.mem.away(j, j.items[1], 'long', g.line.now()); g.mem.told([j.old[0].id], g.line.now()); delete j.old[0].tell; g.mem.save(j); }
+  off = 160000; const o = g.mem.read().old[0]; assert.match(await g.write('小陳請假沒錯', keep('小陳請假', '小陳請假沒錯', { replaces: o.id })), /記住了：小陳請假/); assert.ok(!g.mem.read().old.length);
+});
+test('full, and all of it confirmed in one go: still one too many goes', () => {
+  const g = rig(), now = Date.now(), j = g.mem.read(); for (let i = 1; i <= 61; i++) j.items.push({ id: i, kind: 'fact', text: '窗口是小陳' + i, at: now + i }); g.mem.away(j, j.items[60], 'long', now); g.mem.save(j);
+  assert.strictEqual(g.mem.confirm(j.items.concat(j.old).map((x) => x.id), '窗口還是小陳', '', now + 100).out.length, 1); assert.strictEqual(g.mem.items().length, 60);
+});
 test('each thing said has its time; the other side and the morning list are known; what was said before is found', async () => {
   const g = rig(); g.answers.push({ reply: '三個。', action: null }); await g.voice.talk('星河卡有幾個版本');
   L.sentDigest('1. 回客戶信\n2. 改費率表', g.dir);
