@@ -88,8 +88,8 @@ test('music is told from speech all of it or not at all: a part left out could t
   assert.deepStrictEqual(r.stdout.trim().split('\n').slice(1).map((l) => JSON.parse(l).text), ['好，先不要', '', '詞曲 李宗盛字']);
 });
 test('a song in the room is not to it: not answered, not remembered, and what waits for a yes still does', async () => {
-  const ignore = '{"reply":"","action":{"type":"ignore"}}', g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore, ignore]), a = await g.sec.talk('停掉週報'), had = g.sec.state.history.length;
-  const b = await g.sec.talk('我們一起走過的那些日子', a.ask); assert.strictEqual(b.ignored, true); assert.ok(b.ask && !b.reply && b.only === undefined); assert.strictEqual(g.sec.state.history.length, had);
+  const ignore = '{"reply":"","action":{"type":"ignore"}}', g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore, ignore]), a = await g.sec.talk('停掉週報'), had = g.sec.history().length;
+  const b = await g.sec.talk('我們一起走過的那些日子', a.ask); assert.strictEqual(b.ignored, true); assert.ok(b.ask && !b.reply && b.only === undefined); assert.strictEqual(g.sec.history().length, had);
   assert.ok(!g.calls.some((c) => c[0] === '/api/stop')); await g.sec.talk('好', b.ask); assert.strictEqual(g.calls.filter((c) => c[0] === '/api/stop').length, 1);
   assert.deepStrictEqual(await g.sec.talk('風一樣消失在夕陽裡'), { ignored: true, ask: 0 });
   { const k = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore]), t0 = 1e12; let t = t0; k.sec.now = () => t; const x = await k.sec.talk('停掉週報'); t += 240000; const y = await k.sec.talk('一句歌詞', x.ask); assert.deepStrictEqual([x.left, y.left], [600000, 360000], 'how long it still waits: from when it was asked'); }

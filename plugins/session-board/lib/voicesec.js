@@ -3,7 +3,8 @@
 // 秘書是一樣的」): you say 「嘿，小秘書」 to the board's page and ask about everything on the board, or hand something out.
 //
 // Its mind is the LINE secretary's (lib/line.js Secretary): the same view of the board, the same things it can do, and
-// the same rule - what changes something is done only after your yes. Its memory is its own (voice-state.json): a yes
+// the same rule - what changes something is done only after your yes. What it keeps of you is one with LINE's (lib/secmem.js);
+// what waits for a yes is its own (voice-state.json): one
 // said here is never a yes to something asked in LINE, and it works without LINE set up.
 //
 // Its ears are on this computer (server.js /api/secretary/hear): a keyword spotter waits for the name (lib/nameear.js),
@@ -36,7 +37,7 @@ function answer(text) {
 const yesNo = (text) => /^(好|不要)$/.test(answer(text));
 // What is read aloud of an answer: no numbers, marks, paths or addresses, and not all of a long one
 function spoken(reply) {
-  let t = String(reply || '').replace(/（10 分鐘內有效[^）]*）/g, '')
+  let t = String(reply || '').replace(/（10 分鐘內有效[^）]*）|（說「詳細」[^）]*）/g, '')
     .replace(/https?:\/\/[^\s）)」]+/g, '').replace(/#\d+\s*/g, '')
     // (a path is said by its last part - only what is surely one: 「12/30 先別刪/先停」 is not, and lost its first half - review 2026-12-30)
     .replace(/[A-Za-z]:[\\/](?:[^\\/\s「」（），。：]+[\\/])*/g, '').replace(/[\\/]?(?:[\w.@~-]+[\\/]){2,}(?=[^\\/\s「」（），。：]*\.[A-Za-z]\w{0,4}(?!\w))/g, '')
@@ -50,8 +51,8 @@ function spoken(reply) {
 const ALOUD = [
   '【這次他是用說的，你的 reply 會唸給他聽】',
   '- 他的話由語音辨識轉成，可能有同音錯字，照上下文理解；真的聽不懂就問一句。',
-  '- reply 用口語，兩三句內講完，先講結論。提到對話只說標題，不說 #編號；不用條列符號、括號、網址、完整路徑。',
-  '- 問「有哪些」時先說總數，再講最要緊的兩三個，問他要不要聽其他的。',
+  '- reply 用口語，一句講完最好，最多兩句、40 字，先講結論。提到對話只說標題，不說 #編號；不用條列符號、括號、網址、完整路徑。',
+  '- 問「有哪些」時先說總數，再講最要緊的兩三個，不要全部唸。',
   '- 不要提到 LINE；交代出去的事做完，會用說的告訴他。',
 ].join('\n');
 
@@ -64,7 +65,7 @@ const invented = (text) => /^(?:(?:作?[詞词]|作?曲|[詞词]曲|[編编]曲)
 
 class VoiceSecretary extends Line.Secretary {
   constructor(o = {}) {
-    super(Object.assign({ config: {}, stateFile: STATE }, o, { line: async () => ({ status: 200, json: {} }) }));
+    super(Object.assign({ config: {}, stateFile: STATE, via: 'voice' }, o, { line: async () => ({ status: 200, json: {} }) }));
     if (!Array.isArray(this.state.news)) this.state.news = [];
     if (!this.state.asks || typeof this.state.asks !== 'object') this.state.asks = {};
     this.state.pending = null; this.system = Line.SYSTEM + '\n' + IGNORE;
@@ -81,9 +82,11 @@ class VoiceSecretary extends Line.Secretary {
   // reads them to you (open). Put there as soon as it was found, a 「好」 to another question approved what you had never
   // been told (review 2026-12-30)
   free() { return true; }
+  later(text) { const n = this.state.news[this.state.news.length - 1]; if (n) { this.laters = this.laters || new Map(); this.laters.set(n.id, text); if (this.laters.size > NEWS_MAX) this.laters.delete(this.laters.keys().next().value); } }
   hold(act) { const n = this.state.news[this.state.news.length - 1]; if (n) n.act = act; }
   open(id) {
     const n = this.news().find((x) => x.id === id); if (!n) return null;
+    const all = this.laters && this.laters.get(id); this.more = all ? { text: all, at: this.now() } : null;
     return Object.assign({ id: n.id, text: n.text, speak: n.speak }, this.asked(n.act && Object.assign({}, n.act, { at: this.now() })));
   }
   // Each thing that waits for your yes is kept by itself, under a number; the page gives back the number of what it has just
@@ -115,7 +118,7 @@ class VoiceSecretary extends Line.Secretary {
     const go = async () => {
       const was = this.state.asks[ask] || null; this.state.pending = was; delete this.state.asks[ask]; this.save();
       let out; try { out = await this.think(t, at); } catch (e) { if (e.ignored) { this.state.pending = null; return Object.assign({ ignored: true }, this.asked(was && this.now() - was.at < Line.ASK_MS ? was : null)); } out = '出錯了：' + (/[\u4e00-\u9fff]/.test(String(e.message)) ? e.message : '這次沒有處理成功，稍後再試') + '。'; }
-      this.remember('me', t); this.remember('you', out);
+      this.exchange(t, out);
       const p = this.state.pending; this.state.pending = null; return Object.assign({ reply: out, speak: spoken(out) }, this.asked(p));
     };
     const r = this.queue.then(go); this.queue = r.catch(() => {}); return r;

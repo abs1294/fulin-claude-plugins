@@ -2453,6 +2453,7 @@ function createServer(token, port, deps = {}) {
       schedules: async () => { const end = new Date(); end.setHours(23, 59, 59, 999); return schedules.list().filter((s) => s.enabled && s.target !== 'digest' && s.next && s.next <= end.getTime()).sort((a, b) => a.next - b.next).map((s) => ({ name: s.name, time: new Date(s.next).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) })); },
     });
     const p = await (deps.linePush || LineLib.push)(r.text);
+    if (p.ok) LineLib.sentDigest(r.text, DATA_DIR);
     const c = r.counts;
     return p.ok ? { ok: true, note: '已用 LINE 送出：今天 ' + c.today + '、還沒做 ' + c.rest + '、看起來做完 ' + (c.done + c.answered) + '、對話在等你 ' + c.waiting } : { ok: false, error: p.error };
   })().finally(() => { digestJob = null; }));

@@ -54,10 +54,10 @@ test('kept before 0.114.3, where what was typed and not sent can be anywhere for
   fs.writeFileSync(f, JSON.stringify(old)); const s = start();
   assert.deepStrictEqual(s.state.jobs.map((j) => j.told), [[], []], 'what one still waits for is asked again');
   assert.ok(!/秘密/.test(JSON.stringify(s.state)), JSON.stringify(s.state)); assert.ok(!/秘密/.test(fs.readFileSync(f, 'utf8')), 'nor on the disk, at once');
-  assert.deepStrictEqual([s.state.nums, s.state.nextNum, s.state.newsId, s.state.history, s.state.pending], [{ zz: 4 }, 5, 1, [], null]);
+  assert.deepStrictEqual([s.state.nums, s.state.nextNum, s.state.newsId, s.history(), s.state.pending], [{ zz: 4 }, 5, 1, [], null]);
   await s.follow(); const told = r.said().join('\n'); assert.match(told, /「新對話」這個對話/); assert.match(told, /「週報」/); assert.ok(!/秘密/.test(told));
   // from then on a title is what it is called: one you named so is kept, and what was said too
-  s.watch('xx', '草稿：合約審閱', 'x'); s.remember('me', '嗨'); { const n = start().state; assert.deepStrictEqual([n.jobs.map((j) => j.title).pop(), n.history.pop().text], ['草稿：合約審閱', '嗨']); }
+  s.watch('xx', '草稿：合約審閱', 'x'); s.remember('me', '嗨'); { const b = start(), n = b.state; assert.deepStrictEqual([n.jobs.map((j) => j.title).pop(), b.history().pop().text], ['草稿：合約審閱', '嗨']); }
   // an older board wrote in it since (it keeps what it does not know, and begins from nothing): gone through again, and what was handed out before it stays
   Object.assign(s.state, { askId: 9, asks: { 9: { type: 'stop', say: 'y' } }, pending: { type: 'stop', at: Date.now() } }); s.save(); old.images = [{ file: 'a.png', at }];
   fs.writeFileSync(f, JSON.stringify(Object.assign({}, old, JSON.parse(fs.readFileSync(f, 'utf8'))))); { const n = start().state; assert.ok(!/秘密/.test(JSON.stringify(n))); assert.deepStrictEqual([n.images.map((x) => x.file), n.asks, n.pending], [['a.png'], {}, null], 'its pictures are taken; no yes to what was asked before it'); assert.deepStrictEqual([n.jobs.map((j) => j.sid).sort(), n.askId, n.jobs.find((j) => j.sid === 'xx').title], [['xx', 'yy', 'zz'], 9, '草稿：合約審閱']); } assert.ok(!/秘密/.test(fs.readFileSync(f, 'utf8'))); assert.deepStrictEqual(fs.readdirSync(path.dirname(f)).filter((x) => /tmp$/.test(x)), []);
@@ -111,7 +111,7 @@ test('a change waits for your yes, shown in the program\'s own words; no and any
   await hook(r, body(ev('好')));
   assert.strictEqual(r.prompts.length, 3);
   // the history of the exchange is kept on disk for the next question
-  assert.ok(JSON.parse(fs.readFileSync(r.stateFile, 'utf8')).state.history.length >= 8);
+  assert.ok(r.sec.history().length >= 8 && fs.existsSync(path.join(path.dirname(r.stateFile), 'secretary-talk.jsonl')));
 });
 
 test('what cannot be done is said, not offered: a terminal session, an unknown folder, a question form, an old yes', async () => {
@@ -159,7 +159,8 @@ test('a model that does not answer in JSON, or fails: still a reply', async () =
 test('the reply token while it is fresh, a push after; long answers split', async () => {
   const r = rig([{ reply: '字'.repeat(6000), action: null }]);
   let t = 0; r.sec.now = () => t;
-  const raw = body(ev('x'));
+  await hook(r, body(ev('x'))); r.sent.length = 0;   // (said short: the whole of it is what 詳細 gives - 2027-01-01)
+  const raw = body(ev('詳細'));
   assert.strictEqual(r.sec.hook(raw, sign(raw)), 200);
   t = 60000; await r.sec.queue;   // answered a minute after: the reply token is too old
   const m = r.sent.filter((x) => /message\//.test(x.p));
@@ -378,7 +379,7 @@ test('pictures: old files go even with no new one, too big is said so, several a
   // three pictures in a row: one line in what is remembered
   const r3 = rig([], { fetchImage: fetchOk() });
   await hook(r3, body(pic(), pic(), pic())); await settle();
-  assert.deepStrictEqual(r3.sec.state.history.map((x) => x.text), ['（傳了 3 張圖）']);
+  assert.deepStrictEqual(r3.sec.history().map((x) => x.text), ['（傳了 3 張圖）']);
   // a picture sent after the plan, before the yes: it stays when the others are handed on
   const r4 = rig([{ reply: '轉', action: { type: 'send', n: 1, text: '看圖', images: true } }], { fetchImage: fetchOk() });
   await hook(r4, body(pic({ mid: 'a1' }), ev('給 #1'))); await settle();
@@ -434,7 +435,7 @@ test('what is handed out is told when it is done: waiting (a no refuses), finish
   await r.sec.follow(); await r.sec.follow(); assert.match(r.said()[3], /在等你核准：\nBash del x/); assert.strictEqual(r.said().length, 4);
   await hook(r, body(ev('不要'))); assert.ok(r.boardCalls.includes('POST /api/permission {"sessionId":"n1","requestId":"q1","allow":false}'), 'no refuses it: it is not left waiting');
   s.status = 'idle'; st.events = []; await r.sec.follow();
-  assert.strictEqual(r.said()[5], '「找星河卡簡報」回覆你：\n找到了：C:\\x\\a.pptx（11/13）');
+  assert.strictEqual(r.said()[5], '「找星河卡簡報」回覆你：\n找到了：C:\\x\\a.pptx（11/13）\n（回「詳細」看全文）');
   await r.sec.follow(); assert.strictEqual(r.said().length, 6, 'told once');
   // you went on in it yourself: what came of the words handed out, not of yours; said before it answered: what came after
   const it = (role, text) => ({ role, text }), rep = (...l) => r.sec.replyTo(l, '找星河卡的簡報').filter((i) => i.role === 'assistant').map((i) => i.text);
