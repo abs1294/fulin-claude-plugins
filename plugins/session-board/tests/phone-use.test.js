@@ -160,6 +160,43 @@ test('loading what came before fails on a short page: not asked over and over, t
   } finally { fs.writeFileSync(logOf(PLAIN), kept); }
 }, 'idle'));
 
+// asked 2027-01-01: 「為什麼手機版沒有出現上一則訊息的按鈕」 - a phone had only 「↓」
+for (const [name, view] of [['upright', PHONE], ['on its side', SIDE]]) test('a phone ' + name + ': 「↑」 goes to your message before, from the newest too, and stays where it is', (t) => board(t, view, async ({ p, open }) => {
+  const kept = fs.readFileSync(logOf(PLAIN));
+  try {
+    fs.writeFileSync(logOf(PLAIN), [0, 1, 2].flatMap((i) => [line(PLAIN, 'm' + i, i * 2, 'user', '第' + i + '句'), line(PLAIN, 'n' + i, i * 2 + 1, 'assistant', [{ type: 'text', text: '一段話。\n\n'.repeat(60) }])]).join('\n') + '\n');
+    await open(PLAIN);
+    await p.evaluate(() => { const t = document.getElementById('tour'); if (t) t.remove(); });
+    const look = () => p.evaluate(() => {
+      const s = document.getElementById('scroll'), at = (id) => { const b = document.getElementById(id), r = b.getBoundingClientRect(), c = getComputedStyle(b), x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { seen: c.display !== 'none' && c.visibility !== 'hidden' && r.width > 0, hit: !!x && b.contains(x), w: Math.round(r.width), h: Math.round(r.height), y: Math.round(r.left) + ',' + Math.round(r.top), sign: getComputedStyle(b, '::before').content }; };
+      const top = s.getBoundingClientRect().top, mine = [...s.querySelectorAll('.msg.user')].map((e) => Math.round(e.getBoundingClientRect().top - top));
+      return { up: at('jmpUp'), down: at('jmpNew'), first: at('jmpFirst').seen, next: at('jmpNext').seen, mine };
+    });
+    await p.evaluate(() => toBottom()); await p.waitForTimeout(300);
+    const end = await look();
+    assert.deepStrictEqual([end.up.seen, end.up.hit, end.up.w >= 44, end.up.h === end.up.w, end.up.sign, end.down.seen, end.first, end.next], [true, true, true, true, '"↑"', false, false, false], 'at the newest: ' + JSON.stringify(end));
+    for (const i of [2, 1, 0]) {
+      await p.tap('#jmpUp'); await p.waitForTimeout(300);
+      const r = await look(); assert.ok(r.mine[i] >= 0 && r.mine[i] < 40, 'at your message ' + i + ': ' + JSON.stringify(r));
+      assert.deepStrictEqual([r.down.seen, r.down.hit, r.down.sign], [true, true, '"↓"'], JSON.stringify(r));
+      if (i) assert.deepStrictEqual([r.up.seen, r.up.y], [true, end.up.y], 'not moved by 「↓」 coming in');
+      else assert.strictEqual(r.up.seen, false, 'none before your first');
+    }
+    await p.tap('#jmpNew'); await p.waitForTimeout(300);
+    // nothing unseen left where 「↓」 was: the tour lights the frame, 「有新版本」 keeps clear of what is in it
+    assert.deepStrictEqual(await p.evaluate(() => { const r = document.querySelector('#main .jump').getBoundingClientRect(), u = document.getElementById('jmpUp').getBoundingClientRect(); return [Math.round(r.width - u.width), Math.round(r.height - u.height), document.getElementById('jmpNew').offsetParent === null]; }), [0, 0, true]);
+    const back = await look(); assert.deepStrictEqual([back.up.seen, back.up.y, back.down.seen], [true, end.up.y, false], JSON.stringify(back));
+    // a short conversation: no jump, and no frame for the tour to light
+    fs.writeFileSync(logOf(PLAIN), line(PLAIN, 'p1', 0, 'user', '看一下') + '\n'); await open(PLAIN);
+    assert.deepStrictEqual(await p.evaluate(() => { const j = document.querySelector('#main .jump'); return [document.querySelectorAll('#col .msg.user').length, !!j, tourVis(j)]; }), [1, true, false], 'drawn, and nothing to light');
+    // the sizes alone change, nothing scrolled: 「↓」 comes and goes with them
+    const grow = (h) => p.evaluate((h) => { let x = document.getElementById('growIn'); if (!x) { x = document.createElement('div'); x.id = 'growIn'; document.getElementById('col').append(x); } x.style.height = h + 'px'; }, h);
+    await grow(3000); await p.waitForTimeout(300); assert.strictEqual((await look()).down.seen, true, 'grown');
+    await grow(0); await p.waitForTimeout(300); assert.strictEqual((await look()).down.seen, false, 'short again');
+  } finally { fs.writeFileSync(logOf(PLAIN), kept); }
+}, 'idle'));
+
 test('a refusal far back in a long transcript still waits; your answer ends it', () => {
   const f = path.join(CLAUDE, 'projects', 'work', 'long.jsonl');
   fs.writeFileSync(f, REFUSED.join('\n') + '\n');

@@ -861,7 +861,7 @@
   .jump .btn { border-radius: var(--r-l); box-shadow: var(--sh-pop); }
   /* a jump that would go nowhere from here keeps its place, unseen and not pressable: the others stay where they were
      (asked 2026-12-01: pressing 「我上一則」, 「我下一則」 and 「最新」 came in under it and pushed it up - the next press hit
-     another one). On a phone only "↓" is shown: nothing to keep there. */
+     another one). On a phone two round ones, 「↑」 and 「↓」, with the same rule: see its own styles. */
   @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { .jump .btn[hidden] { display: inline-flex !important; visibility: hidden; pointer-events: none; } }
   /* the frame itself takes no clicks - with its unseen places kept it covers the corner of the conversation (review
      2026-12-01: links and text under it could not be pressed or picked) - only a jump that is shown does */
@@ -1985,12 +1985,17 @@
     .src-chips { flex-wrap: nowrap; }
     .src-chip { flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: center; column-gap: 8px; row-gap: 0; padding: 4px 8px; border-radius: var(--r-l); }
     .src-chip :is(small, b) { flex-basis: 100%; text-align: center; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; }
-    /* jumping: one round "↓", only when away from the bottom */
-    .jump { right: 14px; bottom: 10px; }
-    .jump .btn:not(.to-new) { display: none; }
-    .scrollwrap:not(.away) .jump { display: none; }
-    .jump .to-new { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 0; display: inline-flex; align-items: center; justify-content: center; }
-    .jump .to-new::before { content: "\2193"; font-size: var(--fs-xl); }
+    /* jumping: two round ones - "↑" to your message before (asked 2027-01-01: a phone had none), whenever there is one, at
+       the newest too (a long reply is read from there); "↓" after it only when away from the bottom. Without "↓" the frame
+       moves over by its size (44 and the gap), so "↑" stays put: nothing unseen is left in it, which the tour and the
+       「有新版本」 button would take for a button (review 2027-01-01) */
+    .jump { right: 14px; bottom: 10px; } .scrollwrap:not(.away) .jump { bottom: 62px; }
+    /* on its side (500 high or less, DESIGN 3): next to each other, the conversation can be 124 high there */
+    @media (max-height: 500px) and (orientation: landscape) { .jump { flex-direction: row; } .scrollwrap:not(.away) .jump { right: 66px; bottom: 10px; } }
+    .jump .btn:not(.to-new, .to-mine) { display: none; }
+    .jump :is(.to-new, .to-mine) { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 0; display: inline-flex; align-items: center; justify-content: center; }
+    .scrollwrap:not(.away) .jump .to-new, .scrollwrap:not(.away) .jump:not(:has(> .to-mine:not([hidden]))) { display: none; }
+    .jump :is(.to-new, .to-mine)::before { content: "\2193"; font-size: var(--fs-xl); } .jump .to-mine::before { content: "\2191"; }
     /* a terminal session's foot: one short row */
     .foot .note { font-size: var(--fs-sm); flex-wrap: nowrap; } .foot .note > span { flex: 1 1 auto; min-width: 0; } .foot .note .btn { flex: none; }
     /* the list: the conversations first - the places on one row of names (their lines left out), sliding sideways
@@ -11428,7 +11433,7 @@ async function openChat(sid, at, opts) {
   const foot = el('div', 'foot'); foot.id = 'foot';
   const wrap = el('div', 'scrollwrap');
   const jump = el('div', 'jump');
-  const up = el('button', 'btn', '↑ 我上一則'); up.type = 'button'; up.title = '跳到我上一次說話的地方；再按一次再往上一則'; up.addEventListener('click', jumpToMine);
+  const up = el('button', 'btn to-mine', '↑ 我上一則'); up.type = 'button'; up.setAttribute('aria-label', '我上一則'); up.title = '跳到我上一次說話的地方；再按一次再往上一則'; up.addEventListener('click', jumpToMine);
   const next = el('button', 'btn', '↓ 我下一則'); next.type = 'button'; next.title = '跳到我下一次說話的地方；再按一次再往下一則'; next.addEventListener('click', jumpToMineDown);
   const dn = el('button', 'btn to-new', '↓ 最新'); dn.type = 'button'; dn.title = '跳到最下面'; dn.setAttribute('aria-label', '跳到最新'); dn.addEventListener('click', toBottom);
   // To the top of what is loaded now. (Getting near the top is what fetches earlier messages; this jump itself does not
@@ -11445,13 +11450,12 @@ async function openChat(sid, at, opts) {
   // Only the jumps that would go somewhere from here (asked 2026-11-20: at the newest, no 「我下一則」): checked as you
   // scroll and whenever what is loaded grows or shrinks
   let jumpQueued = false;
-  const queueJumps = () => { if (jumpQueued) return; jumpQueued = true; requestAnimationFrame(() => { jumpQueued = false; jumpShow(); }); };
+  const queueJumps = () => { if (jumpQueued) return; jumpQueued = true; requestAnimationFrame(() => { jumpQueued = false; jumpShow(); away(); }); };
   scroll.addEventListener('scroll', queueJumps, { passive: true });
-  if (window.ResizeObserver) { new ResizeObserver(queueJumps).observe(col); const ro = new ResizeObserver(() => fillShort()); ro.observe(col); ro.observe(scroll); }
-  // away from the bottom (on a phone only "↓" is shown, and only then)
-  const AWAY_PX = 400;   // this far from the bottom, "↓" shows (on a phone, the only jump there is)
+  if (window.ResizeObserver) { const jo = new ResizeObserver(queueJumps); jo.observe(col); jo.observe(scroll); const ro = new ResizeObserver(() => fillShort()); ro.observe(col); ro.observe(scroll); }
+  // away from the bottom (on a phone "↓" is shown only then): looked at together with the jumps, also when only the sizes change
+  const AWAY_PX = 400;   // this far from the bottom, "↓" shows on a phone
   const away = () => wrap.classList.toggle('away', scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > AWAY_PX);
-  scroll.addEventListener('scroll', away, { passive: true });
   // (down at the end: what came is seen now - if you are at the page; a scroll the page made by itself is not you: sawIt asks)
   scroll.addEventListener('scroll', () => { if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= SEEN_PX) sawOpen(); }, { passive: true });
   const info = el('div', 'info'); info.id = 'info'; info.hidden = true;
