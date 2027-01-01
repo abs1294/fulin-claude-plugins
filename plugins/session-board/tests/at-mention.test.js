@@ -66,6 +66,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true, dark: true }]) test('@ p
     // (nothing is ever sent from this page: a send would be seen here)
     const sent = []; await ctx.route('**/api/send*', (r) => { sent.push(r.request().postData()); return r.abort(); });
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
+    await p.addInitScript(() => { try { localStorage.setItem('sb.tour', '1'); localStorage.setItem('sb.tips', 'off'); } catch (e) {} });   // (neither the guide nor its lines over what is pressed here)
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + ME, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('#col .peer-msg.in .pm-all', { timeout: 20000 }); await p.waitForTimeout(800);
     await p.evaluate(() => { const x = document.querySelector('.tour-hint, .tour-tip'); if (x) x.remove(); });

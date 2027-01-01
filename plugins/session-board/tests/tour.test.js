@@ -161,13 +161,15 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
       };
     });
     const PANEL = { 'peek-body': 'note.md', 'peek-acts': 'clip.mp4', 'chg-git': '改了什麼', 'chg-ask': '改了什麼', 'panel-fit': '外掛分析', 'panel-claudemd': 'Claude 怎麼做事' };
-    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = [], atEdge = [], folded = []; let scrolled = 0;
+    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = [], atEdge = [], folded = []; let scrolled = 0, ghosts = 0;
     for (let ch = 0; ch < g.C.length; ch++) {
       await chapter(ch); const steps = g.C[ch][4];
       for (let i = 0; i < steps.length; i++) {
       const at = steps[i][0], step = g.C[ch][1] + ' ' + (i + 1);
       await p.waitForTimeout(650);
       if (PANEL[at]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[at], { timeout: 18000 }).catch(() => {});
+      // (a page still being read says so, and does not say 「沒有」)
+      await p.waitForFunction(() => !document.querySelector('.tour-absent.wait:not([hidden])') || !/還在讀/.test(document.querySelector('.tour-absent').textContent), null, { timeout: 14000 }); await p.waitForTimeout(300);
       if (at === 'peer-thread') await p.waitForFunction(() => !!document.querySelector('#col .peer-msg.in .pm-all'), null, { timeout: 6000 }).catch(() => {});
       const c = await card();
       assert.ok(!c.gone, 'tour still open at ' + step);
@@ -191,8 +193,9 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
       if (at === 'chat-msg') assert.ok(await p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = [...document.querySelectorAll('#col .msg.assistant')].pop().getBoundingClientRect(); return h.top < b.bottom && h.bottom > b.top; }), 'lights the newest reply');
       if (at === 'auth-kept') { assert.strictEqual(c.absent, '', '「記住的授權」 is there'); let lit = false; for (let n = 0; n < 20 && !(lit = await over('#setAuth')); n++) await p.waitForTimeout(200); assert.ok(lit, 'lights 記住的授權'); }
       // not there yet: a small picture of it, said to be one, nothing in it to press; there: no picture
-      const ex = await p.evaluate(() => { const x = document.querySelector('.tour-tip .tour-ex'); return x && { t: x.textContent, press: x.querySelectorAll('button, a, input').length, wide: x.scrollWidth <= x.clientWidth + 1 }; });
-      assert.strictEqual(!!ex, !!c.absent && !!g.EX[at], 'a picture when it is not there: ' + step + ' ' + c.absent); if (ex) assert.ok(ex.t.startsWith('範例') && !ex.press && ex.wide, JSON.stringify(ex));
+      // where it will come up, if that is on the screen: that is what is lit; else in the card
+      const ex = await p.evaluate(() => { const g = document.querySelector('.tour-ghost:not([hidden])'), x = (g || document.querySelector('.tour-tip')).querySelector('.tour-ex'), q = g && g.getBoundingClientRect(), h = document.querySelector('.tour-hole').getBoundingClientRect(); return x && { ghost: !!g, lit: q ? +((Math.min(q.bottom, h.bottom) - Math.max(q.top, h.top)) / q.height).toFixed(2) : 0, across: !!q && q.left >= h.left - 2 && q.right <= h.right + 2, two: !!g && !!document.querySelector('.tour-tip .tour-ex'), t: x.textContent, press: x.querySelectorAll('button, a, input').length, wide: x.scrollWidth <= x.clientWidth + 1 }; });
+      assert.strictEqual(!!ex, !!c.absent && !!g.EX[at], 'a picture when it is not there: ' + step + ' ' + c.absent); if (ex) { assert.ok(ex.t.startsWith('範例') && !ex.press && ex.wide && !ex.two && (!ex.ghost || ex.across && ex.lit >= 0.95), step + JSON.stringify(ex)); if (ex.ghost) { ghosts++; assert.match(c.absent, /亮的是範例/, step); } }
       if (at === 'auth-ask') { assert.strictEqual(ex.t, '範例以後都可以用 Playwright 開啟網頁來看，不用再問你？略過同意（15）'); assert.match(c.absent, /按了「永久授權」才會出現/); }
       if (at === 'peer-thread') assert.ok(c.peerAll, 'lights 「完整往來」 on the other conversation\'s card');
       if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'tour-' + view.w + 'x' + view.h + (view.engine || '') + '-' + ch + '-' + i + '.png') });
@@ -232,6 +235,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
       }
       await p.waitForSelector('.tour-cat-row.done[data-ch="' + g.C[ch][0] + '"]');   // (it ends there: back at the catalog, marked)
     }
+    assert.ok(ghosts >= 5, 'what is not there yet is pictured where it will be: ' + ghosts);
     assert.deepStrictEqual(folded, [], 'with 更多 opened the card still does not cover it');
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
     assert.deepStrictEqual(atEdge, [], 'what it lights sits about the middle, not flush with an edge or under a header');
@@ -349,6 +353,26 @@ test('the tour in a short window, moved under, turned, and at its last step', as
     await p.setViewportSize({ width: 844, height: 390 }); await p.waitForTimeout(1600);
     fits(await measure(), 'turned landscape');
     await p.setViewportSize({ width: 1300, height: 900 }); await p.waitForTimeout(1200);
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
+    // the left column folded: shown while the tour is open, so what its steps tell of is what is lit; the setting stays, and it folds again
+    await p.evaluate(() => setFold(true)); await chapter('many'); await p.waitForTimeout(900);
+    const side = () => p.evaluate(() => { const h = document.querySelector('.tour-hole').getBoundingClientRect(), b = $('list').getBoundingClientRect(); return [document.querySelector('.tour-absent').hidden, Math.abs(h.left - b.left) < 12 && h.top < b.bottom && h.bottom > b.top, prefs().sidebarCollapsed]; });
+    assert.deepStrictEqual(await side(), [true, true, true]);
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row'); assert.strictEqual(await p.evaluate(() => $('app').classList.contains('folded')), true, 'folded again');
+    await p.evaluate(() => startFirst()); await p.waitForSelector('.tour.first:not([hidden])'); const nextUntil = async (t) => { for (let i = 0; i < 4 && await p.evaluate(() => document.querySelector('.tour.first .tour-t').textContent) !== t; i++) { await p.evaluate(() => document.querySelector('.tour.first .btn.primary').click()); await p.waitForTimeout(400); } };
+    await nextUntil('看圓點，就知道誰在等你'); assert.deepStrictEqual(await p.evaluate(() => [document.querySelector('.tour.first .tour-hole').hidden, $('app').classList.contains('folded')]), [false, false], 'the list is there to be lit');
+    await nextUntil('它停下來，就是在等你'); await p.waitForTimeout(700); assert.deepStrictEqual(await p.evaluate(() => [$('app').classList.contains('folded'), view]), [true, 'chat'], 'folded again, and taken to the conversation');
+    await p.evaluate(() => { first.end(); setFold(false); drawTourCatalog(); }); await p.waitForSelector('.tour-cat-row');
+    // 收件 left at its 抓取設定: its messages are what the step tells of
+    await p.evaluate(() => { inboxPage = 'settings'; }); await chapter('inbox'); await p.waitForFunction(() => document.querySelector('.tour-absent').hidden && !!document.querySelector('#main .src-chips').getClientRects().length, null, { timeout: 9000 });
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
+    // 改了什麼 left at 回覆裡的連結: the steps about what was changed show that page of it
+    await p.evaluate(() => { chgTab = 'links'; }); await chapter('result'); await p.evaluate(() => document.querySelectorAll('.tour-dot')[4].click());
+    // a panel open with its inside still being read: nothing lit in it, said so
+    await p.waitForFunction(() => tourPeekIs('changes')); assert.deepStrictEqual(await p.evaluate(() => { const x = ldBox(); $('peekBody').append(x); document.querySelectorAll('.tour-dot')[3].click(); const q = document.querySelector('.tour-absent'), r = [document.querySelector('.tour-hole').hidden, q.getClientRects().length ? q.textContent : '']; x.remove(); document.querySelectorAll('.tour-dot')[4].click(); return r; }), [true, '這一頁還在讀，等一下就好…']);
+    // its picture, when there is no such file: where the panel itself opens, no wider
+    for (const w of ['', '320px']) assert.deepStrictEqual(await p.evaluate((w) => { const e = $('peek'), had = e.style.width; if (w) e.style.width = w; const b = e.getBoundingClientRect(); e.hidden = true; const x = tourSpot('peek-body'), k = VP.rectPerCss || 1, still = e.hidden; e.hidden = false; e.style.width = had; return [Math.abs(x.left * k - b.left - 16 * k) < 4, (x.left + x.width) * k <= innerWidth, still]; }, w), [true, true, true], 'in the panel ' + w);
+    await p.waitForFunction(() => tourPeekIs('changes') && document.querySelector('#peek button[data-k="mine"]').className.includes('on'), null, { timeout: 9000 });
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
     // the last step: the focus stays in the card, on 看完了; the step read out
     await chapter('auto');

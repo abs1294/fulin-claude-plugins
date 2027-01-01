@@ -43,7 +43,7 @@ async function board(t, view, run, seed) {
     server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
     const ctx = await b.newContext({ viewport: { width: view.w, height: view.h }, hasTouch: !!view.touch, isMobile: !!view.touch && !view.engine, serviceWorkers: 'block' });
-    const p = await ctx.newPage(), errs = [], sends = []; p.on('pageerror', (e) => errs.push(String(e)));
+    const p = await ctx.newPage(), errs = [], sends = []; p.on('pageerror', (e) => { if (!(view.engine && /due to access control checks/.test(String(e)))) errs.push(String(e)); });   // (WebKit says that of a request still going when the page is left)
     p.on('request', (r) => { if (r.url().endsWith('/api/send')) sends.push(r.postData()); });
     const url = 'http://127.0.0.1:' + port + '/?t=' + TOKEN;
     await run({ p, url, sends, shot: (n) => process.env.SB_SHOTS && p.screenshot({ path: path.join(process.env.SB_SHOTS, n + '-' + view.w + (view.engine || '') + '.png') }) });
@@ -56,7 +56,7 @@ const look = (p, about) => p.evaluate((about) => {
   const r = c.getBoundingClientRect(), e = about && document.querySelector(about), b = e && e.getBoundingClientRect();
   const cover = b ? Math.max(0, Math.min(r.right, b.right) - Math.max(r.left, b.left)) * Math.max(0, Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top)) / (b.width * b.height) : 0;
   const ring = document.querySelector('.tour.first .tour-hole'), q = ring.hidden ? null : ring.getBoundingClientRect();
-  return { shown: !document.querySelector('.tour.first').hidden, n: c.querySelector('.tour-n').textContent, t: c.querySelector('.tour-t').textContent, btns: [...c.querySelectorAll('button')].filter((x) => x.getClientRects().length).map((x) => x.textContent), ex: c.querySelector('.tour-ex') ? c.querySelector('.tour-ex').textContent : '',
+  return { shown: !document.querySelector('.tour.first').hidden, n: c.querySelector('.tour-n').textContent, t: c.querySelector('.tour-t').textContent, btns: [...c.querySelectorAll('button')].filter((x) => x.getClientRects().length).map((x) => x.textContent), ex: (document.querySelector('.tour.first .tour-ghost:not([hidden]) .tour-ex') || c.querySelector('.tour-ex') || {}).textContent || '',
     on: r.top >= -1 && r.left >= -1 && r.bottom <= innerHeight + 1 && r.right <= innerWidth + 1, cover, ring: q && b ? q.top <= b.top + 2 && q.left <= b.left + 2 : !!q };
 }, about);
 const press = (p, words) => p.evaluate((w) => { [...document.querySelectorAll('.tour-tip button')].find((x) => x.textContent === w && x.getClientRects().length).click(); }, words);
@@ -101,7 +101,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844, t
   const again = async (t) => { await p.evaluate(() => drawHome()); await p.waitForTimeout(700); await p.evaluate(() => openChat(homeStarted)); await p.waitForTimeout(1300); assert.strictEqual((await look(p)).t, t); };
   await again('開你的第一個對話'); await press(p, '上一步'); await title(p, '先把缺的補上'); await again('先把缺的補上'); await press(p, '先跳過'); await title(p, '開你的第一個對話');
   await press(p, '下一步'); await title(p, '看圓點，就知道誰在等你');
-  await press(p, '下一步'); await title(p, '它停下來，就是在等你'); await p.waitForTimeout(400); c = await look(p, '#foot .composer'); assert.ok(c.on && c.cover < 0.05 && c.ring && /^範例/.test(c.ex), JSON.stringify(c)); await shot('first4');
+  await press(p, '下一步'); await title(p, '它停下來，就是在等你'); await p.waitForTimeout(400); c = await look(p, '.tour.first .tour-ghost'); assert.ok(c.on && c.cover < 0.05 && c.ring && /^範例/.test(c.ex), JSON.stringify(c)); assert.ok((await look(p, '#foot .composer')).cover < 0.05); await shot('first4');
   // a long conversation on a phone: 「↑ 我上一則」 over the box is not under the card
   if (phone) {
     await p.waitForTimeout(1200); await p.evaluate(() => { const m = el('div', 'msg user zzm', '我說過的'), x = el('div', 'zzm', '長'); x.style.height = '2000px'; $('col').append(m, x); x.scrollIntoView({ block: 'end' }); });
@@ -118,7 +118,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844, t
   // something really asked: lit, no example; taller than there is room beside: the card keeps to its title and buttons only
   await p.waitForTimeout(1500);   // (the conversation just opened draws itself over what is put in it)
   await p.evaluate(() => { const c = el('div', 'card perm', '要執行：npm test'); c.id = 'zzPerm'; c.style.height = (innerHeight - 190) + 'px'; $('col').append(c); c.scrollIntoView({ block: 'end' }); });
-  await p.waitForFunction(() => !document.querySelector('.tour.first .tour-ex')); await p.waitForTimeout(400); c = await look(p); assert.ok(c.on && c.shown, JSON.stringify(c));
+  await p.waitForFunction(() => !document.querySelector('.tour.first .tour-ghost:not([hidden])') && !document.querySelector('.tour.first .tour-tip .tour-ex')); await p.waitForTimeout(400); c = await look(p); assert.ok(c.on && c.shown, JSON.stringify(c));
   if (phone) assert.ok(await p.evaluate(() => { const c = document.querySelector('.tour.first .tour-tip'); return c.classList.contains('small') && c.offsetHeight < 190 && !c.querySelector('.tour-s').getClientRects().length; }), 'small');
   await shot('first4ask');
   // left without an answer and opened again: not taken for answered
@@ -147,7 +147,7 @@ test('the first words did not go: it stays and says so, and goes on once they ar
 
 test('left at once: the hint says where it is, and it can be done again from the catalog', (t) => board(t, { w: 1300, h: 900 }, async ({ p, url }) => {
   await p.goto(url, { waitUntil: 'domcontentloaded' }); await title(p, '先把缺的補上');
-  await press(p, '略過導覽'); assert.strictEqual(await p.evaluate(() => tipsOn()), false, 'left: no tips by itself'); await p.waitForSelector('.tour-hint'); assert.strictEqual(await look(p), null);
+  await press(p, '略過導覽'); assert.strictEqual(await p.evaluate(() => tipsOn()), true, 'left: the tips are on all the same'); await p.waitForSelector('.tour-hint'); assert.strictEqual(await look(p), null);
   await p.click('.tour-hint .btn.primary'); await p.waitForSelector('.tour-cat-row');
   await p.click('.tour-cat-l1 .btn.primary'); await title(p, '先把缺的補上');
   // another page asked for from there: the chapters' tour takes its place
@@ -168,14 +168,15 @@ const talk = () => {
 };
 const tipNow = (p) => p.evaluate(() => { const c = document.querySelector('.coach'); if (!c) return null; const r = c.getBoundingClientRect(); return { t: c.querySelector('.tour-t').textContent, all: c.textContent, on: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth, shown: !c.hidden, focus: c.contains(document.activeElement) }; });
 for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844, touch: true }]) test('the first time a thing comes up: one line beside it, once (' + view.w + ')', (t) => board(t, view, async ({ p, url, shot }) => {
-  await p.addInitScript(() => { try { localStorage.setItem('sb.tour', '1'); } catch (e) {} });
+  await p.addInitScript(() => { try { localStorage.setItem('sb.tour', '1'); localStorage.setItem('sb.tips', 'off'); } catch (e) {} });
   await p.goto(url + '#' + SID, { waitUntil: 'domcontentloaded' }); await p.waitForSelector('#col .tw', { timeout: 20000 });
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
-  // somebody who was here before this: nothing by itself
-  await p.waitForTimeout(3000); assert.strictEqual(await tipNow(p), null, 'off until asked for');
+  // switched off: nothing by itself
+  await p.waitForTimeout(3000); assert.strictEqual(await tipNow(p), null, 'off: none');
   // (a phone has no mouse to bring the table's button up: not said there)
   if (view.touch) await p.evaluate(() => { const c = el('div', 'nextbar', '跑測試'); c.style.height = '44px'; $('col').append(c); c.scrollIntoView({ block: 'center' }); });
-  await p.evaluate(() => localStorage.setItem('sb.tips', 'on'));
+  // never touched: on
+  await p.evaluate(() => localStorage.removeItem('sb.tips'));
   await p.waitForSelector('.coach', { timeout: 6000 }); let c = await tipNow(p); await shot('tip1');
   assert.strictEqual(c.t, view.touch ? '下一步，按了就做' : '表格可以整張複製'); assert.ok(c.on && c.shown && !c.focus, JSON.stringify(c)); assert.match(c.all, /到「新手導覽」關掉/, 'the first says how to have no more');
   await p.evaluate(() => [...document.querySelectorAll('.coach button')].find((x) => x.textContent === '知道了').click()); assert.strictEqual(await tipNow(p), null);
@@ -185,6 +186,9 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844, touch: true }]) test(
   await p.waitForSelector('.coach', { timeout: 6000 }); c = await tipNow(p); assert.strictEqual(c.t, '它在等你選'); assert.ok(!/關掉/.test(c.all)); assert.ok(c.on, JSON.stringify(c));
   // gone by itself: so is the line
   await p.evaluate(() => document.querySelector('#col .card.perm').remove()); await p.waitForFunction(() => !document.querySelector('.coach'));
+  // the line said after 略過導覽 does not keep back what is waited for: it gives its place up
+  await p.evaluate(() => { tourHint('已略過'); localStorage.setItem('sb.tipsSeen', '["table","next"]'); const c = el('div', 'card perm ask', '要哪一種？'); c.style.height = '60px'; $('col').append(c); c.scrollIntoView({ block: 'center' }); const b = c.getBoundingClientRect(); document.querySelector('.tour-hint').style.cssText = 'top:' + (b.top - 4) + 'px;bottom:auto;min-height:72px'; });   // (right over the card)
+  await p.waitForSelector('.coach', { timeout: 6000 }); assert.strictEqual(await p.evaluate(() => !!document.querySelector('.tour-hint')), false); await p.evaluate(() => document.querySelector('#col .card.perm').remove()); await p.waitForFunction(() => !document.querySelector('.coach'));
   // what is waited for, each with its own words: stopped by auto mode / asked plainly; one answered already is not said
   await p.evaluate(() => { const o = el('div', 'card denied', '擋下了'); o.style.height = '60px'; $('col').append(o, el('div', 'by-you', '你：好')); o.scrollIntoView({ block: 'center' }); }); await p.waitForTimeout(2600); assert.strictEqual(await tipNow(p), null, 'answered already');
   await p.evaluate(() => { document.querySelector('#col .by-you').remove(); }); await p.waitForSelector('.coach', { timeout: 6000 }); c = await tipNow(p); assert.strictEqual(c.t, '這一步要你點頭'); assert.match(c.all, /由你送出才算/);
