@@ -82,7 +82,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844, t
   await p.evaluate((d) => { homeCwd = d; drawHome(); }, WORK);
   await p.evaluate(() => document.querySelector('.home-start').click());
   // sent: it goes on by itself, in the conversation it started
-  await title(p, '看圓點，就知道誰在等你'); assert.strictEqual(sends.length, 1); await p.waitForFunction(() => sessions.length === 1, null, { timeout: 20000 }); await p.waitForTimeout(700);
+  await title(p, '看圓點，就知道誰在等你'); assert.strictEqual(sends.length, 1); assert.strictEqual(JSON.parse(sends[0]).typed, true, 'said to be typed: the secretary looks through it (lib/secmem.js hear)'); await p.waitForFunction(() => sessions.length === 1, null, { timeout: 20000 }); await p.waitForTimeout(700);
   c = await look(p, phone ? '#main .head .back' : '#list'); assert.match(c.ex, /等你回應執行中做完了閒置/); assert.ok(!phone || /左上角/.test(await p.textContent('.tour-tip')), 'on a phone the list is one press back: said'); assert.ok(c.shown && c.on && c.ring, JSON.stringify(c)); await shot('first3');
   if (phone) {   // the list itself, full of conversations: what the dots mean is still said, one row lit
     await p.evaluate(() => { const one = sessions[0]; for (let i = 0; i < 14; i++) sessions.push(Object.assign({}, one, { sessionId: '99999999-0000-4000-8000-0000000000' + (10 + i), title: '第 ' + i })); window.zzPoll = poll; poll = async () => {}; document.querySelector('#main .head .back').click(); });
@@ -133,7 +133,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844, t
   assert.ok(phone || await p.evaluate(() => tipsOn()), 'and tips are on for a newcomer');
 }));
 
-test('the first words did not go: it stays and says so, and goes on once they are sent from the box', (t) => board(t, { w: 1300, h: 900 }, async ({ p, url }) => {
+test('the first words did not go: it stays and says so, and goes on once they are sent from the box', (t) => board(t, { w: 1300, h: 900 }, async ({ p, url, sends }) => {
   let bad = true; await p.route('**/api/send', (r) => (bad ? r.fulfill({ status: 500, contentType: 'application/json', body: '{"ok":false,"error":"忙"}' }) : r.continue()));
   await p.goto(url, { waitUntil: 'domcontentloaded' }); await title(p, '先把缺的補上');   // (begun without waiting for what was missing)
   await p.evaluate((d) => { homeCwd = d; drawHome(); }, WORK); await p.fill('#homeAsk', '用三句話說這裡在做什麼'); await p.evaluate(() => document.querySelector('.home-start').click());
@@ -143,6 +143,7 @@ test('the first words did not go: it stays and says so, and goes on once they ar
   await press(p, '上一步'); await p.waitForTimeout(900); assert.strictEqual((await look(p)).t, '先把缺的補上'); await press(p, '先跳過'); await press(p, await p.evaluate(() => document.querySelector('.tour.first .btn.primary').textContent)); await title(p, '看圓點，就知道誰在等你');
   await press(p, '上一步'); await p.waitForTimeout(900); assert.strictEqual((await look(p)).t, '開你的第一個對話'); assert.match(await p.textContent('.tour.first .tour-s'), /還沒送出/);
   bad = false; await p.focus('#foot textarea'); await p.keyboard.press('Enter'); await title(p, '看圓點，就知道誰在等你');
+  assert.ok(sends.length >= 2 && sends.every((x) => JSON.parse(x).typed === true), 'from either box: typed');
 }));
 
 test('left at once: the hint says where it is, and it can be done again from the catalog', (t) => board(t, { w: 1300, h: 900 }, async ({ p, url }) => {

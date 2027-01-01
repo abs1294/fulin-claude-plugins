@@ -525,7 +525,7 @@ class Channels {
       // undefined is a conversation from before counting existed - unknown, never a fake 0;
       // compactPartial: counting started late, so the number is a floor (red-blue 2026-12-22)
       compactCount: typeof c.compactCount === 'number' ? c.compactCount : undefined, compactPartial: c.compactPartial || undefined,
-      msgCount: typeof c.msgCount === 'number' ? c.msgCount : undefined, msgPartial: c.msgPartial || undefined,
+      msgCount: typeof c.msgCount === 'number' ? c.msgCount : undefined, msgPartial: c.msgPartial || undefined, cutAt: c.cutAt || undefined,
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage (credits unknown unless reported), and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage as reported, and the same unstick marker
       agySessionId: c.agySessionId || undefined, agyUsage: c.agyUsage || undefined, agyAccess: c.agyAccess || undefined,   // an Antigravity conversation's: the same three
@@ -1656,7 +1656,7 @@ class Channels {
       c.msgCount++;
     }
     c.log.push(item);
-    c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
+    const all = c.log; c.log = trimLog(all); if (c.log.length < all.length) c.cutAt = all[all.length - c.log.length - 1].ts || c.cutAt;   // (cutAt: up to when it is no longer kept)   count / item / total caps (trimLog above, 2026-12-11)
     this._boardTranscript(c);   // hooks reading transcript_path see the log so far, Claude-shaped (phase 3)
   }
   // The Claude-shaped transcript copy of a board conversation, generated
@@ -1968,14 +1968,14 @@ class Channels {
       const b2 = ad.bin();
       if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
       this._save();
-      const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images, typeof next === 'object' ? next.id : undefined);
+      const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images, typeof next === 'object' ? next.id : undefined, next && next.at);
       // stopped in its hook: stop() told it (and the rest) unsent; the conversation may already be running a
       // message sent after the stop - this drain is over
       if (r && r.cancelled) break;
       if (r && r.blocked) {
         const text = typeof next === 'string' ? next : next.text;
         const files = typeof next === 'object' && Array.isArray(next.images) && next.images.length ? next.images.slice(0, IMG_MAX) : undefined;   // its pictures stay with it, as _queueToUnsent
-        c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), files, n: files ? files.length : 0, from: 0 }]));
+        c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: (next && next.at) || Date.now(), files, n: files ? files.length : 0, from: 0 }]));
         this._emit(c, { type: 'unsent', list: this._unsentList(c) });
         this._save();
         continue;
@@ -1983,7 +1983,7 @@ class Channels {
       break;
     }
   }
-  _turnRun(c, bin, text, yours, imgFiles, qid) {
+  _turnRun(c, bin, text, yours, imgFiles, qid, at) {
     // Only the prompt proxy (Copilot, Antigravity) is async (#31); other providers keep
     // the synchronous turn start their callers expect.
     if (Portability.boardFires('UserPromptSubmit', c.provider) && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
@@ -1993,7 +1993,7 @@ class Channels {
       // starts its own proxy with its own ticket, and cannot revive the cancelled one by resetting a shared flag
       // It carries its message: a stop tells it unsent right there, ahead of what queued behind it, under the id it
       // queued with - the one place a stopped message is told, so never twice and never out of order
-      const ticket = c._proxy = { cancelled: false, msg: { id: qid || crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now() } };
+      const ticket = c._proxy = { cancelled: false, msg: { id: qid || crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: at || Date.now() } };
       // 編輯重送 riding this turn (c.revertBefore, set by /api/rewind just before it sent this message): the turn that
       // takes it is this one. /api/rewind was answered before the hook was (this path is not synchronous), so a turn
       // that never starts - stopped in its hook, refused by it, its conversation closed - lets the edit go here; left
@@ -3932,6 +3932,8 @@ class Channels {
   async settled(sid) { const c = this.map.get(sid); if (!c || !(c.said || []).length) return; const ids = new Set(c.said.map((x) => x.id)); await new Promise((r) => setTimeout(r, this.settleMs)); this._settle(c, ids); }
   _dropPics(x) { if (x.n) { try { fs.unlinkSync(picFile(path.dirname(this.file), x.id)); } catch (e) {} } }
   _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || (Array.isArray(x.files) ? x.files.length : 0), kept: !!this._pics(x) || (Array.isArray(x.files) && x.files.length > 0), at: x.at })); }
+  // what you sent that has not got there: in the queue, in its hook, or told as unsent. at: when you sent it
+  waiting(sid) { const c = this.map.get(sid); return c ? [].concat(c.turnQueue || [], (c._proxy && c._proxy.msg) || [], c.unsent || []).filter((x) => x && x.text).map((x) => ({ text: String(x.text), at: x.at || 0 })) : []; }
   // One that was never taken in: sent again (text: changed first), or thrown away. -> {ok, error?}
   unsent(sid, id, what, text) {
     const c = this.map.get(sid), list = c && Array.isArray(c.unsent) ? c.unsent : [], x = list.find((y) => y.id === id);

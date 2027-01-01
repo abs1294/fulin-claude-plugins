@@ -1176,6 +1176,10 @@ function createServer(token, port, deps = {}) {
   // harness check), 'line' (the secretary). Said on their row in the left column (asked 2026-11-23: 看板替你開的，左邊側邊欄要標註).
   // Kept after they end: opened again later, it is still so.
   const openedBy = () => { const v = config.value('openedBy', {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
+  // what you typed yourself, for the secretary to look through (lib/secmem.js hear)
+  const ears = () => require('./lib/secmem').at(path.dirname(config.CONFIG_FILE));
+  const noteHeard = (sid, text, at) => { try { ears().hear(sid, text, at); } catch (e) {} };   // (at: before it is sent, so no later than what the conversation has it at)
+  const takeBack = (sid) => { try { ears().unhear(sid); } catch (e) {} };
   const noteOpened = (sid, by, name, at = Date.now()) => { const v = openedBy(); if (!sid || v[sid]) return; v[sid] = { by, name: String(name || '').slice(0, 80), at }; config.setValue('openedBy', Object.fromEntries(Object.entries(v).slice(-2000))); };
   // Started by a program, not by you (byProgram): not one of the board's own conversations (remembered since 0.4.0), nor one
   // you named here - or in a folder named in hideProgramFolders.
@@ -2800,7 +2804,7 @@ function createServer(token, port, deps = {}) {
             // (after the page is cut: before/after stay places in the log)
             { const no = new Set([...Delivered.unshown(ch0.log)].map((x) => x.id)); if (no.size) items0 = items0.filter((x) => !no.has(x.id)); }
             { const h0 = { items: items0 }; await sayOnce(s, h0); items0 = h0.items; }
-            return send(res, 200, Object.assign({ items: items0, more: from0 > 0, from: from0, cut: ch0.provider, max: max0 }, failed0.length ? { failed: failed0 } : {}));
+            return send(res, 200, Object.assign({ items: items0, more: from0 > 0, from: from0, cut: ch0.provider, max: max0 }, { cutAt: ch0.cutAt || 0, waiting: channels.waiting(s.sessionId) }, failed0.length ? { failed: failed0 } : {}));
           }
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
@@ -2818,7 +2822,7 @@ function createServer(token, port, deps = {}) {
           // way gone back from stayed on the earlier pages)
           await sayOnce(s, h);
           const cut = require('crypto').createHash('sha1').update(String(file || '') + '\n' + JSON.stringify(hide || [])).digest('hex').slice(0, 16);
-          return send(res, 200, Object.assign({}, h, { cut, max: page ? W.TURN_ITEMS : require('./lib/history').AFTER_MAX }));   // (how many it may give: the newest part from a place, up to 1 000)
+          return send(res, 200, Object.assign({}, h, ch ? { waiting: channels.waiting(s.sessionId) } : {}, { cut, max: page ? W.TURN_ITEMS : require('./lib/history').AFTER_MAX }));   // (how many it may give: the newest part from a place, up to 1 000)
         }
         // A background command of a board conversation: what it is and the end of what it has printed so far.
         if (p === '/api/task') {
@@ -3345,8 +3349,9 @@ function createServer(token, port, deps = {}) {
         if (body.by !== 'line') setSecretary(sid, false);   // you wrote in it: yours
         { const c = channels.get(sid); if (c) c.fromHereNext = isLocal(req) && body.by !== 'line'; }   // (where its Artifacts are opened)
         if (text.trim() === '/harness:review') accounts.syncForHealthCheck();   // a health check by hand syncs every account first, as the automatic one does (2026-12-15)
-        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });
+        const at = Date.now(), r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });
         // (keepBox: not from the box - its draft stays; lib/chat.js send)
+        if (r.ok && body.typed === true && body.by !== 'line') noteHeard(sid, text, at);   // (from a box you type in: not a button's words)
         if (r.ok) channels.seen(sid);   // you wrote in it, so you have read it - unlike what the board sends by itself (額度回來了, a schedule: 2026-11-25)
         fresh();
         return send(res, r.ok ? 200 : 409, r);
@@ -3383,7 +3388,8 @@ function createServer(token, port, deps = {}) {
       }
       // Not for Claude after all (a password was in it): what was kept is thrown away.
       // a message Claude never took in (it was still queued when its turn was stopped): sent again, changed first or not, or thrown away
-      if (p === '/api/unsent') { const uc = channels.get(sid); if (uc && body.action === 'resend') uc.fromHereNext = isLocal(req); const r = channels.unsent(sid, String(body.id || ''), String(body.action || ''), typeof body.text === 'string' ? body.text.slice(0, 200000) : undefined); fresh(); return send(res, r.ok ? 200 : 409, r); }
+      if (p === '/api/unsent') { const uc = channels.get(sid); const u0 = uc && Array.isArray(uc.unsent) ? uc.unsent.find((x) => x.id === body.id) : null; if (uc && body.action === 'resend') uc.fromHereNext = isLocal(req); const at = Date.now(), r = channels.unsent(sid, String(body.id || ''), String(body.action || ''), typeof body.text === 'string' ? body.text.slice(0, 200000) : undefined); if (r.ok && u0) { const t = body.action === 'drop' ? '' : typeof body.text === 'string' ? body.text : u0.text, mine = t !== u0.text || ears().has(sid, t, u0.at); ears().drop([{ sid, text: u0.text, at: u0.at }]); if (t && mine) noteHeard(sid, t, at); }   // (yours: in other words now, or typed by you then)
+      fresh(); return send(res, r.ok ? 200 : 409, r); }
       if (p === '/api/shell/drop') return send(res, 200, { ok: channels.dropShell(sid, body.id === undefined ? null : Number(body.id)) });
       // The 說明 button of a harness suggestion (lib/aside.js explain): Claude says in plain words what it is, in no
       // conversation - nothing saved, so none of your sessions gains a turn and no new one is listed. The suggestion is
@@ -4293,7 +4299,8 @@ function createServer(token, port, deps = {}) {
           const pt = agy ? Antigravity.editPoint(c.log[j], c.agySessionId) : null;
           if (agy && !pt.ok) return send(res, 409, { ok: false, error: pt.error });
           c.revertBefore = agy ? { agyAt: pt.at, sid: String(c.agySessionId || ''), atId: c.log[j].id } : { turnId: c.log[j].turnId, atId: c.log[j].id };   // taken by the next turn only (lib/chat.js)
-          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined, offFiles: off }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          const at = Date.now(); let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined, offFiles: off }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          if (!r || r.ok !== false) noteHeard(sid, text, at);
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
           fresh();
           // waitsRevert: sent, not done - Codex has yet to go back (Antigravity: to answer with the branch, or for a first
@@ -4328,8 +4335,9 @@ function createServer(token, port, deps = {}) {
           const cut = [rp.after, to], before = { rewindAt: c.rewindAt, rewindTo: c.rewindTo, rewinds: c.rewinds };
           c.rewindAt = rp.at; c.rewindTo = to; c.rewinds = Rewind.addRange(c.rewinds, cut);
           if (channels._save) channels._save();
-          let r; try { r = channels.send(sid, text, pics.length ? pics : undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          const at = Date.now(); let r; try { r = channels.send(sid, text, pics.length ? pics : undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
           if (r && r.ok === false) { c.rewindAt = before.rewindAt; c.rewindTo = before.rewindTo; c.rewinds = before.rewinds; if (channels._save) channels._save(); fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
+          noteHeard(sid, text, at);
           fresh();
           return send(res, 200, { ok: true, sessionId: sid, inPlace: true });
         }
@@ -4342,13 +4350,13 @@ function createServer(token, port, deps = {}) {
         if (Array.isArray(c.unsent) && c.unsent.length) n.unsent = c.unsent.slice();   // what Claude never took in goes along
         if (channels._save) channels._save();
         n.nameOf = sid;   // started under its name; everything else goes along once it has been sent
-        let r; try { r = channels.send(n.sessionId, text, pics.length ? pics : undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+        const at = Date.now(); let r; try { r = channels.send(n.sessionId, text, pics.length ? pics : undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
         if (r && r.ok === false) {
           n.unsent = []; channels.remove(n.sessionId);   // (the old one still has them, pictures and all)
           fresh();
           return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。原本的對話已停下，還在清單上，沒有關掉' });
         }
-        delete n.nameOf; carryOn(sid, n.sessionId);
+        delete n.nameOf; takeBack(sid); noteHeard(n.sessionId, text, at); carryOn(sid, n.sessionId);
         c.unsent = []; channels.remove(sid);   // (they went along: their pictures stay)
         fresh();
         return send(res, 200, { ok: true, sessionId: n.sessionId, fromStart: true });

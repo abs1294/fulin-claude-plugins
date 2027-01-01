@@ -93,7 +93,11 @@ test('routes and page for a Codex/Copilot conversation: /btw, 編輯重送, the 
     assert.strictEqual(JSON.stringify(channels.get(CX).log), before, 'log untouched');
     assert.strictEqual(channels.get(CX).revertBefore, undefined);
     // Codex: back before the second message, the edited words sent
-    const [rs3, rj3] = await call('/api/rewind', { sessionId: CX, at: U2, text: '二改' });
+    // (and written down for the secretary, with when it was before it was sent, not when the one edited was)
+    const told = require(SB + '/lib/secmem').at(path.dirname(require(SB + '/lib/config').CONFIG_FILE)), send0 = channels.send, t0 = Date.now(); let began = 0; told.save({ v: 1, next: 2, items: [{ id: 1, kind: 'fact', text: '窗口是小陳', at: 1 }], old: [] });
+    channels.send = function (...a) { began = Date.now(); const r = send0.apply(this, a); while (Date.now() - began < 5); return r; };
+    let rs3, rj3; try { [rs3, rj3] = await call('/api/rewind', { sessionId: CX, at: U2, text: '二改' }); } finally { channels.send = send0; }
+    assert.deepStrictEqual(told.heard(0).map((x) => [x.sid, x.text, x.at >= t0 && x.at <= began]), [[CX, '二改', true]]); told.save({ v: 1, next: 2, items: [], old: [] });
     assert.deepStrictEqual([rs3, rj3.ok, rj3.inPlace, rj3.waitsRevert], [200, true, true, true], 'sent, not yet gone back: the page says so');
     for (let i = 0; i < 50 && !(channels.get(CX).log || []).some((x) => x.text === '新答'); i++) await new Promise((r) => setTimeout(r, 20));
     const sent = fake.calls[fake.calls.length - 1].sent;

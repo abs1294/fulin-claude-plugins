@@ -2148,6 +2148,29 @@ test('a recommend entry from an address: what is wrong with it is said', async (
 
 test('what the LINE secretary opens is on no list, until you write in it', async () => {
   const n = (await post('/api/new', { cwd: WORK, by: 'line' })).json.sessionId; await post('/api/send', { sessionId: n, text: '找一份簡報', by: 'line' });
+  // what you type is written down for the secretary to look through; a button's words and its own are not
+  { const C = require('../lib/config'), d = path.dirname(C.CONFIG_FILE), m = require('../lib/secmem').at(d); m.save({ v: 1, next: 2, items: [{ id: 1, kind: 'fact', text: '窗口是小陳', at: 1 }], old: [] });
+    // (each is written down with when it was before it was sent: no later than the conversation has it - and no earlier than it was asked for: not when an older one was)
+    const real = channels.send, began = [], ask = (...a) => { asked = Date.now(); return post(...a); }, timed = (text) => { const x = m.heard(0).filter((y) => y.text === text).pop(), b = began.filter((y) => y[0] === text).pop(); assert.ok(x.at >= b[1] && x.at <= b[2], text); }; let asked = 0; channels.send = function (...a) { const at = Date.now(); began.push([String(a[1]), asked, at]); const r = real.apply(this, a); while (Date.now() - at < 5); return r; };
+    try { const post = ask;
+    const t = (await post('/api/new', { cwd: WORK })).json.sessionId; await post('/api/send', { sessionId: t, text: '我打的', typed: true }); await post('/api/send', { sessionId: t, text: '/按鈕送的' }); await post('/api/send', { sessionId: t, text: '它送的', typed: true, by: 'line' });
+    assert.deepStrictEqual(m.heard(0).map((x) => [x.sid, x.text]), [[t, '我打的']]); timed('我打的');
+    // never taken in, and sent again: as it was, it is there already; in other words, those
+    const c = channels.get(t); c.unsent = [{ id: 'u1', text: '原樣', at: 1 }, { id: 'u2', text: '原本', at: 1 }]; for (const [id, text] of [['u1', '原樣'], ['u2', '改過的']]) assert.strictEqual((await post('/api/unsent', { sessionId: t, id, action: 'resend', text })).status, 200);
+    assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['我打的', '改過的']); timed('改過的');
+    // (a schedule's with the same words is not yours; a picture alone, words put to it; the one you typed then, looked at anew)
+    for (const u of [{ id: 'u4', text: '我打的', at: 1 }, { id: 'u5', text: '', n: 0, files: ['x.png'], at: 1, to: '加上的' }]) { c.unsent = [u]; await post('/api/unsent', { sessionId: t, id: u.id, action: 'resend', text: u.to }); }
+    assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['我打的', '改過的', '加上的']); timed('加上的');
+    c.unsent = [{ id: 'u3', text: '我打的', at: m.heard(0)[0].at }]; assert.deepStrictEqual((await get('/api/messages?sid=' + t)).json.waiting.map((x) => x.text), ['我打的']); await post('/api/unsent', { sessionId: t, id: 'u3', action: 'resend' }); assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['改過的', '加上的', '我打的']); timed('我打的');
+    c.unsent = [{ id: 'u6', text: '加上的', at: m.heard(0)[1].at }]; await post('/api/unsent', { sessionId: t, id: 'u6', action: 'drop' }); assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['改過的', '我打的'], 'thrown away');
+    c.unsent = [{ id: 'u7', text: '我打的', at: m.heard(0)[1].at }]; await post('/api/unsent', { sessionId: t, id: 'u7', action: 'resend', text: '換句話說' }); assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['改過的', '換句話說'], 'in other words: not the ones before'); timed('換句話說');
+    // edited and sent again: the new words, in the same conversation; the first message edited: what was said in the old one is taken back
+    const E = (await post('/api/new', { cwd: WORK })).json.sessionId, ts = new Date(Date.now() - 3600000).toISOString(), ent = (type, n, p, content) => line({ type, uuid: uuid(n), parentUuid: p ? uuid(p) : null, sessionId: E, cwd: WORK, timestamp: ts, message: { role: type, content } });
+    fs.writeFileSync(path.join(CLAUDE, 'projects', S.encodeCwd(WORK), E + '.jsonl'), [ent('user', 81, 0, '第一句'), ent('assistant', 82, 81, [{ type: 'text', text: '好' }]), ent('user', 83, 82, '第二句')].join('\n') + '\n');
+    m.hear(E, '第一句', Date.now()); const of = (sid) => m.heard(0).filter((x) => x.sid === sid).map((x) => x.text);
+    assert.strictEqual((await post('/api/rewind', { sessionId: E, at: uuid(83), text: '改過的第二句' })).status, 200); assert.deepStrictEqual(of(E), ['第一句', '改過的第二句']); timed('改過的第二句');
+    const r1 = await post('/api/rewind', { sessionId: E, at: uuid(81), text: '改過的第一句' }); assert.strictEqual(r1.status, 200, r1.text); assert.deepStrictEqual([of(E), of(r1.json.sessionId)], [[], ['改過的第一句']]);
+    timed('改過的第一句'); } finally { channels.send = real; m.save({ v: 1, next: 2, items: [], old: [] }); } }
   const of = async () => (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === n);
   assert.deepStrictEqual([(await of()).secretary, (await of()).programHidden], [true, true]);
   await post('/api/send', { sessionId: n, text: '我自己說的' });

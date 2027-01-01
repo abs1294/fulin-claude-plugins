@@ -5451,7 +5451,7 @@ function drawHomeDaily() {
       // the queue sat on a CLI that is not installed, so this one opened with Claude (2026-12-11): said,
       // not silent - the chip still names the queue's position, which is where the next one would go too
       if (r.data && r.data.notice) say(r.data.notice, false, 9000);
-      let x; try { x = await api('/api/send', Object.assign({ sessionId: r.data.sessionId, text: withFiles(text, files) }, imgs.length ? { images: picsToSend(imgs) } : {})); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+      let x; try { x = await api('/api/send', Object.assign({ sessionId: r.data.sessionId, text: withFiles(text, files), typed: true }, imgs.length ? { images: picsToSend(imgs) } : {})); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
       homeTake();
       if (!x.ok) { if (imgs.length) pendingImgs.set(r.data.sessionId, imgs); if (files.length) pendingFiles.set(r.data.sessionId, files); }   // (not gone: with the words, in that conversation's box)
       homeStarted = r.data.sessionId; homeSent = !!x.ok;
@@ -13950,7 +13950,7 @@ function drawFoot() {
     let r;
     // (the board tells every page what was said, with this id: this page has drawn it itself, below)
     const echo = Math.random().toString(36).slice(2, 12); myEchoes.add(echo);
-    try { r = await api('/api/send', Object.assign({ sessionId: s.sessionId, text: payload, echo }, sending.length ? { images: sending } : {})); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
+    try { r = await api('/api/send', Object.assign({ sessionId: s.sessionId, text: payload, echo, typed: true }, sending.length ? { images: sending } : {})); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
     answered();
     if (!r.ok) myEchoes.delete(echo);   // not sent: no event will come for it
     sendingNow.delete(s.sessionId);
@@ -16871,7 +16871,7 @@ async function openChanges(s) {
       const words = t.value.trim(); if (!words) { t.focus(); return say('寫一句要怎麼改', true); }
       sending = true; go.disabled = true; no.disabled = true; t.disabled = true; go.textContent = '送出中…';
       const q = { source: '改了什麼', title: at.abs.split(/[\\/]/).pop(), text: '檔案：' + at.abs + '\n（' + (at.of === 'git' ? '這個資料夾還沒 commit 的變更' : '這個對話改過的地方') + '；+ 開頭是加上的、- 開頭是拿掉的）\n' + at.lines.join('\n') };
-      let r; try { r = await api('/api/send', { sessionId: sid, text: quoteWrap(words, q) }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      let r; try { r = await api('/api/send', { sessionId: sid, text: quoteWrap(words, q), typed: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
       if (!r.ok) { sending = false; no.disabled = false; t.disabled = false; go.textContent = '送給這個對話'; sync(); return say((r.data && r.data.error) || '送不出去', true); }
       askAt = null; getSelection().removeAllRanges(); dropAsk(); hmMark('ask');
       say('已送給這個對話' + (r.data && r.data.mid ? '（它正在做事，會在這一輪中途讀到）' : '') + '。改完按上面的「重新讀取」看新的變更');
@@ -17042,7 +17042,7 @@ function peekAsk(root, f, code, sid) {
       const words = t.value.trim(); if (!words) { t.focus(); return say('寫一句要怎麼改', true); }
       sending = true; go.disabled = true; no.disabled = true; t.disabled = true; go.textContent = '送出中…';
       const q = { source: '檔案預覽', title: f.name, text: '檔案：' + f.abs + (at.lines ? '\n第 ' + at.lines + ' 行' : '') + '\n' + at.quote };
-      let r; try { r = await api('/api/send', { sessionId: sid, text: quoteWrap(words, q) }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      let r; try { r = await api('/api/send', { sessionId: sid, text: quoteWrap(words, q), typed: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
       if (!r.ok) { sending = false; no.disabled = false; t.disabled = false; go.textContent = '送給這個對話'; sync(); return say((r.data && r.data.error) || '送不出去', true); }
       sending = false; at = null; getSelection().removeAllRanges(); drop();
       say('已送給「' + String((conv() || {}).title || '這個對話').slice(0, 30) + '」' + (r.data && r.data.mid ? '（它正在做事，會在這一輪中途讀到）' : ''));

@@ -83,7 +83,7 @@ test('only a body signed with the channel secret, and only your messages', async
   // a redelivery of the same event is not answered twice
   await hook(r, raw); assert.strictEqual(r.said().length, 1);
   // what the model is given: the board's conversations, the waiting approval, the time
-  assert.match(r.prompts[0], /#1 「Ebilling 費率表」 資料夾：C:\\work\\Ebilling 狀態：閒置 owner：board/);
+  assert.match(r.prompts[0], /#1 「Ebilling 費率表」 Ebilling 閒置 owner：board/);
   assert.match(r.prompts[0], /對話 #2 的請求 r9：Bash rm -rf build/);
   assert.match(r.prompts[0], /^現在時間：/);
   assert.ok(!r.boardCalls.some((c) => c.startsWith('STREAM') && c.includes('s3')), 'a terminal session has no board stream');
