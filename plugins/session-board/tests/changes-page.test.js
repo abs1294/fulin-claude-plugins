@@ -159,6 +159,15 @@ for (const kind of ['chromium', 'webkit']) for (const size of ['small', 'normal'
     const zoom = await p.evaluate(async ([sid, z]) => { document.documentElement.style.setProperty('--z', z); fitViewport(); await openChat(sid); await openChanges(sessions.find((x) => x.sessionId === sid)); return VP.rectPerCss; }, [SID, { small: '0.9', normal: '1', large: '1.3' }[size]]);
     assert.ok(Math.abs(zoom - { small: 0.9, normal: 1, large: 1.3 }[size]) < 0.02, 'the text size took: ' + zoom);
     await settle();
+    // the line said the first time a thing comes up is never over the panel or its edge (it was, and the press went to it: 2027-01-02)
+    const clear = () => p.evaluate(() => { const c = document.querySelector('.coach:not([hidden])'); return !c || c.getBoundingClientRect().right <= document.querySelector('#peekGrip').getBoundingClientRect().left; });
+    await p.evaluate(() => { tipEnd(); tipAt = 0; localStorage.setItem('sb.tips', 'on'); localStorage.removeItem('sb.tipsSeen'); }); await p.waitForTimeout(2600); assert.ok(await clear(), 'the tip is not over the panel');
+    // one that is up when the panel opens over it is out of its way at once
+    await p.evaluate(() => { document.querySelector('#peek').hidden = true; tipEnd(); tipAt = 0; localStorage.removeItem('sb.tipsSeen'); }); await p.waitForSelector('.coach:not([hidden])', { timeout: 6000 });
+    await p.evaluate(() => { document.querySelector('#peek').hidden = false; }); await settle(); await settle(); assert.ok(await clear(), 'opened over it: gone at once');
+    // the window made narrower: the panel comes along, its size the same, and a tip that it comes over goes at once (the check every 1.2 s held still here)
+    const over = await p.evaluate(() => { const q = document.querySelector('#peek'); tipEnd(); const c = el('div', 'tour-tip coach', '提示'); document.body.append(c); tip = { id: 'at', card: c, find: () => [document.querySelector('#foot .composer')], e: document.querySelector('#foot .composer'), ticks: 0 }; const g = document.querySelector('#peekGrip').getBoundingClientRect(); c.style.cssText = 'width:200px;left:' + (g.left / VP.rectPerCss - 100) + 'px;top:300px'; const was = c.getBoundingClientRect().right > g.left; dispatchEvent(new Event('resize')); return [was, !document.querySelector('.coach') || document.querySelector('.coach').getBoundingClientRect().right <= g.left]; }); assert.deepStrictEqual(over, [true, true], 'the window resized');
+    await p.evaluate(() => { localStorage.setItem('sb.tips', 'off'); tipEnd(); }); await settle();
     const y = 400, x0 = await left();
     // a press that goes nowhere changes nothing, and is not a width chosen
     const w0 = await wide();

@@ -185,6 +185,13 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     judge = async () => ({ ok: true, rule: RULE }); channels.send = () => ({ ok: false, error: '叫不起來' }); await press(); await settle(); channels.send = real;
     await p.evaluate((id) => api('/api/authrules', { remove: id }), rules()[0].id); await settle();
     const g3 = await cardOf(0); check(!g3.note && g3.btns.includes('永久授權'), 'taken away elsewhere: the card offers it again', g3);
+    // a phone: ▾ opened with a first-time line up, and a while before pressing: the menu is where it was (it slid down under the finger, onto the box, 2027-01-02)
+    if (view.w <= 720) {
+      await setBox(''); await on(sidOf('none')); await p.evaluate(() => { document.activeElement && document.activeElement.blur(); tipEnd(); tipAt = 0; localStorage.setItem('sb.tour', '1'); localStorage.setItem('sb.tips', 'on'); localStorage.setItem('sb.tipsSeen', JSON.stringify(TIPS.map((x) => x[0]).filter((x) => x !== 'at'))); });
+      await p.waitForSelector('.coach.dock:not([hidden])', { timeout: 6000 }); await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(450);   // (come up whole)
+      const at = () => p.evaluate(() => { const m = document.querySelector('.more-menu:not([hidden])'); return m && Math.round(m.getBoundingClientRect().top); }), m0 = await at(); await p.waitForTimeout(1600); const m1 = await at();
+      check(m0 !== null && m0 === m1, '▾ menu open with a line up: it stays where it is', [m0, m1]); await p.keyboard.press('Escape'); await p.evaluate(() => { if (moreOpen) document.querySelector('#deniedBar .more-btn').click(); tipEnd(); localStorage.setItem('sb.tips', 'off'); }); await p.waitForTimeout(200);
+    }
     // only this project; the page on another conversation meanwhile: there when you come back; 知道了: put away, still kept
     await setBox(''); await on(sidOf('none')); judge = () => new Promise((r) => { go = r; });
     await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(150); await p.click('.more-menu:not([hidden]) button:has-text("只在這個專案")'); await p.waitForTimeout(200);

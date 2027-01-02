@@ -2760,6 +2760,13 @@
   .first-top .tour-n { min-width: 0; } .tour-tip.small > :is(.tour-s, .first-ex) { display: none; }
   .tour-tip .tour-foot.one { grid-template-columns: minmax(0, 1fr); padding-top: var(--sp-1); } .tour-foot.one .tour-acts .btn[hidden] { display: none; }
   .tour-tip.coach { z-index: 55; transition: none; } .tour-tip.coach[hidden] { display: none; }
+  /* a phone: a strip in the page itself (over the ask box and what stands on it; on another page, over what it is about), with its own room - floating, it stood in the middle of what was being read (2027-01-02, his own phone) */
+  .tour-tip.coach.dock { position: static; z-index: auto; flex: none; width: auto; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3); row-gap: 2px; margin: 0 12px var(--sp-2); padding: var(--sp-2) var(--sp-3); max-height: none; overflow: visible; border-radius: var(--r-m); box-shadow: none; background: var(--tint); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .tour-tip.coach.dock[hidden] { display: none; } .scroll .tour-tip.coach.dock { margin: 0 0 var(--sp-3); } .tour-tip.coach.dock > :is(h3, p).tour-t, .tour-tip.coach.dock > p.tour-s { margin: 0; padding: 0; }
+  .tour-tip.coach.dock > :is(.tour-t, .tour-s) { grid-column: 1; } .tour-tip.coach.dock .tour-t { font-size: var(--fs-md); } .tour-tip.coach.dock .tour-s { font-size: var(--fs-sm); line-height: 1.5; }
+  .tour-tip.coach.dock .tour-acts { grid-column: 2; grid-row: 1 / span 2; display: block; margin: 0; padding: 0; } .tour-tip.coach.dock .tour-where { grid-column: 1 / -1; margin: 0; padding: 0; border: 0; } .tour-tip.coach.dock .tour-acts .btn { min-height: 44px; padding: 0 var(--sp-3); }
+  .tour-tip.coach.dock .tour-s .btn { display: inline; min-height: 0; margin: -10px 0; padding: 10px 6px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: inherit; text-decoration: underline; white-space: nowrap; }   /* 看更多: words at the end of the line, pressed over more than their own height */
+  .tip-on { outline: 2px solid var(--accent); outline-offset: 3px; } :where(.tip-on) { border-radius: var(--r-s); }   /* what the line is about */
   .tour-more[hidden] { display: none; } .tour-more > summary { width: fit-content; cursor: pointer; color: var(--accent); font-size: var(--fs-sm); list-style: none; } .tour-more > summary::-webkit-details-marker { display: none; } .tour-more > summary:hover { text-decoration: underline; }
   .tour-more > p { margin-top: var(--sp-2); font-size: var(--fs-sm); }
   .tour-absent { font-size: var(--fs-sm); color: var(--amber); } .tour-absent.wait { color: var(--dim); }
@@ -6102,13 +6109,39 @@ const TIPS = [
 const tipsOn = () => { try { return localStorage.getItem(TIPS_ON) !== 'off'; } catch (e) { return false; } };
 const tipsSeen = () => { try { return new Set(JSON.parse(localStorage.getItem(TIPS_SEEN) || '[]')); } catch (e) { return new Set(); } };
 const tipSaw = (id) => { try { const s = tipsSeen(); s.add(id); localStorage.setItem(TIPS_SEEN, JSON.stringify([...s])); } catch (e) {} };
-let tip = null, tipAt = 0;   // the one shown: { id, card, at }; when the last one went
-function tipEnd() { if (!tip) return; tip.card.remove(); tip = null; tipAt = Date.now(); }
-// beside what it is about, and not over the jump buttons (on a phone on its side there is no room for both: not said then)
+let tip = null, tipAt = 0;   // the one shown: { id, card, find, e, ticks }; when the last one went
+function tipEnd() { if (!tip) return; tipMark(null); if (tip.card.classList.contains('dock') && view !== 'chat') tipStill(tourVis(tip.e) ? tip.e : null, () => tip.card.remove()); else tip.card.remove(); tip = null; tipAt = Date.now(); }
+const tipMark = (e) => { for (const x of document.querySelectorAll('.tip-on')) if (x !== e) x.classList.remove('tip-on'); if (e) e.classList.add('tip-on'); };
+// on a phone: in the page itself, with its own room, so nothing that is being read is under it - in a conversation right over the
+// ask box and the bars that stand on it (they stay where they are as it comes and goes: under it, 永久授權 and its menu moved from under the finger, 2027-01-02), on another page right over what it is about. It never scrolls what is being read: only at the newest it stays at the
+// newest (and not even then when what it is about would not be whole: a question taller than the screen is read from its top).
+// false, and nothing changed: too little left to read, or it or what it is about would not be in sight - not said this time
+const TIP_ROOM = 100;
+function tipDock(card, e) {
+  const more = card.querySelector('.tour-acts .btn:not(.primary)'); card.classList.add('dock'); card.removeAttribute('style'); if (more) card.querySelector('.tour-s').append(more);
+  if (view !== 'chat') { const sc = e.closest('.scroll'), was = sc ? sc.scrollTop : 0; tipStill(e, () => { card.hidden = false; e.before(card); }); if (tipClear(card) && tipIn(e)) return true; tipStill(e, () => card.remove()); if (sc) sc.scrollTop = was; return false; }   // (put back to the number: Safari rounds, and tried again and again it would creep)
+  const foot = $('foot'), sc = $('scroll'), was = sc.scrollTop, k = VP.rectPerCss || 1, end = sc.scrollHeight - was - sc.clientHeight < 4, inside = sc.contains(e); card.hidden = false; ($('deniedBar') || foot).before(card);
+  if (end && !(inside && e.getBoundingClientRect().height / k > sc.clientHeight - 16)) sc.scrollTop = sc.scrollHeight;
+  if (sc.clientHeight >= TIP_ROOM && (!inside || tipNear(e))) return true;
+  card.remove(); sc.scrollTop = was; return false;
+}
+// on another page the strip is among what is read: put in or taken out further up, what is below it does not jump (Safari keeps no place of its own)
+function tipStill(e, run) {
+  const sc = e && e.closest('.scroll'); if (!sc || sc.scrollTop <= 0) return run();
+  const at = e.getBoundingClientRect().top, own = sc.style.overflowAnchor; sc.style.overflowAnchor = 'none'; run(); sc.scrollTop += (e.getBoundingClientRect().top - at) / (VP.rectPerCss || 1); sc.style.overflowAnchor = own;
+}
+// the card itself in sight from its first line to its last, and not where the small title comes up once the page is scrolled (it comes only after)
+const tipClear = (card) => { const sc = card.closest('.scroll'), head = sc && sc.scrollTop > 0 && document.querySelector('#main > .head'); const b = card.getBoundingClientRect(), low = document.elementFromPoint((b.left + 24) / VP.rectPerWin, (b.bottom - 6) / VP.rectPerWin); return tipIn(card) && !!low && card.contains(low) && !(head && b.top < head.getBoundingClientRect().bottom); };
+// any of it still in sight (it was whole when it was told: a tall one is read on down)
+const tipNear = (e) => { const b = e.getBoundingClientRect(), sc = e.closest('.scroll'), s = sc ? sc.getBoundingClientRect() : { top: 0, bottom: winH() }; return b.bottom > s.top + 8 && b.top < s.bottom - 8; };
+// beside what it is about, and not over the panel at the right (its edge is dragged) nor over the jump buttons (on a phone on its side there is no room for both: not said then)
 const tipPut = (card, e) => {
+  if (card.classList.contains('dock')) return card.isConnected;
   if (!coachPut(card, e)) return false; const a = card.getBoundingClientRect();
-  return ![...document.querySelectorAll('#main .jump .btn')].some((x) => { const b = x.getBoundingClientRect(); return tourVis(x) && getComputedStyle(x).visibility !== 'hidden' && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; });
+  return ![...document.querySelectorAll('#main .jump .btn, #peek, #peekGrip')].some((x) => { const b = x.getBoundingClientRect(); return tourVis(x) && getComputedStyle(x).visibility !== 'hidden' && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; });
 };
+// the panel at the right opened or made wider while one is up: out of its way at once, not at the next look
+const tipMakeWay = () => { if (tip && !tip.card.classList.contains('dock') && !tip.card.hidden && tourVis(tip.e) && !tipPut(tip.card, tip.e)) tipEnd(); };
 // whole on the screen, and nothing over it
 const tipIn = (e) => { if (!tourVis(e)) return false; const b = e.getBoundingClientRect(); if (b.top < 0 || b.top + Math.min(b.height, 120) > winH() || b.width < 2) return false; const at = document.elementFromPoint((b.left + b.width / 2) / VP.rectPerWin, (b.top + Math.min(b.height / 2, 60)) / VP.rectPerWin); return !!at && (e.contains(at) || at.contains(e)); };
 // the newest of them that is on the screen: a newer one scrolled past the edge does not keep an older one in front of you from being said. While a tip is up it stays by its own thing
@@ -6116,10 +6149,16 @@ const tipPick = (find, held) => { const all = find(); return held && all.include
 function tipTick() {
   if (tip) {
     const e = tip.e = tipPick(tip.find, tip.e); if (!tipsOn() || tour || first || !tourVis(e)) return tipEnd();   // gone by itself: said again next time, unless it was there long enough to read
-    tip.card.hidden = coachAside(); if (tip.card.hidden) return;
-    if (Date.now() - tip.at > 8000) tipSaw(tip.id);
+    const dock = tip.card.classList.contains('dock');
+    if (dock !== phoneWide()) { const s = tipsSeen(); s.delete(tip.id); try { localStorage.setItem(TIPS_SEEN, JSON.stringify([...s])); } catch (e) {} tipEnd(); tipAt = 0; return tipTick(); }   // (the window went from one width to the other: told again in the other shape, at once)
+    tipMark(e);
+    if (coachAside()) { if (!dock || (view === 'chat' && coachKeys())) tip.card.hidden = true; return; }   // (a strip is over nothing: under a menu it is left there, so nothing moves while you press; only the keyboard takes its room)
+    if (!dock) tip.card.hidden = false;
+    else if (tip.card.hidden || !tip.card.isConnected) { if (!tipNear(e) || !tipDock(tip.card, e)) return tipEnd(); }   // (back from a menu or the keyboard, or the page drew itself again and it was in it)
+    else if (view === 'chat' && $('scroll').clientHeight < TIP_ROOM) return tipEnd();
+    if (!document.hidden && tipClear(tip.card) && ++tip.ticks >= 7) tipSaw(tip.id);   // (about 8 seconds of it really in sight)
     const seen = tipsSeen(), more = TIPS.find((x) => TIP_NOW.includes(x[0]) && x[0] !== tip.id && !seen.has(x[0]) && tipPick(x[1]));
-    if (tipIn(e) && !(more && !TIP_NOW.includes(tip.id)) && tipPut(tip.card, e)) return;   // (scrolled away, no room left, or something is waiting for you: it gives its place up)
+    if ((dock ? tipNear(e) : tipIn(e)) && !(more && !TIP_NOW.includes(tip.id)) && tipPut(tip.card, e)) return;   // (scrolled away, no room left, or something is waiting for you: it gives its place up)
     tipEnd(); if (!more) return;
   }
   if (!tipsOn() || tour || first || document.hidden || coachAside()) return;
@@ -6133,12 +6172,12 @@ function tipTick() {
     ok.type = see.type = 'button'; acts.append(see, ok); card.append(el('h3', 'tour-t', title), el('p', 'tour-s', words), acts); if (!seen.size) card.insertBefore(el('p', 'tour-where', '不想看這種提示，到「新手導覽」關掉。'), acts);
     ok.addEventListener('click', () => { tipSaw(id); tipEnd(); });
     see.addEventListener('click', () => { tipSaw(id); tipEnd(); startTour(TOUR_CHAPTERS.findIndex((c) => c[0] === more[0]), more[1]); });
-    document.body.append(card); if (!tipPut(card, e)) { card.remove(); continue; }   // (it would be over what it is about)
-    if (hint) hint.remove(); tip = { id, card, find, e, at: Date.now() }; return;
+    if (phoneWide()) { if (!tipDock(card, e)) continue; } else { document.body.append(card); if (!tipPut(card, e)) { card.remove(); continue; } }   // (it would be over what it is about)
+    if (hint) hint.remove(); tip = { id, card, find, e, ticks: 0 }; tipMark(e); return;
   }
 }
 setInterval(() => { const h = !tip && document.querySelector('.tour-hint'); if (h) h.style.display = 'none'; try { tipTick(); } finally { if (h) h.style.display = ''; } }, 1200);   // (the line said after 略過導覽 may stand over the very card that waits for you: looked at without it)
-addEventListener('scroll', (e) => { if (tip && e.target !== tip.card) { if (tourVis(tip.e) && (coachOff(tip.e) || !tipPut(tip.card, tip.e))) tip.card.hidden = true; } }, true);
+addEventListener('scroll', (e) => { if (tip && e.target !== tip.card && !tip.card.classList.contains('dock')) { if (tourVis(tip.e) && (coachOff(tip.e) || !tipPut(tip.card, tip.e))) tip.card.hidden = true; } }, true);
 // a chapter, from its first step or the one named
 function startTour(seg0, at) {
   if (tour) tour.end(true);
@@ -14350,6 +14389,7 @@ function mentions(ta, host, self) {
   const hide = () => { pop.hidden = true; ta.removeAttribute('aria-activedescendant'); ta.removeAttribute('aria-controls'); };
   const pick = (s) => {
     const m = mentionAt(ta.value, ta.selectionStart); hide(); if (!m) return;
+    tipSaw('at'); if (tip && tip.id === 'at') tipEnd();
     const put = '@' + (mentionTitle(s) || '對話') + '（' + mentionName(s) + '） ', end = ta.selectionStart;
     ta.focus(); ta.setSelectionRange(m.at, end);
     let typed = false; try { typed = document.execCommand('insertText', false, put); } catch (e) {}   // (as typing is, so Ctrl+Z takes it back)
@@ -17243,9 +17283,9 @@ function setPeekWidth(px, remember) {
     setPeekWidth(peek.offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
   });
   // A window made narrower must not leave the preview wider than the screen.
-  window.addEventListener('resize', () => { if (peek.style.width) setPeekWidth(parseFloat(peek.style.width), false); });
+  window.addEventListener('resize', () => { if (peek.style.width) setPeekWidth(parseFloat(peek.style.width), false); tipMakeWay(); });   // (a panel of a set width goes along with the window's edge, its size the same)
   // its width, for the room the conversation leaves it (CSS --peek-w)
-  try { new ResizeObserver(() => document.documentElement.style.setProperty('--peek-w', (peek.hidden ? 0 : peek.offsetWidth) + 'px')).observe(peek); } catch (e) {}
+  try { new ResizeObserver(() => { document.documentElement.style.setProperty('--peek-w', (peek.hidden ? 0 : peek.offsetWidth) + 'px'); tipMakeWay(); }).observe(peek); } catch (e) {}
 })();
 
 $('peekClose').addEventListener('click', closePeek);
