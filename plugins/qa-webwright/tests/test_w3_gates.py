@@ -460,6 +460,32 @@ def test_command_allow_values(tmp_path):
     assert tag == "DENY" and "沒有帶值" in msg, msg
 
 
+def test_allow_hosts_local_url_assignment(tmp_path):
+    # 括號判不準時，「環境變數設成字面本機網址」這種句子先拿掉再判：有寫沒寫結果一樣；其餘網址照舊擋
+    root = mk_project(tmp_path, {"command_guards": [{
+        "name": "remote-host", "when_regex": "[\\s\\S]", "allow_hosts": {"hosts": ["api.example.test"]}}]})
+    ports = "\nGet-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8098,8099 } | ForEach-Object { \"$($_.LocalPort) pid $($_.OwningProcess)\" }"
+    tag = lambda c: verdict(_cmd(root, c, tool="PowerShell"))[0]  # noqa: E731
+    local = ("$env:VITE_API_URL='http://localhost:8099/'", "$env:U='http://localhost:8099/docs/curl'", "$env:U = \"https://[::1]:8099/a?b=c\";",
+             "$env:ASPNETCORE_URLS='http://localhost:8099;http://127.0.0.1:1'", "$env:A='http://localhost:1'; $env:B='http://localhost:2'")
+    for c in local:
+        assert tag(c + ports) == "SILENT", c
+    for c in ("$env:U='https://prod.example.com/'", '$env:U="https://$h/"', '$env:U="${scheme}://$apiHost/"',
+              '$env:U="${scheme}://prod.example.test/"', "$env:U='http://localhost@prod.example.com/'",
+              "$env:U='http://localhost.example.com/'", "$env:U='http://localhost:$p@prod.example.com/'",
+              "$env:U='http://localhost:1;https://prod.example.com/'", "$env:U='http://localhost:1/' + $x + '://prod'"):
+        assert tag(c + ports) == "DENY", c
+    for c in ("iwr $u", "curl $u", "irm $env:U", "http GET $u", "python -c \"requests.get('https://prod.example.com')\"",
+              "python -c 'import requests; requests.get(u)'", "Invoke-Expression $u", "Get-Process -Cn prod", "python a.py",
+              "http GET $env:VITE_API_URL", "$env:VITE_API_URL = Get-Content a.txt; http GET $env:VITE_API_URL"):
+        with_local, without = tag(local[0] + ports + "; " + c), tag(ports + "; " + c)
+        assert with_local == without, (c, with_local, without)
+    # 一般變數之後可能改值，不拿掉、照舊擋
+    assert tag("$u='http://localhost:1/'" + ports + "; $u = Get-Content a.txt; http GET $u") == "DENY"
+    for c in ("iwr $u", "curl $u", "irm $env:U", "python -c \"requests.get('https://prod.example.com')\""):
+        assert tag(local[0] + ports + "; " + c) == "DENY", c
+
+
 def test_command_allow_hosts(tmp_path):
     root = mk_project(tmp_path, {"command_guards": [{
         "name": "remote-host", "when_regex": "\\b(?:curl|wget|ssh|Invoke-WebRequest)\\b",

@@ -259,6 +259,12 @@ const SH = /^(?:bash|sh|zsh|dash|ksh)$/;
 const DYN = '\u0000dyn';
 const COMBO_CAP = 32;
 
+// 把環境變數設成字面本機網址的整句（$env:VITE_API_URL='https://localhost:8099/'，值可用分號並列多個）：不帶來任何連線對象，
+// PowerShell 括號判不準時先拿掉這種句子，剩下的照原規則判——結果跟沒寫這一句一樣，不必去認後面的指令會不會連線。
+// 只認 $env:，不認一般變數：下面代入變數時會用到 $u 的字面值，$u 之後改成別的值就不再等同沒寫；$env: 不參與代入
+const LOCAL_URL = 'https?:\\/\\/(?:localhost|127(?:\\.\\d{1,3}){3}|\\[::1\\]|0\\.0\\.0\\.0)(?::\\d+)?(?:[/?#][\\w\\-./?#=&%~+:]*)?';
+const LOCAL_ASSIGN = new RegExp('(^|[;\\n])[ \\t]*\\$env:\\w+[ \\t]*=[ \\t]*([\'"])' + LOCAL_URL + '(?:;' + LOCAL_URL + ')*\\2[ \\t]*(?=[;\\r\\n]|$)', 'gi');
+
 // 收集 { raw, write, via }。parentVars：外層傳進來的候選值表（變數名 → Set，DYN＝算不出）
 // inXargs：這段文字是 xargs 執行的指令（或其包裝層裡的內容）——參數會從標準輸入補上，目標不全在命令列上
 function walk(text, mode, out, depth, parentVars, inXargs) {
@@ -276,7 +282,7 @@ function walk(text, mode, out, depth, parentVars, inXargs) {
   body = body.replace(/@(["'])[ \t]*\r?\n([\s\S]*?)\r?\n\1@/g, (m0, _q, hs) => { hereStrings.push(hs); return " '__HERESTRING__' "; });
   const { cmds, subs, uncertain } = shellLib.tokenize(body, mode === 'cmd' ? 'cmd' : mode);
   // PowerShell 引數括號判不準（斷詞器標記）而這段有網路指令或網址：目標可能被切丟，記一筆無法判斷（失敗即擋）
-  if (uncertain && /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|ssh|scp|xh)\b|:\/\//i.test(body)) out.push({ raw: '?', write: false, via: 'ps-bracket' });
+  if (uncertain && /\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|ssh|scp|xh)\b|:\/\//i.test(body.replace(LOCAL_ASSIGN, '$1'))) out.push({ raw: '?', write: false, via: 'ps-bracket' });
   // 同一條指令裡的字面變數指派（B=https://host; curl "$B/x"、$b = 'https://host'）：值是字面就代入，含變數的不代
   // （2026-11-13 重放：三次測試站寫入全是這個寫法，不代入就整批放行）
   // 候選值＝這一層所有指派的值，不分在使用點前後：迴圈本體、函式本體、重複的命令替換會在後段指派之後再執行

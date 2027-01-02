@@ -2,6 +2,10 @@
 
 本檔記錄 qa-webwright 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.13.1] - 2027-01-02
+### Fixed
+- 遠端主機守門：PowerShell 指令只是把環境變數設成本機網址（例：`$env:VITE_API_URL='https://localhost:8099/'` 加一行列連接埠）時，不再因為括號判不準就擋。這種句子先拿掉，剩下的照原規則判，跟沒寫這一句結果一樣；別的主機、變數組的網址、後面有連線工具照舊擋
+
 ## [0.13.0] - 2026-12-24
 ### Changed
 - 新增產品碼守門 guard-product-test-attr：在產品碼新增 data-testid、data-qa、data-cy、data-e2e 這類測試專用屬性，寫檔當下（Write／Edit／MultiEdit）就擋，提交時（流程腳本提交前看 staged、提交後看這次實際改了什麼）再查一次；主對話、實作代理與 QA 代理都管。有參數檔就啟動、不必另外設定，product_test_attr.enabled=false 才關閉。既有屬性照留、改值、移除都放行。規則文件拿掉「專案本來就有這慣例就可以加」的例外，QA 代理指示補上不改產品碼配合測試
