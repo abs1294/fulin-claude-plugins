@@ -89,32 +89,26 @@ test('only a body signed with the channel secret, and only your messages', async
   assert.ok(!r.boardCalls.some((c) => c.startsWith('STREAM') && c.includes('s3')), 'a terminal session has no board stream');
 });
 
-test('a change waits for your yes, shown in the program\'s own words; no and anything else drop it', async () => {
+test('what you tell it to do is done at once, not asked about; said in the program\'s own words what was handed out', async () => {
   const r = rig([
     { reply: '我請 Ebilling 那個先列出要改的地方', action: { type: 'send', n: 1, text: '把費率表要改的地方列出來，先不要改' } },
     { reply: '好', action: { type: 'stop', n: 1 } },
     { reply: '換一件事', action: null },
   ]);
   await hook(r, body(ev('叫 ebilling 列出要改的')));
-  assert.match(r.said()[0], /要我這樣做嗎？\n送給 「Ebilling 費率表」（Ebilling）：\n把費率表要改的地方列出來，先不要改/);
-  assert.ok(!r.boardCalls.some((c) => c.startsWith('POST /api/send')), 'not sent yet');
-  await hook(r, body(ev('好')));
   assert.ok(r.boardCalls.includes('POST /api/send {"sessionId":"s1","text":"把費率表要改的地方列出來，先不要改","by":"line"}'));
-  assert.strictEqual(r.said()[1], '已送出，做完會告訴你。');
-  assert.strictEqual(r.prompts.length, 1, 'the yes was decided without the model');
-  // no
+  assert.strictEqual(r.said()[0], '我請 Ebilling 那個先列出要改的地方\n已交代「Ebilling 費率表」：把費率表要改的地方列出來，先不要改\n做完會告訴你。');
+  assert.strictEqual(r.sec.state.pending, null, 'nothing waits for a yes');
   await hook(r, body(ev('停掉 ebilling')));
-  await hook(r, body(ev('不要')));
-  assert.ok(!r.boardCalls.some((c) => c.startsWith('POST /api/stop')));
-  assert.match(r.said()[3], /取消了/);
-  // a yes with nothing waiting is just a message for the model
+  assert.ok(r.boardCalls.includes('POST /api/stop {"sessionId":"s1"}'));
+  // a yes with nothing waiting is just a message for the model; what was done is not done again
   await hook(r, body(ev('好')));
-  assert.strictEqual(r.prompts.length, 3);
+  assert.strictEqual(r.prompts.length, 3); assert.strictEqual(r.boardCalls.filter((c) => /^POST \/api\/(send|stop)/.test(c)).length, 2);
   // the history of the exchange is kept on disk for the next question
-  assert.ok(r.sec.history().length >= 8 && fs.existsSync(path.join(path.dirname(r.stateFile), 'secretary-talk.jsonl')));
+  assert.ok(r.sec.history().length >= 6 && fs.existsSync(path.join(path.dirname(r.stateFile), 'secretary-talk.jsonl')));
 });
 
-test('what cannot be done is said, not offered: a terminal session, an unknown folder, a question form, an old yes', async () => {
+test('what cannot be done is said, not offered: a terminal session, an unknown folder, a question form; a new one says where it is', async () => {
   const r = rig([
     { reply: '', action: { type: 'send', n: 3, text: 'x' } },
     { reply: '', action: { type: 'new', folder: 'C:\\Windows', text: 'x' } },
@@ -128,10 +122,8 @@ test('what cannot be done is said, not offered: a terminal session, an unknown f
   assert.match(s[2], /找不到那個等你核准的請求/);
   assert.strictEqual(r.sec.state.pending, null);
   await hook(r, body(ev('d')));
-  assert.match(r.said()[3], /在「C:\\work\\KMS」開新對話，交代：\n整理 SIT 結果/, 'the folder as the board has it');
-  r.sec.state.pending.at -= 11 * 60000;   // ten minutes went by
-  await hook(r, body(ev('好')));
-  assert.ok(!r.boardCalls.some((c) => c.startsWith('POST /api/new')), 'a yes after the change expired does nothing');
+  assert.strictEqual(r.said()[3], '開在 KMS\n已在「KMS」開新對話交代：整理 SIT 結果\n做完會告訴你。');
+  assert.ok(r.boardCalls.includes('POST /api/new {"cwd":"C:\\\\work\\\\KMS","by":"line"}'), 'the folder as the board has it');
 });
 
 test('approve a waiting request; read a conversation before answering', async () => {
@@ -191,7 +183,7 @@ test('a conversation keeps its number when the list order changes', async () => 
   const sessions = (await r.sec.board('GET', '/api/sessions')).json.sessions; sessions[1].activeAt = 9999;
   await hook(r, body(ev('停掉 #1')));
   assert.ok(r.prompts[1].indexOf('#2 「KMS') < r.prompts[1].indexOf('#1 「Ebilling'), 'KMS listed first');
-  assert.match(r.said()[1], /停止 「Ebilling 費率表」/);
+  assert.match(r.said()[1], /已停止「Ebilling 費率表」/);
 });
 
 test('no user id yet: only the claim code, before it expires, binds its sender; then only that person is answered', async () => {
@@ -300,28 +292,24 @@ test('a picture and words sent together: the answer says it, no separate "got it
   assert.strictEqual(r.imagesAsked[0].length, 1);
 });
 
-test('pictures handed on to a conversation only with your yes, and then not handed again', async () => {
+test('pictures handed on to a conversation, and then not handed again', async () => {
   const r = rig([{ reply: '我把截圖交給 #1', action: { type: 'send', n: 1, text: '看這張截圖，修掉錯誤', images: true } }], { fetchImage: fetchOk() });
   await hook(r, body(pic(), ev('這張給 #1 看')));
   await settle();
-  assert.match(r.said()[0], /送給 「Ebilling 費率表」（Ebilling）：\n看這張截圖，修掉錯誤\n（附上你傳的 1 張圖）/);
-  assert.ok(!r.boardCalls.some((c) => c.startsWith('POST /api/send')), 'nothing sent before your yes');
-  await hook(r, body(ev('好')));
   const s = r.boardCalls.find((c) => c.startsWith('POST /api/send'));
   const b = JSON.parse(s.slice('POST /api/send '.length));
   assert.deepStrictEqual(b, { sessionId: 's1', text: '看這張截圖，修掉錯誤', by: 'line', images: [{ mime: 'image/png', data: PNG.toString('base64') }] });
-  assert.strictEqual(r.said()[1], '已送出（含 1 張圖），做完會告訴你。');
+  assert.strictEqual(r.said()[0], '我把截圖交給 #1\n已交代「Ebilling 費率表」（含 1 張圖）：看這張截圖，修掉錯誤\n做完會告訴你。');
   assert.deepStrictEqual(r.sec.state.images, [], 'handed on: not handed again');
   // a new conversation with the pictures too
   const r2 = rig([{ reply: '開新的', action: { type: 'new', folder: 'C:\\work\\KMS', text: '照圖改', images: true } }], { fetchImage: fetchOk() });
   await hook(r2, body(pic(), ev('開個新的照圖改'))); await settle();
-  await hook(r2, body(ev('好')));
   const s2 = r2.boardCalls.find((c) => c.startsWith('POST /api/send'));
   assert.strictEqual(JSON.parse(s2.slice('POST /api/send '.length)).images.length, 1);
-  assert.strictEqual(r2.said()[1], '已開新對話並交代了（含 1 張圖），做完會告訴你。');
+  assert.strictEqual(r2.said()[0], '開新的\n已在「KMS」開新對話交代（含 1 張圖）：照圖改\n做完會告訴你。');
 });
 
-test('pictures: none to hand on, too old, gone by the yes - said, nothing sent without them', async () => {
+test('pictures: none to hand on, too old, gone by then - said, nothing sent without them', async () => {
   const r = rig([{ reply: '轉過去', action: { type: 'send', n: 1, text: 'x', images: true } }]);
   await hook(r, body(ev('把圖給 #1')));
   assert.match(r.said()[0], /沒辦法做：要附的圖已經過了 30 分鐘或不在了/);
@@ -332,12 +320,11 @@ test('pictures: none to hand on, too old, gone by the yes - said, nothing sent w
   t += L.IMAGE_MS + 1;
   await hook(r2, body(ev('剛剛那張呢')));
   assert.deepStrictEqual(r2.imagesAsked[0], []);
-  // the file removed between the plan and your yes: not sent
+  // the file gone meanwhile: not sent
   const r3 = rig([{ reply: 'b', action: { type: 'send', n: 1, text: 'y', images: true } }], { fetchImage: fetchOk() });
+  const ask3 = r3.sec.ask; r3.sec.ask = async (...a) => { for (const f of fs.readdirSync(r3.imageDir)) fs.unlinkSync(path.join(r3.imageDir, f)); return ask3(...a); };
   await hook(r3, body(pic(), ev('給 #1'))); await settle();
-  for (const f of fs.readdirSync(r3.imageDir)) fs.unlinkSync(path.join(r3.imageDir, f));
-  await hook(r3, body(ev('好')));
-  assert.match(r3.said()[1], /沒送出：附的圖不見了/);
+  assert.match(r3.said()[0], /沒辦法做：要附的圖已經過了 30 分鐘或不在了/);
   assert.ok(!r3.boardCalls.some((c) => c.startsWith('POST /api/send')));
 });
 
@@ -424,12 +411,10 @@ test('what is handed out is told when it is done: waiting (a no refuses), finish
   const now = { t: Date.now() }; r.sec.now = () => now.t;
   await hook(r, body(ev('幫我找星河卡的簡報')));
   assert.match(r.prompts[0], /可以開對話的資料夾：\n・C:\\work（工作區根目錄）\n・C:\\work\\Ebilling 做過：Ebilling 費率表/);
-  assert.match(r.said()[0], /在「C:\\work」開新對話（跨專案的搜尋），交代：/);
-  await hook(r, body(ev('好')));
-  assert.match(r.said()[1], /做完會告訴你/);
+  assert.match(r.said()[0], /已在「work」開新對話交代：找星河卡簡報\n做完會告訴你/);
   assert.ok(r.boardCalls.includes('POST /api/new {"cwd":"C:\\\\work","by":"line"}'));
   const s = { sessionId: 'n1', title: '找星河卡簡報', cwd: 'C:\\work', status: 'busy', owner: 'board', programHidden: true, secretary: true }; r.sessions.push(s);
-  await r.sec.follow(); assert.strictEqual(r.said().length, 2, 'working: nothing to say');
+  await r.sec.follow(); r.said = ((f) => () => [''].concat(f()))(r.said); assert.strictEqual(r.said().length, 2, 'working: nothing to say');
   now.t += 46 * 60000; await r.sec.follow(); await r.sec.follow(); assert.match(r.said()[2], /還在做，已經 46 分鐘/); assert.strictEqual(r.said().length, 3, 'said once');
   s.status = 'waiting'; st.events = [{ type: 'permission', requestId: 'q1', tool: 'Bash', text: 'del x' }];
   await r.sec.follow(); await r.sec.follow(); assert.match(r.said()[3], /在等你核准：\nBash del x/); assert.strictEqual(r.said().length, 4);
@@ -447,6 +432,86 @@ test('what is handed out is told when it is done: waiting (a no refuses), finish
   // taken off the board before it was done; the model silent: its own words
   r.sec.watch('gone', '另一件', 'x'); now.t += 40000; await r.sec.follow(); assert.match(r.said()[6], /另一件」這個對話被結束或關掉了/);
   r.sec.watch('n1', '再問', 'x'); now.t += 40000; await r.sec.follow(); assert.match(r.said()[7], /回覆你：\n在 C:\\x\\a\.pptx/);
+});
+
+test('several things handed to one conversation: each answer comes back; three days: said before it is let go', async () => {
+  const items = [], r = rig(['一好了', '二好了', '三好了'], { board: (m, p) => (p.startsWith('/api/messages') && p.includes('n1') ? { status: 200, json: { items, waiting } } : null) }), now = { t: Date.now() }; let waiting = []; r.sec.now = () => now.t;
+  const s = { sessionId: 'n1', title: '報表', cwd: 'C:\\w', status: 'busy', owner: 'board' }; r.sessions.push(s);
+  r.sec.watch('n1', '報表', '做第一件事'); r.sec.watch('n1', '報表', '做第二件事'); r.sec.watch('n1', '報表', '做第二件事'); await r.sec.follow();
+  // the first done, the second still in its queue: only the first is told
+  items.push({ role: 'user', text: '做第一件事' }, { role: 'assistant', text: '第一件做完' }); waiting = [{ text: '做第二件事', at: 1 }]; s.status = 'idle'; await r.sec.follow();
+  assert.deepStrictEqual(r.said(), ['「報表」回覆你：\n一好了\n（回「詳細」看全文）']);
+  waiting = []; s.status = 'busy'; await r.sec.follow(); items.push({ role: 'user', text: '做第二件事' }, { role: 'assistant', text: '第二件做完' }); s.status = 'idle'; await r.sec.follow(); await r.sec.follow();
+  assert.strictEqual(r.said().length, 2); assert.match(r.said()[1], /二好了/);
+  // both taken in one turn: told once
+  r.sec.watch('n1', '報表', '做第三件事'); r.sec.watch('n1', '報表', '做第四件事'); s.status = 'busy'; await r.sec.follow();
+  items.push({ role: 'user', text: '做第三件事' }, { role: 'user', text: '做第四件事', mid: true }, { role: 'assistant', text: '三四都做完' }); s.status = 'idle'; await r.sec.follow(); await r.sec.follow(); assert.strictEqual(r.said().length, 3); assert.ok(!r.sec.state.jobs.some((j) => j.open));
+  // the same words as an answer, in two turns: two answers
+  r.sec.watch('n1', '報表', '做第五件事'); r.sec.watch('n1', '報表', '做第六件事'); s.status = 'busy'; await r.sec.follow(); const k0 = r.said().length;
+  items.push({ role: 'user', text: '做第五件事' }, { role: 'assistant', text: '完成', id: 'e5' }, { role: 'user', text: '做第六件事' }, { role: 'assistant', text: '完成', id: 'e6' }); s.status = 'idle'; await r.sec.follow(); assert.strictEqual(r.said().length, k0 + 2); r.said().splice(k0);
+  // stopped with it in the queue: it never got there, and that is said; one of the same words left from before is not it
+  const long = '做第七件事'; r.sec.watch('n1', '報表', long); now.t += 30000; waiting = [{ text: require('../lib/secmark').put(long), at: now.t - 30000, unsent: true }]; await r.sec.follow(); await r.sec.follow();
+  const un = r.said().slice(k0 + 2); assert.strictEqual(un.length, 1); assert.match(un[0], /「報表」沒有收到這件：做第七件事\n.*再送一次就跟我說/);
+  r.sec.watch('n1', '報表', '做第八件事'); now.t += 30000; waiting = [{ text: '做第八件事', at: now.t - 7200000, unsent: true }]; items.push({ role: 'user', text: '做第八件事' }, { role: 'assistant', text: '八好了', id: 'e8' }); await r.sec.follow(); assert.match(r.said().pop(), /八好了/); waiting = [];
+  // answered, LINE not taking it for three days: the answer then, not 「還沒等到」
+  const real = r.sec.line; r.sec.line = async () => ({ status: 429, json: {} }); r.sec.watch('n1', '報表', '做第九件事'); now.t += 30000; items.push({ role: 'user', text: '做第九件事' }, { role: 'assistant', text: '九好了', id: 'e9' }); await r.sec.follow();
+  now.t += 3 * 86400000 + 1; r.sec.line = real; await r.sec.follow(); assert.strictEqual(r.said().pop(), '「報表」回覆你：\n九好了');
+  // not written down (the disk): looked after all the same
+  const save = r.sec.save; r.sec.save = () => false; r.sec.watch('n1', '報表', '沒存到'); r.sec.save = save; assert.ok(r.sec.state.jobs.some((j) => j.open && j.text === '沒存到')); const said0 = r.said().length; r.sec.state.jobs = [];
+  // more than it keeps of what is done: what is not told yet is all there
+  for (let i = 0; i < 30; i++) r.sec.watch('x' + i, 't', 'x'); assert.strictEqual(r.sec.state.jobs.filter((j) => j.open).length, 30); r.sec.state.jobs = [];
+  s.status = 'busy'; r.sec.watch('n1', '報表', '很久的事'); now.t += 3 * 86400000 + 1; await r.sec.follow(); await r.sec.follow(); assert.strictEqual(r.said().length, said0 + 1); assert.match(r.said()[said0], /「報表」交代三天了，還沒等到它做完，我先不盯了/);
+});
+
+test('each thing handed out is its own: alike at the start, both failed, answered while the next one runs, closed', async () => {
+  let items = [], waiting = []; const r = rig([], { board: (m, p) => (p.startsWith('/api/messages') ? { status: 200, json: { items, waiting } } : null) }), now = { t: Date.now() }; r.sec.now = () => now.t; r.sec.ask = async () => ({ ok: false });
+  const s = { sessionId: 'n1', title: '報表', cwd: 'C:\\w', status: 'idle', owner: 'board' }, u = (text) => ({ role: 'user', text }), a = (text, id) => ({ role: 'assistant', text, id }), from = (n) => r.said().slice(n); r.sessions.push(s);
+  // the same first 200 characters; and the second, never taken in, begins with all of the first
+  const long = '同樣的開頭'.repeat(50); r.sec.watch('n1', '報表', long + '甲'); r.sec.watch('n1', '報表', long + '乙'); assert.strictEqual(r.sec.state.jobs.length, 2); now.t += 30000;
+  items = [u(long + '甲'), a('甲好了', '1'), u(long + '乙'), a('乙好了', '2')]; await r.sec.follow(); assert.deepStrictEqual(r.said().map((x) => /(.)好了/.exec(x)[1]), ['甲', '乙']);
+  let n = r.said().length; r.sec.watch('n1', '報表', '更新數字'); r.sec.watch('n1', '報表', '更新數字和圖表'); now.t += 30000; items = [u('更新數字'), a('數字好了', '3')]; waiting = [{ text: '更新數字和圖表', at: now.t - 30000, unsent: true }]; await r.sec.follow();
+  assert.match(from(n)[0], /數字好了/); assert.match(from(n)[1], /沒有收到這件：更新數字和圖表/); assert.strictEqual(from(n).length, 2); waiting = [];
+  // both failed with no answer: each is said
+  n = r.said().length; r.sec.watch('n1', '報表', '丙事'); r.sec.watch('n1', '報表', '丁事'); now.t += 30000; items = [u('丙事'), { role: 'error', text: 'x' }, u('丁事'), { role: 'error', text: 'y' }]; await r.sec.follow(); assert.strictEqual(from(n).filter((x) => /沒有留下回覆/.test(x)).length, 2);
+  // answered, LINE down; the next one runs: the answer goes as soon as LINE is back
+  n = r.said().length; const real = r.sec.line; r.sec.line = async () => ({ status: 429, json: {} }); r.sec.watch('n1', '報表', '戊事'); now.t += 30000; items = [u('戊事'), a('戊好了', '5')]; await r.sec.follow();
+  r.sec.line = real; now.t += 6 * 60000; s.status = 'busy'; r.sec.watch('n1', '報表', '己事'); await r.sec.follow(); assert.match(from(n)[0], /戊好了/); assert.strictEqual(from(n).length, 1);
+  // the board off for four days: what was done meanwhile is told, not let go of
+  n = r.said().length; s.status = 'idle'; items = [u('己事'), a('己好了', '6')]; now.t += 4 * 86400000; await r.sec.follow(); assert.match(from(n)[0], /己好了/); assert.strictEqual(from(n).length, 1);
+  // words apart by a space only are two; answered while the next one runs already: told then
+  n = r.said().length; r.sec.watch('n1', '報表', '搜尋 foo bar'); r.sec.watch('n1', '報表', '搜尋 foobar'); assert.strictEqual(r.sec.state.jobs.filter((j) => j.open).length, 2); now.t += 30000; s.status = 'busy'; items = [u('搜尋 foo bar'), a('甲找到了', 'f1'), u('搜尋 foobar')]; await r.sec.follow(); assert.match(from(n)[0], /甲找到了/); assert.strictEqual(from(n).length, 1);
+  items.push(a('乙找到了', 'f2')); s.status = 'idle'; await r.sec.follow(); assert.match(from(n)[1], /乙找到了/);
+  // much done since: on the page before; not there at all, by when: it did not get there - never another's answer for it
+  n = r.said().length; r.sec.watch('n1', '報表', '很前面的事'); now.t += 30000; const b1 = r.sec.board, page = (json) => ({ status: 200, json });
+  r.sec.board = async (m, p, x) => (!p.startsWith('/api/messages') ? b1(m, p, x) : /before=50/.test(p) ? page({ items: [u('很前面的事'), a('前面好了', 'p1')], more: false, from: 0 }) : page({ items: [u('你自己說的'), a('別的', 'p2')], more: true, from: 50 })); await r.sec.follow(); assert.match(from(n)[0], /前面好了/);
+  r.sec.watch('n1', '報表', '沒到的事'); now.t += 30000; r.sec.board = async (m, p, x) => (p.startsWith('/api/messages') ? page({ items: [Object.assign(u('早先的'), { ts: now.t - 7200000 }), a('早先的答', 'p3')] }) : b1(m, p, x)); await r.sec.follow(); assert.strictEqual(from(n).length, 1); now.t += 11 * 60000; await r.sec.follow(); assert.match(from(n)[1], /沒有收到這件：沒到的事/); r.sec.board = b1;
+  // answered, and you went on in it yourself - at work, or waiting for you: told then, not when it is done
+  for (const st of ['busy', 'waiting']) { n = r.said().length; r.sec.watch('n1', '報表', '你插手前的事' + st); now.t += 30000; s.status = st; items = [u('你插手前的事' + st), a('先答完了' + st, 'w' + st), u('我自己打的')]; await r.sec.follow(); assert.strictEqual(from(n).length, 1); assert.match(from(n)[0], /先答完了/); } s.status = 'idle';
+  // the same words as two hours ago, not written down yet: the old answer is not this one's, at work, waiting or at rest
+  for (const st of ['busy', 'waiting', 'idle']) { n = r.said().length; r.sec.watch('n1', '報表', '繼續'); now.t += 30000; s.status = st; const old = now.t - 7200000; items = [Object.assign(u('繼續'), { ts: old }), Object.assign(a('兩小時前的答', 'o' + st), { ts: old + 1 }), Object.assign(u('別的'), { ts: old + 2 }), Object.assign(a('別的答', 'oo' + st), { ts: old + 3 })];
+    await r.sec.follow(); assert.strictEqual(from(n).length, 0, st); s.status = 'idle'; items.push(Object.assign(u('繼續'), { ts: now.t }), Object.assign(a('這次的答', 'x' + st), { ts: now.t + 1 })); await r.sec.follow(); assert.match(from(n)[0], /這次的答/); assert.strictEqual(from(n).length, 1); }
+  // nothing in it yet: waited for, not taken as no answer
+  n = r.said().length; r.sec.watch('n1', '報表', '剛開的'); now.t += 30000; items = []; await r.sec.follow(); assert.strictEqual(from(n).length, 0); items = [u('剛開的'), a('開好了', 'n1')]; await r.sec.follow(); assert.match(from(n)[0], /開好了/);
+  // a command not written down at all (/rename): what it printed, never the answer to what you asked next; nothing printed: said so
+  for (const st of ['busy', 'idle']) { n = r.said().length; r.sec.watch('n1', '報表', '/rename 月報' + st); now.t += 30000; s.status = st; items = [Object.assign(u('早先的'), { ts: now.t - 7200000 }), a('早先的答', 'rp'), Object.assign({ id: 'ro' + st, role: 'cmdout', text: 'Session renamed to: 月報' + st }, { ts: now.t - 29000 }), Object.assign(u('我自己問的'), { ts: now.t - 20000 }), a('給你的答', 'rq' + st)]; await r.sec.follow(); assert.match(from(n)[0], new RegExp('renamed to: 月報' + st)); assert.strictEqual(from(n).length, 1); } s.status = 'idle';
+  n = r.said().length; r.sec.watch('n1', '報表', '/rename 季報'); now.t += 30000; items = [Object.assign(u('早先的'), { ts: now.t - 7200000 }), a('早先的答', 'rp'), Object.assign(u('/model opus'), { ts: now.t - 25000 }), Object.assign({ id: 'rm', role: 'cmdout', text: '換了模型' }, { ts: now.t - 25000 }), Object.assign(u('我自己問的'), { ts: now.t - 20000 }), a('給你的答', 'rz')]; await r.sec.follow(); assert.strictEqual(from(n).length, 0); now.t += 11 * 60000; await r.sec.follow(); assert.match(from(n)[0], /那個指令沒有留下回覆：\/rename 季報/); assert.strictEqual(from(n).length, 1);
+  // two of them, read in one look, right after what another command printed: each has its own
+  n = r.said().length; const o = (id, text, ms) => ({ id, role: 'cmdout', text, ts: now.t - ms }); r.sec.watch('n1', '報表', '/rename 甲名初稿'); now.t += 1000; r.sec.watch('n1', '報表', '/rename 甲名…'); now.t += 30000;
+  items = [Object.assign(u('/model opus'), { ts: now.t - 7200000 }), o('m0', '換了模型', 7200000), o('ra', 'Session renamed to: 甲名初稿', 30500), o('rb', 'Session renamed to: 甲名…', 29500)]; await r.sec.follow(); assert.strictEqual(from(n).length, 2); assert.match(from(n)[0], /甲名初稿/); assert.match(from(n)[1], /甲名…/);
+  // a long name, and none given (it names itself)
+  for (const [say, to] of [['/rename ' + '長'.repeat(300), '長'.repeat(300)], ['/rename', 'auto-name']]) { n = r.said().length; r.sec.watch('n1', '報表', say); now.t += 30000; items = [o('rl' + to.length, 'Session renamed to: ' + to, 29000)]; await r.sec.follow(); assert.strictEqual(from(n).length, 1); assert.match(from(n)[0], /renamed to/); }
+  // one command twice, each with words of its own, written down by its full name: each its own answer
+  n = r.said().length; r.sec.watch('n1', '報表', '/pack 一'); now.t += 1000; r.sec.watch('n1', '報表', '/pack 二'); now.t += 30000; items = [Object.assign(u('/tools:pack 一'), { ts: now.t - 30500 }), a('一包好了', 'p1'), Object.assign(u('/tools:pack 二'), { ts: now.t - 20000 }), a('二包好了', 'p2')]; await r.sec.follow(); assert.strictEqual(from(n).length, 2); assert.match(from(n)[0], /一包好了/); assert.match(from(n)[1], /二包好了/);
+  // one written down by its full name
+  n = r.said().length; r.sec.watch('n1', '報表', '/pack'); now.t += 30000; items = [Object.assign(u('/tools:pack'), { ts: now.t - 29000 }), a('壓好了', 'c1')]; await r.sec.follow(); assert.match(from(n)[0], /壓好了/);
+  // the one before it answered, this one not written down yet: that answer is not taken for it
+  n = r.said().length; r.sec.watch('n1', '報表', '下一件'); now.t += 30000; const mark = require('../lib/secmark').put; items = [Object.assign(u(mark('前一件')), { ts: now.t - 31000 }), a('前一件的答', 'q1')]; await r.sec.follow(); assert.strictEqual(from(n).length, 0);
+  items.push(Object.assign(u(mark('下一件')), { ts: now.t }), a('下一件的答', 'q2')); await r.sec.follow(); assert.match(from(n)[0], /下一件的答/); assert.strictEqual(from(n).length, 1);
+  // not to be read just now: looked at again, not taken as no answer
+  n = r.said().length; r.sec.watch('n1', '報表', '子事'); now.t += 30000; const b0 = r.sec.board; r.sec.board = async (m, p, x) => (p.startsWith('/api/messages') ? { status: 500, json: {} } : b0(m, p, x)); await r.sec.follow(); assert.strictEqual(from(n).length, 0); r.sec.board = b0; items = [u('子事'), a('子好了', '8')]; await r.sec.follow(); assert.match(from(n)[0], /子好了/);
+  // ended: what it answered is read all the same; what it did not is said, for all of them
+  n = r.said().length; for (const t of ['庚事', '辛事', '壬事']) r.sec.watch('n1', '報表', t); r.sessions.splice(r.sessions.indexOf(s), 1); now.t += 40000; items = [u('庚事'), a('庚好了', '7')]; await r.sec.follow();
+  assert.match(from(n)[0], /庚好了/); assert.match(from(n)[1], /被結束或關掉了，沒有等到它做完（交代的 2 件都是）/); assert.strictEqual(from(n).length, 2); assert.ok(!r.sec.state.jobs.some((j) => j.open));
 });
 
 test('LINE does not take it: not counted as told, tried again in a while; an approval you were never shown cannot be said yes to', async () => {
@@ -483,8 +548,7 @@ test('it looks in everything said in every conversation - hidden and not open to
   await hook(r, body(ev('星河卡那份簡報在哪')));
   assert.ok(!/提案」/.test(r.prompts[0].split('可以開對話的資料夾')[0]), 'hidden: not in the list');
   assert.match(r.prompts[1], /找到 2 個/); assert.match(r.prompts[1], /#4 "提案" 資料夾：C:\\ppt 開在看板（隱藏）[\s\S]*他說過："做星河卡的簡報"/); assert.match(r.prompts[1], /#5 "星河卡提案" 資料夾：C:\\ppt 沒開著/);
-  assert.match(r.said()[0], /在看板打開舊對話，再送給 「星河卡提案」/);
-  await hook(r, body(ev('好')));
+  assert.match(r.said()[0], /已交代「星河卡提案」：把簡報路徑給我/);
   assert.ok(r.boardCalls.indexOf('POST /api/past/open {"sessionId":"old1","to":"board"}') < r.boardCalls.findIndex((c) => c.startsWith('POST /api/send {"sessionId":"old1"')) && r.boardCalls.includes('POST /api/past/open {"sessionId":"old1","to":"board"}'));
 });
 

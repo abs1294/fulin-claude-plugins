@@ -1569,7 +1569,7 @@ class Channels {
     // (what you ran yourself with "!" stands in front of the message - see send() - and is not what the conversation is about)
     // (only a command run with "!", nothing said and no picture: no title - its first words will be one; it stood as
     // 「（圖片）」 for good - review 2026-12-02)
-    if (!c.title) { const t = text.replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t || (images && images.length)) c.title = t || '（圖片）'; }
+    if (!c.title) { const t = require('./secmark').bare(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t || (images && images.length)) c.title = t || '（圖片）'; }
     c.lastActivity = Date.now();   // (not seen by that: most of what is sent here is the board's own - seen() is said where you send it, server.js)
     c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: contentOf(text, images).concat(this._keptBlock(c, text)) } }) + '\n');
     if (yours) this._draftSent(c, text);   // sent: what was in the box is a message now (the board's own messages leave your box alone)
@@ -2156,7 +2156,7 @@ class Channels {
         ? '<hook-additional-context>\n' + all.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
         : String(text));
     };
-    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
+    if (!c.title) { const t = require('./secmark').bare(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) this._draftSent(c, text);
     this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length, files: imgFiles.slice() } : {}));   // logged when the turn starts, in queue order (2026-12-11)
     const userId = (c.log[c.log.length - 1] || {}).id;   // Codex: this message gets its turn id once turn/start answers (編輯重送 goes back to it - thread/revert). By id: trimLog makes new objects
@@ -3932,8 +3932,8 @@ class Channels {
   async settled(sid) { const c = this.map.get(sid); if (!c || !(c.said || []).length) return; const ids = new Set(c.said.map((x) => x.id)); await new Promise((r) => setTimeout(r, this.settleMs)); this._settle(c, ids); }
   _dropPics(x) { if (x.n) { try { fs.unlinkSync(picFile(path.dirname(this.file), x.id)); } catch (e) {} } }
   _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || (Array.isArray(x.files) ? x.files.length : 0), kept: !!this._pics(x) || (Array.isArray(x.files) && x.files.length > 0), at: x.at })); }
-  // what you sent that has not got there: in the queue, in its hook, or told as unsent. at: when you sent it
-  waiting(sid) { const c = this.map.get(sid); return c ? [].concat(c.turnQueue || [], (c._proxy && c._proxy.msg) || [], c.unsent || []).filter((x) => x && x.text).map((x) => ({ text: String(x.text), at: x.at || 0 })) : []; }
+  // what you sent that has not got there: in the queue, in its hook, or told as unsent (unsent: it will not go by itself). at: when you sent it
+  waiting(sid) { const c = this.map.get(sid); return c ? [].concat(c.turnQueue || [], (c._proxy && c._proxy.msg) || [], c.unsent || []).filter((x) => x && x.text).map((x) => Object.assign({ text: String(x.text), at: x.at || 0 }, (c.unsent || []).includes(x) ? { unsent: true } : {})) : []; }
   // One that was never taken in: sent again (text: changed first), or thrown away. -> {ok, error?}
   unsent(sid, id, what, text) {
     const c = this.map.get(sid), list = c && Array.isArray(c.unsent) ? c.unsent : [], x = list.find((y) => y.id === id);

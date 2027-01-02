@@ -1303,6 +1303,9 @@
   .quoted .rt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .quoted.open .rt { white-space: pre-wrap; overflow: auto; max-height: calc(55vh / var(--zv, var(--z, 1))); cursor: text; }
   .msg.user .own { white-space: pre-wrap; }
+  /* sent by the secretary for you (asked 2027-01-02): not the colour of your own, and who it was from above the words */
+  .msg.user.from-sec > div:not(.edit-box) { border: 1px solid var(--rule, var(--line)); }
+  .msg.user .sec-by { color: var(--dim); font-size: var(--fs-sm); font-weight: 600; margin-bottom: 2px; }
   .composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; color: inherit; font: inherit; max-height: 320px; max-height: min(320px, calc(var(--app-h, calc(100dvh / var(--zv, var(--z, 1)))) * 0.45)); min-height: 24px; padding: 6px 2px; } /* (the cap is a share of what is visible, as the home box's: 200px left a phone box short with the keyboard up, 2026-12-21) */
   /* the hint on one line: a long one is cut with … rather than making the box taller */
   .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3067,13 +3070,13 @@
   /* your messages (asked 2026-12-06: 實心底): the 輔色, solid, its text dark or white, whichever reads at 7:1 with the
      colour moved less (--me, --me-ink: worked out by the look). What sits in one keeps its own card (a quoted mail, a
      file) and a link takes the bubble's text colour. Another session's message put in this one is not yours: plain. */
-  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) { background: var(--me, var(--accent)); color: var(--me-ink, var(--accent-ink)); }
-  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp, .pics) { color: inherit; }
-  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(.quoted, .fchip) { background: var(--bg); color: var(--ink); }
+  html body :is(.msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) { background: var(--me, var(--accent)); color: var(--me-ink, var(--accent-ink)); }
+  html body :is(.msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp, .pics) { color: inherit; }
+  html body :is(.msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(.quoted, .fchip) { background: var(--bg); color: var(--ink); }
   /* 前往對話 / 看板接續 in your own bubble: the page's colour on the bubble's, as its cards (not the one inside a quotation: that card has the page's colour already) */
-  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *) { background: var(--bg); border-color: var(--bg); color: var(--ink); box-shadow: none; }
-  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *):hover { background: var(--fill); }
-  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *):focus-visible { outline-color: var(--me-ink, var(--accent-ink)); }
+  html body .msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box) .rsm .btn:not(.quoted *) { background: var(--bg); border-color: var(--bg); color: var(--ink); box-shadow: none; }
+  html body .msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box) .rsm .btn:not(.quoted *):hover { background: var(--fill); }
+  html body .msg.user:not(.from-other):not(.from-sec) > div:not(.edit-box) .rsm .btn:not(.quoted *):focus-visible { outline-color: var(--me-ink, var(--accent-ink)); }
   html body .item .m .fold { opacity: 1; color: var(--dim); }
   html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
   html body .item.yours.review .m { color: var(--blue); }   /* (done, for you to look at: the 做完了 blue made for text) */
@@ -4599,6 +4602,8 @@ function fitHow(x) {
   return '';
 }
 // Opened by the board itself (the server's openedBy): what the row says, and whose its first words are.
+// sent by the secretary for you: lib/secmark.js writes it at the head of the message
+const SEC_HEAD = /^((?:\s*<bash-(?:input|stdout|stderr)>(?:(?!<\/bash-)[\s\S])*<\/bash-(?:input|stdout|stderr)>)*)\s*（小秘書代傳[^（）]*）\s*/, secSent = (t) => SEC_HEAD.test(String(t || '')), secBare = (t) => String(t || '').replace(SEC_HEAD, (m, notes) => (notes ? notes + '\n' : ''));
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
@@ -4742,7 +4747,7 @@ function listRows(list) {
         // Kept or not (comes back after the computer restarts) is switched in the conversation's heading, not here: a box on
         // some rows only (terminal windows; board conversations are always there) read as "the others cannot be ticked".
         // Nothing about it is written on the row.
-        if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
+        if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (secSent(s.lastUser) ? '小秘書' : s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + secBare(s.lastUser)); said.title = secBare(s.lastUser); b.append(said); }
         b.addEventListener('click', () => openChat(s.sessionId));
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); rowMenu(s, e.clientX, e.clientY, b); });
         if (sideGroups && sideGroups.length && !listFiltered()) grpDragRow(b, s, list);
@@ -5572,7 +5577,7 @@ const TOUR_CHAPTERS=[
 ["thread-open", "thread", "", "要處理，就帶著信開新對話", "按「開新對話」那顆，再寫要它做什麼。信的內容會附上，不會自動送出。", "點進一串訊息後，上方的按鈕", "Gmail 是帶整封信；Slack 和 Teams 要先在下面點選訊息，那顆才按得下去。"],
 ["thread-done", "thread", "", "做完就標成完成", "對方再傳新訊息，它會自己回到未完成。", "這串訊息上方的「標成完成」", ""]], { set: 'inbox' }],
 ["sec", "小秘書", "說「嘿，小秘書」，用講的問看板、交代事情", "約 1 分鐘",[
-["sec", "home", "", "說「嘿，小秘書」就叫得到", "問它誰在等你、某個對話做到哪，或交代事情，它會回答你。", "左欄上方的聲波按鈕", "會改東西的事，它先說打算怎麼做，你說「好」才做。唸到一半再喊一次名字就會停。按這顆按鈕，或在對話打 /voice，也叫得醒它。回答會唸出來；聲音選了「不唸」，或瀏覽器沒有中文聲音時，只顯示文字。"],
+["sec", "home", "", "說「嘿，小秘書」就叫得到", "問它誰在等你、某個對話做到哪，或交代事情，它會回答你。", "左欄上方的聲波按鈕", "交代了它就直接去做，不再問一次；只有核准別的對話要跑的指令、和刪掉記憶，要你說「好」。唸到一半再喊一次名字就會停。按這顆按鈕，或在對話打 /voice，也叫得醒它。回答會唸出來；聲音選了「不唸」，或瀏覽器沒有中文聲音時，只顯示文字。"],
 ["sec-set", "settings", "", "第一次用，先在這裡安裝", "按「安裝」，好了再按「打開小秘書」。瀏覽器問能不能用麥克風時，選允許。", "設定 →「小秘書」", "看板的頁面要開著，手機要亮著螢幕停在這一頁，它才聽得到。等你喊名字時，聲音只在跑看板的這台電腦上比對，不留也不送出去；你對它說的話會轉成文字交給 Claude 回答。聲音和語速也在這裡選；用「曉臻」這種微軟的聲音時，要唸的回答會送到微軟。"],
 ["voice-sec", "settings", "", "打字用的麥克風，由誰來聽", "可以選瀏覽器內建、這台電腦的 Whisper，或 OpenAI。", "設定 →「語音輸入」", "瀏覽器內建會邊聽邊出字；這台電腦的 Whisper，聲音不會離開這台電腦。"],
 ["voice-vocab", "settings", "", "聽錯的字，它會學起來", "在主輸入框把聽錯的字改對，看板會記住，下次就聽得準。", "設定 →「語音輸入」的詞庫", "其他輸入框的麥克風不會學。"]], { set: 'sec' }],
@@ -6707,8 +6712,8 @@ async function openPast(d, to) {
   if (to === 'board') openChat(d.sessionId); else if (view === 'office') drawOffice();
 }
 // why a search found it, or the last thing you said in it
-const hitText = (h) => ({ you: '你說過：', claude: 'Claude 說過：', did: 'Claude 做過：' }[h.who] || '') + h.text;
-const foundWords = (x) => (x.hit ? ' · ' + hitText(x.hit) : x.last ? ' · 你：' + x.last : '');
+const hitText = (h) => ({ you: '你說過：', sec: '小秘書代傳過：', claude: 'Claude 說過：', did: 'Claude 做過：' }[h.who] || '') + h.text;
+const foundWords = (x) => (x.hit ? ' · ' + hitText(x.hit) : x.last ? (secSent(x.last) ? ' · 小秘書：' : ' · 你：') + secBare(x.last) : '');
 const offMark = (o) => (o.autoHidden ? '已自動隱藏（' + o.autoHidden + ' 天沒動作） · ' : o.hidden ? '你隱藏的 · ' : '');
 // ── look A's rules for every page (asked 2026-11-24, after IBM Carbon, Atlassian and NN/g): ──
 // a card or a row shows one action; the rest sit behind 「⋯」, the very same buttons moved in, so each does what it did.
@@ -7645,7 +7650,7 @@ async function drawSettings() {
   }
   {
     const h2 = el('h2', '', '小秘書'); h2.style.marginTop = '40px'; h2.id = 'setSec'; pane.append(h2);
-    pane.append(el('p', 'lead', '說「嘿，小秘書」就醒，不用按任何東西：問看板現在怎麼樣、哪個對話在等你、做到哪，或交代事情。會改東西的事，它先說打算怎麼做，你說「好」才做；交代出去的做完了，它會用說的告訴你。唸到一半再喊一次名字可以打斷。看板的頁面要開著；手機要亮著螢幕、停在這一頁。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。'));
+    pane.append(el('p', 'lead', '說「嘿，小秘書」就醒，不用按任何東西：問看板現在怎麼樣、哪個對話在等你、做到哪，或交代事情。交代了它就直接去做，不再問一次；只有核准別的對話要跑的指令、和刪掉記憶，要你說「好」。做完了它會用說的告訴你；那時沒開著小秘書，就送到 LINE，沒設定 LINE 就在看板上跳一張卡片。它替你送進對話的話，會標「小秘書代傳」。唸到一半再喊一次名字可以打斷。看板的頁面要開著；手機要亮著螢幕、停在這一頁。等你喊名字時，房間裡的聲音只在跑看板的這台電腦上比對，不留也不送出去；你跟它說的話轉成字後交給 Claude 回答。'));
     const box = el('div'); pane.append(box); secSettings(box);
   }
   {
@@ -9009,7 +9014,7 @@ function fillOffice(yours) {
       const t = el('span', 'dt', o.title || '(沒有標題)'); t.style.display = 'block'; line.style.display = 'block';
       mid.append(t, line); mid.style.minWidth = '0';
       d.append(face, mid, el('span', 'tag', sch ? statusText(o) : DESK[st]));
-      d.title = (o.title || '') + (o.lastUser ? '\n你：' + o.lastUser : '') + (queueDiff(o) ? '\n\n' + queueDiff(o).why : '');
+      d.title = (o.title || '') + (o.lastUser ? (secSent(o.lastUser) ? '\n小秘書：' : '\n你：') + secBare(o.lastUser) : '') + (queueDiff(o) ? '\n\n' + queueDiff(o).why : '');
       d.addEventListener('click', () => openChat(o.sessionId));
       desks.append(d);
     }
@@ -9037,7 +9042,7 @@ function fillOffice(yours) {
         acts.append(board, moreMenu([term, no], '「' + (x.title || '這個對話') + '」的更多操作'));
       }
       d.append(face, mid, acts);
-      d.title = (x.title || '') + '\n' + x.cwd + (x.last ? '\n你最後說：' + x.last : '');
+      d.title = (x.title || '') + '\n' + x.cwd + (x.last ? (secSent(x.last) ? '\n小秘書最後代傳：' : '\n你最後說：') + secBare(x.last) : '');
       desks.append(d);
     }
     // this folder's conversations older than the latest days: offered, read only when asked for (a search is never
@@ -10918,7 +10923,7 @@ async function pinSend(s, on) {
 // out; the board's own notes not). Typing in a message brought back starts over from there.
 const recalls = new Map();   // sessionId -> { i: how far back (0 the newest), draft: what was in the box, put: what was put in }
 function recallKey(ta, sid, up) {
-  const mine = items.filter((x) => x && x.role === 'user' && typeof x.text === 'string').map((x) => { const q = quoteParse(x.text); return (q ? q.words : x.text).trim(); }).filter((t) => t && !/^（看板自動送出）/.test(t));
+  const mine = items.filter((x) => x && x.role === 'user' && typeof x.text === 'string').map((x) => { const q = quoteParse(x.text); return (q ? q.words : x.text).trim(); }).filter((t) => t && !/^（看板自動送出）/.test(t) && !secSent(t));
   let r = recalls.get(sid);
   if (r && ta.value !== r.put) { recalls.delete(sid); r = null; }   // changed since it was put in: what is there now is yours
   const put = (t, atStart) => { ta.value = t; ta.dispatchEvent(new Event('input')); const at = atStart ? 0 : t.length; ta.setSelectionRange(at, at); };
@@ -13455,6 +13460,22 @@ function secDraw() {
   const [look, words] = secNow(), q = (c) => p.querySelector(c), put = (c, t) => { const x = q(c); if (x.textContent !== t) x.textContent = t; x.hidden = !t; };
   p.dataset.look = look; put('.sec-st', words); put('.sec-heard', sec.note || (sec.heard ? '你：' + sec.heard : '')); put('.sec-reply', sec.reply); q('.sec-hush').hidden = sec.st !== 'speak' || !sec.reply;
 }
+/* what came of something handed out by voice, with nobody listening and no LINE to send it to (asked 2027-01-02:
+   「交辦下去之後，不會再自動把結果收回來」): a card in the same place, one at a time, until you put it away */
+let secCard = null;
+function secLeft(list) {
+  const x = (list || []).find((n) => !secLeft.read.has(n.id)), off = sec.st === 'off';
+  const open = !!x && sessions.some((s) => s.sessionId === x.sid);   // (closed meanwhile: no button for it)
+  if (secCard && (!x || !off || secCard.dataset.id !== String(x.id) || !!secCard.querySelector('.sec-go') !== open)) { secCard.remove(); secCard = null; }
+  if (!x || !off || secCard) return;
+  const p = secCard = el('div', 'sec-panel sec-left'), top = el('div', 'sec-top'), acts = el('div', 'sec-acts'); p.dataset.id = String(x.id); p.setAttribute('role', 'region'); p.setAttribute('aria-label', '小秘書帶回來的結果');
+  const st = el('div', 'sec-st', '小秘書帶回來的結果' + (list.length > 1 ? '（還有 ' + (list.length - 1) + ' 則）' : '')); st.setAttribute('role', 'status');
+  const add = (cls, t, go) => { const b = el('button', 'btn ' + cls, t); b.type = 'button'; b.addEventListener('click', go); acts.append(b); };
+  const read = () => { secLeft.read.add(x.id); api('/api/secretary/news', { read: x.id, peek: true }).catch(() => {}); p.remove(); if (secCard === p) secCard = null; secLeft(list.filter((n) => n.id !== x.id)); };
+  if (open) add('sec-go', '打開對話', () => { read(); openChat(x.sid); });
+  add('sec-read primary', '知道了', read); top.append(st, acts); p.append(top, el('div', 'sec-reply', x.text)); document.body.append(p);
+}
+secLeft.read = new Set();
 // the part of 設定: what it is, 安裝, on or off, its voice
 async function secSettings(box) {
   const draw = async () => {
@@ -14404,7 +14425,7 @@ function myMessages() {
   // under the header).
   const z = VP.rectPerCss || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there misplaced it, 2026-12-14)
   const areaTop = sc.getBoundingClientRect().top;
-  return [...sc.querySelectorAll('.msg.user')].map((e) => ({ e, top: Math.max(0, (e.getBoundingClientRect().top - areaTop) / z + sc.scrollTop - 16) }));
+  return [...sc.querySelectorAll('.msg.user:not(.from-sec)')].map((e) => ({ e, top: Math.max(0, (e.getBoundingClientRect().top - areaTop) / z + sc.scrollTop - 16) }));
 }
 function flash(e) { e.classList.remove('flash'); void e.offsetWidth; e.classList.add('flash'); }
 // To a reply of a conversation, and what it named in it marked (asked 2026-11-20: from 「改了什麼」, "pressing it takes me
@@ -14587,7 +14608,7 @@ function unsentCard(sid, u) {
   const shots = () => (u.images && u.kept ? picsOf({ images: u.images, pic: u.id }) : null);   // its pictures, seen as they will go
   const show = () => {
     m.textContent = ''; m.classList.remove('editing');
-    const bubble = verbatim('div', 'un-t', u.text || '（圖片）'), row = el('div', 'un-a');
+    const bubble = verbatim('div', 'un-t', (secSent(u.text) ? '小秘書代傳：' : '') + secBare(u.text) || '（圖片）'), row = el('div', 'un-a');
     const b = (label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', () => fn(x)); return x; };
     row.append(b('編輯', '', edit), b('再送一次', 'primary', (x) => act({ action: 'resend' }, x)), b('拿掉', '', (x) => act({ action: 'drop' }, x)));
     const pics = shots(); if (pics) m.append(pics);
@@ -14596,7 +14617,7 @@ function unsentCard(sid, u) {
   const edit = () => {
     m.textContent = ''; m.classList.add('editing');
     const ta = el('textarea'), row = el('div', 'un-a'), cancel = el('button', 'btn', '取消'), go = el('button', 'btn primary', '送出');
-    ta.value = u.text; ta.rows = Math.min(12, Math.max(2, u.text.split('\n').length + 1)); ta.setAttribute('aria-label', '改好的訊息'); cancel.type = go.type = 'button';
+    ta.value = secBare(u.text); ta.rows = Math.min(12, Math.max(2, ta.value.split('\n').length + 1)); ta.setAttribute('aria-label', '改好的訊息'); cancel.type = go.type = 'button';
     const pics = shots(); if (pics) m.append(pics);
     row.append(cancel, go); m.append(ta, row); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     cancel.addEventListener('click', show);
@@ -14674,7 +14695,8 @@ function node(it) {
     return c;
   }
   if (it.role === 'user') {
-    const m = el('div', 'msg user'); if (it.id) m.dataset.id = it.id;
+    const m = el('div', 'msg user'), bySec = secSent(it.text); if (it.id) m.dataset.id = it.id; if (bySec) { m.classList.add('from-sec'); it = Object.assign({}, it, { text: secBare(it.text) }); }
+    const secBy = (b) => { if (bySec) b.prepend(el('div', 'sec-by', '小秘書代傳')); };
     // (another session's message, put in this one - often after Claude Code's own line saying so, as lib/collabrelay.js wraps
     // it - and the line Claude Code writes when you press stop: drawn as they were, but not your answer to a blocked step's card)
     if (/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(it.text || '')) m.classList.add('from-other');
@@ -14684,7 +14706,7 @@ function node(it) {
     const pics = picsOf(it);
     // Sent while Claude was working: it is read when the action in hand is done, in the same turn.
     const midNote = null;   // sent while it worked: nothing said about it (the box itself already says so before you send)
-    if (!q) { const bub = el('div'), own = el('div', 'own', sf.text); if (pics) bub.append(pics); bub.append(own); if (fchips) bub.append(fchips); m.append(bub); linkFiles(own, active); /* the words, not m: m is a row, and a button put at its end stood outside the bubble (2026-12-26) */ if (midNote) m.append(midNote); addEdit(m, it, pics); return m; }
+    if (!q) { const bub = el('div'), own = el('div', 'own', sf.text); if (pics) bub.append(pics); bub.append(own); if (fchips) bub.append(fchips); secBy(bub); m.append(bub); linkFiles(own, active); /* the words, not m: m is a row, and a button put at its end stood outside the bubble (2026-12-26) */ if (midNote) m.append(midNote); addEdit(m, it, pics); return m; }
     // Your words in your bubble; what you quoted folded above them, opened by a click.
     const bubble = el('div');
     // Not a <button>: the paths in what is quoted (a mail's attachments) are made clickable, and that is not done inside a button.
@@ -14701,7 +14723,7 @@ function node(it) {
       card.title = on ? '' : '點一下展開引用的原文';
     });
     bubble.append(card, el('div', 'own', q.words)); if (pics) bubble.append(pics); if (fchips) bubble.append(fchips);
-    m.append(bubble); linkFiles(bubble.querySelector('.own'), active); if (midNote) m.append(midNote);
+    secBy(bubble); m.append(bubble); linkFiles(bubble.querySelector('.own'), active); if (midNote) m.append(midNote);
     addEdit(m, it, pics);
     return m;
   }
@@ -19496,6 +19518,7 @@ async function poll() {
     sessions = r.data.sessions.filter((s) => !s.notStarted);
     sideGroups = Array.isArray(r.data.groups) ? r.data.groups : null;
     for (const s of sessions) if (s.programHidden) { s.hidden = true; s.hiddenWhy = 'program'; }
+    secLeft(r.data.sec);   // (the list is known: which of them can be opened)
     unstarted = r.data.sessions.filter((s) => s.notStarted);
     if (r.data.now) boardOff = r.data.now - Date.now();
     if (r.data.version && r.data.version !== boardVersion) { boardVersion = r.data.version; drawSideQuota(); }

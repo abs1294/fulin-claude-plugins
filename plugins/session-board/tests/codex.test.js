@@ -943,7 +943,7 @@ test('the kept log is bounded by count, item size and total, and says what was c
   // (from the queue into its hook: with when you sent it)
   { const c = { provider: 'copilot' }, BH = require('../lib/boardhooks'), was = BH.hooksFor; BH.hooksFor = () => [{}]; Channels.prototype._turnRun.call({ portabilityHooks: () => true, portabilityPromptHooks: () => true, _proxyPrompt: () => new Promise(() => {}) }, c, 'x', 'a', true, null, 'q', 7); BH.hooksFor = was; assert.deepStrictEqual([c._proxy.msg.at, c._proxy.msg.id], [7, 'q']); }
   // what has not got there: queued, in its hook, told as unsent
-  assert.deepStrictEqual(Channels.prototype.waiting.call({ map: new Map([['s', { turnQueue: [{ text: 'a', at: 1 }], _proxy: { msg: { text: 'b', at: 2 } }, unsent: [{ text: 'c', at: 3 }, { text: '', at: 4 }] }]]) }, 's'), [{ text: 'a', at: 1 }, { text: 'b', at: 2 }, { text: 'c', at: 3 }]);
+  assert.deepStrictEqual(Channels.prototype.waiting.call({ map: new Map([['s', { turnQueue: [{ text: 'a', at: 1 }], _proxy: { msg: { text: 'b', at: 2 } }, unsent: [{ text: 'c', at: 3 }, { text: '', at: 4 }] }]]) }, 's'), [{ text: 'a', at: 1 }, { text: 'b', at: 2 }, { text: 'c', at: 3, unsent: true }]);
   assert.strictEqual(many.length, LOG_MAX_ITEMS);
   assert.strictEqual(many[many.length - 1].text, 'm499', 'the newest are kept');
   const heavy = trimLog(Array.from({ length: 100 }, () => ({ role: 'assistant', text: 'y'.repeat(20000) })));

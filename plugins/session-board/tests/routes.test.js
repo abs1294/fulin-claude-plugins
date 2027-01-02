@@ -2155,6 +2155,8 @@ test('what the LINE secretary opens is on no list, until you write in it', async
     try { const post = ask;
     const t = (await post('/api/new', { cwd: WORK })).json.sessionId; await post('/api/send', { sessionId: t, text: '我打的', typed: true }); await post('/api/send', { sessionId: t, text: '/按鈕送的' }); await post('/api/send', { sessionId: t, text: '它送的', typed: true, by: 'line' });
     assert.deepStrictEqual(m.heard(0).map((x) => [x.sid, x.text]), [[t, '我打的']]); timed('我打的');
+    // what the secretary sends says so at its head, what you type does not; a command has to begin with its slash
+    await post('/api/send', { sessionId: t, text: '/compact', by: 'line' }); assert.deepStrictEqual(began.map((x) => x[0]), ['我打的', '/按鈕送的', require('../lib/secmark').MARK + '\n它送的', '/compact']);
     // never taken in, and sent again: as it was, it is there already; in other words, those
     const c = channels.get(t); c.unsent = [{ id: 'u1', text: '原樣', at: 1 }, { id: 'u2', text: '原本', at: 1 }]; for (const [id, text] of [['u1', '原樣'], ['u2', '改過的']]) assert.strictEqual((await post('/api/unsent', { sessionId: t, id, action: 'resend', text })).status, 200);
     assert.deepStrictEqual(m.heard(0).map((x) => x.text), ['我打的', '改過的']); timed('改過的');

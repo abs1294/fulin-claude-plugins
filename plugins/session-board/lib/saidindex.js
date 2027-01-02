@@ -148,6 +148,7 @@ function pastHeads(dbFile) {
   try { return Db.open(dbFile).prepare('SELECT file, size, mtime, ends, titles FROM past_head').all().map((r) => ({ file: r.file, size: Number(r.size), mtime: Number(r.mtime), ends: JSON.parse(r.ends), titles: JSON.parse(r.titles) })); } catch (e) { return []; }
 }
 
+const SecMark = require('./secmark');
 // -> [[session id, {who, text}]]: for each conversation the latest place, yours before Claude's before what Claude did
 function look(dbFile, want) {
   const db = openDb(dbFile), like = '%' + want.replace(/[\\%_]/g, (c) => '\\' + c) + '%', low = want.toLowerCase(), out = new Map();
@@ -173,9 +174,9 @@ function look(dbFile, want) {
   }
   if (!rows) rows = db.prepare("SELECT f.sid AS sid, s.who AS who, s.text AS text, MIN(s.who * 100000000000000 - s.at) AS best FROM said s JOIN said_file f ON f.file = s.file WHERE s.text LIKE ? ESCAPE '\\' GROUP BY s.file").all(like);
   for (const r of rows) {
-    const f = r; if (!f.sid) continue;
+    const f = r; if (!f.sid) continue; r.who = Number(r.who); const whole = r.text; r.text = SecMark.is(whole) && SecMark.bare(whole).toLowerCase().includes(low) ? SecMark.bare(whole) : whole;
     const i = r.text.toLowerCase().indexOf(low), a = Math.max(0, i - 24), had = out.get(f.sid);
-    if (!had || r.best < had.best) out.set(f.sid, { best: r.best, who: ['you', 'claude', 'did'][r.who], text: (a ? '…' : '') + r.text.slice(a, a + 90) + (a + 90 < r.text.length ? '…' : '') });
+    if (!had || r.best < had.best) out.set(f.sid, { best: r.best, who: r.who === 0 && SecMark.is(whole) ? 'sec' : ['you', 'claude', 'did'][r.who], text: (a ? '…' : '') + r.text.slice(a, a + 90) + (a + 90 < r.text.length ? '…' : '') });
   }
   return [...out].map(([sid, x]) => [sid, { who: x.who, text: x.text }]);
 }
@@ -198,7 +199,7 @@ class SaidIndex {
   }
   // has every conversation been looked at, once?
   ready() { try { return !!openDb(this.dbFile).prepare("SELECT value FROM said_meta WHERE key = 'done'").get(); } catch (e) { return false; } }
-  // -> Promise of Map session id -> {who: 'you'|'claude'|'did', text: the words around it}
+  // -> Promise of Map session id -> {who: 'you'|'sec' (the secretary, for you)|'claude'|'did', text: the words around it}
   search(q) {
     const want = String(q || '').replace(/\s+/g, ' ').trim();
     if (!want) return Promise.resolve(new Map());

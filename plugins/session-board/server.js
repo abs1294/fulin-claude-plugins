@@ -106,6 +106,7 @@ const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
 const VoiceSec = require('./lib/voicesec');
+const SecMark = require('./lib/secmark');
 const { AzureVoice } = require('./lib/azurevoice');
 const { EdgeVoice } = require('./lib/edgevoice');
 const WhisperLib = require('./lib/whisper');
@@ -642,13 +643,18 @@ function createServer(token, port, deps = {}) {
   const nameEar = deps.nameEar || new (require('./lib/nameear').NameEar)();
   const secPages = new Map();   // the pages that listen for the secretary's name -> when last heard of
   const askEar = deps.askEar || new WhisperLib.LocalWhisper({ settings: () => ({ model: 'small', precision: 'int8', idleMin: 5 }) });
-  let voiceSec = deps.voiceSec || null;
+  let voiceSec = deps.voiceSec || null, lineSec = deps.lineSec || null;
+  // is there a page it can be said on: one that listens asks every 5 seconds (a tab behind others, once a minute)
+  const secHeard = () => [...secPages.values()].some((at) => Date.now() - at < 90000);
+  const secLook = async () => { const v = voiceSecretary(); await v.follow(); if (!secHeard() && lineSec && lineSec.conf && lineSec.conf.userId) v.handOver(lineSec); };
+  // what was not read to you, and has no LINE to go to: shown on the page
+  const secLeft = () => { if (!voiceSec || secHeard() || (lineSec && lineSec.conf && lineSec.conf.userId)) return []; return voiceSec.news().map((n) => ({ id: n.id, sid: (n.job && n.job.sid) || '', text: String(n.text).split(/\n\n(?:說「好」|要拒絕就說|你前一件)/)[0].replace('\n（說「詳細」看全文）', '') })); };
   const voiceSecretary = () => {
     if (voiceSec) return voiceSec;
     const L = require('./lib/line');
-    voiceSec = new VoiceSec.VoiceSecretary({ board: L._boardApi(port, token), ask: L._claudeAsk() });
+    voiceSec = new VoiceSec.VoiceSecretary({ board: L._boardApi(port, token), ask: deps.secAsk || L._claudeAsk() });
     // what it handed out is looked after, one at a time with what you say to it
-    if (!deps.noTimers) { let busy = false; const t = setInterval(() => { if (busy) return; busy = true; voiceSec.queue = voiceSec.queue.then(() => voiceSec.follow()).catch(() => {}).then(() => { busy = false; }); }, 8000); if (t.unref) t.unref(); const d = setInterval(() => voiceSec.tidy().catch(() => {}), L.TIDY_MS); if (d.unref) d.unref(); }
+    if (!deps.noTimers || deps.secMs) { let busy = false; const t = setInterval(() => { if (busy) return; busy = true; voiceSec.queue = voiceSec.queue.then(secLook).catch(() => {}).then(() => { busy = false; }); }, deps.secMs || 8000); if (t.unref) t.unref(); const d = setInterval(() => voiceSec.tidy().catch(() => {}), L.TIDY_MS); if (d.unref) d.unref(); }
     return voiceSec;
   };
   // where the mic's own words come from besides you: this board's conversations' titles and folders (lib/vocab.js autoTerms)
@@ -1716,7 +1722,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.resultAt = c.lastResultAt || 0; s.seenAt = c.lastSeenAt || 0; } }   // its newest reply, and when you last read it: the page tells by it whether that reply is on it
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && isTurnProvider(c.provider)) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; s.geminiUsage = c.geminiUsage || null; s.agyUsage = c.agyUsage || null; s.modelSeen = c.modelSeen || s.modelSeen || ''; s.ctxInfo = c.ctxInfo || null; s.compactCount = typeof c.compactCount === 'number' ? c.compactCount : null; s.compactPartial = !!c.compactPartial; s.providerId = (c.provider === 'codex' ? c.threadId : c.provider === 'copilot' ? c.copilotSessionId : c.provider === 'gemini' ? c.geminiSessionId : c.provider === 'antigravity' ? c.agySessionId : '') || ''; s.msgCount = typeof c.msgCount === 'number' ? c.msgCount : (c.log || []).filter((x) => x.role === 'user' || x.role === 'assistant').length; s.msgPartial = !!c.msgPartial || (typeof c.msgCount !== 'number' && (c.log || []).length >= LOG_MAX_ITEMS); const last = [...(c.log || [])].reverse().find((x) => x.role === 'user' && !Delivered.isAsk(x.text)); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && isTurnProvider(c.provider)) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; s.geminiUsage = c.geminiUsage || null; s.agyUsage = c.agyUsage || null; s.modelSeen = c.modelSeen || s.modelSeen || ''; s.ctxInfo = c.ctxInfo || null; s.compactCount = typeof c.compactCount === 'number' ? c.compactCount : null; s.compactPartial = !!c.compactPartial; s.providerId = (c.provider === 'codex' ? c.threadId : c.provider === 'copilot' ? c.copilotSessionId : c.provider === 'gemini' ? c.geminiSessionId : c.provider === 'antigravity' ? c.agySessionId : '') || ''; s.msgCount = typeof c.msgCount === 'number' ? c.msgCount : (c.log || []).filter((x) => x.role === 'user' || x.role === 'assistant').length; s.msgPartial = !!c.msgPartial || (typeof c.msgCount !== 'number' && (c.log || []).length >= LOG_MAX_ITEMS); const last = [...(c.log || [])].reverse().find((x) => x.role === 'user' && !Delivered.isAsk(x.text)); if (last) { s.lastUser = String(last.text || '').slice(0, 200); const you = SecMark.is(last.text) ? [...c.log].reverse().find((x) => x.role === 'user' && !Delivered.isAsk(x.text) && !SecMark.is(x.text)) : last; s.saidAt = (you && you.ts) || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -2771,7 +2777,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, antigravity: { installed: !!agyBin(), installHint: AGY_INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: shownList(), groups: sideGroups().groups, inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
+        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, sec: secLeft(), restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, antigravity: { installed: !!agyBin(), installHint: AGY_INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: shownList(), groups: sideGroups().groups, inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2784,6 +2790,8 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/messages') {
           const s = look(String(q.get('sid') || ''));
+          // ended: one no longer open, its record there still - what it answered last is read from it (the secretary, for what it handed out)
+          if (!s && q.get('ended') === '1') { const d = Past.find(S.DEFAULTS.projectsDir, String(q.get('sid') || '')), f = d && S.findTranscript(d.sessionId, d.cwd, S.DEFAULTS.projectsDir); const b = q.get('before'); if (f) return send(res, 200, cachedHistory(f, { max: W.TURN_ITEMS, before: b != null && /^\d{1,15}$/.test(b) ? Number(b) : undefined })); }
           if (!s) return send(res, 404, { error: 'session not found' });
           const ch0 = channels.get(s.sessionId);
           if (ch0 && isTurnProvider(ch0.provider)) {
@@ -3333,7 +3341,7 @@ function createServer(token, port, deps = {}) {
         return send(res, 200, { ok: true, path: file, size: data.length });
       }
       if (p === '/api/send') {
-        const text = typeof body.text === 'string' ? body.text : '';
+        const text = (body.by === 'line' && String(body.text || '').trim() ? SecMark.put : String)(typeof body.text === 'string' ? body.text : '');
         // Pictures: a few, of the kinds Claude takes, each within its size limit. Refused with a reason, not dropped silently.
         const images = [];
         if (Array.isArray(body.images)) {
@@ -4910,6 +4918,9 @@ function createServer(token, port, deps = {}) {
   // when the outcome changes. -> a function that runs one try now (and returns its promise)
   let remoteTimer = null;
   server.cmdUse = cmdUse;
+  // the board is up: the LINE secretary, if there is one; and what was handed out by voice before is looked after again at
+  // once, not only when somebody calls
+  server.secretaries = (line) => { lineSec = line || null; if (require('fs').existsSync(VoiceSec.STATE)) voiceSecretary(); };
   server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); if (nameEar.close) nameEar.close(); if (askEar.stop) askEar.stop(); if (edgeVoice.close) edgeVoice.close(); });
   server.keepRemote = (every, say) => {
     let said = '', busy = false;
@@ -4954,7 +4965,7 @@ if (require.main === module) {
     server.cmdUse.start();   // the commands you use most: counted in the background every 15 minutes
     // the LINE secretary, when line.json is filled in (lib/line.js): its own listener on 127.0.0.1:4318, the only
     // thing Tailscale Funnel passes the internet to; it uses the board through this API like the page does
-    try { require('./lib/line').start({ boardPort: port, boardKey: token, log: (line) => console.log(line) }); } catch (e) { console.log('LINE 小秘書沒有啟動：' + (e.message || e)); }
+    try { const l = require('./lib/line').start({ boardPort: port, boardKey: token, log: (line) => console.log(line) }); server.secretaries(l && l.secretary); } catch (e) { console.log('LINE 小秘書沒有啟動：' + (e.message || e)); }
   });
 }
 

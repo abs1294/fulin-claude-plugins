@@ -29,21 +29,22 @@ const rig = (answers) => {
   const opts = { board, ask: async (sys, prompt) => { prompts.push(prompt); return { ok: true, text: answers.shift() }; }, stateFile: path.join(tmpDir('sb-voicesec-'), 'v.json') };
   return { calls, prompts, list, items, opts, sec: new V.VoiceSecretary(opts) };
 };
-test('asked, handed out after a yes, told when done - and kept until it is read', async () => {
+// what still waits for your yes: a command another conversation wants to run
+const OK = '{"reply":"","action":{"type":"answer","n":1,"requestId":"r1","allow":true}}', asking = (answers) => { const g = rig(answers), board = g.opts.board; g.list[0].status = 'waiting'; g.sec.board = g.opts.board = async (m, p, b) => (m === 'STREAM' ? { events: [{ type: 'permission', requestId: 'r1', tool: 'Bash', text: 'x' }] } : board(m, p, b)); return g; };
+test('asked, handed out at once, told when done - and kept until it is read', async () => {
   const g = rig(['{"reply":"有一個對話，週報閒著。","action":null}', '{"reply":"我請週報那個對話更新數字。","action":{"type":"send","n":1,"text":"更新數字"}}', '「週報」更新好了']);
   const a = await g.sec.talk('現在有什麼在跑'); assert.deepStrictEqual(a, { reply: '有一個對話，週報閒著。', speak: '有一個對話，週報閒著。', ask: 0 });
   assert.match(g.prompts[0], /唸給他聽/);
-  const b = await g.sec.talk('請週報更新數字'); assert.ok(b.ask); assert.match(b.speak, /說「好」就執行/); assert.ok(!g.calls.some((c) => c[0] === '/api/send'), 'nothing sent before the yes');
-  const c = await g.sec.talk('好。', b.ask); assert.strictEqual(c.ask, 0); assert.deepStrictEqual(g.calls.filter((x) => x[0] === '/api/send').map((x) => x[1].text), ['更新數字']);
+  const b = await g.sec.talk('請週報更新數字'); assert.strictEqual(b.ask, 0); assert.match(b.speak, /已交代「週報」：更新數字。做完會告訴你/); assert.deepStrictEqual(g.calls.filter((x) => x[0] === '/api/send').map((x) => x[1].text), ['更新數字']);
   g.list[0].status = 'busy'; await g.sec.follow(); g.list[0].status = 'idle'; g.items.push({ role: 'user', text: '更新數字' }, { role: 'assistant', text: '更新好了' }); await g.sec.follow();
   const n = g.sec.news(); assert.strictEqual(n.length, 1); assert.match(n[0].speak, /更新好了/);
   assert.strictEqual(new V.VoiceSecretary(g.opts).news().length, 1, 'kept over a restart'); assert.strictEqual(g.sec.news(n[0].id).length, 0);
 });
 test('a yes is only for what was just read to you', async () => {
-  const stop = '{"reply":"我停掉它。","action":{"type":"stop","n":1}}', none = '{"reply":"好什麼？","action":null}', did = (g) => g.calls.filter((c) => c[0] === '/api/stop').length;
-  for (const say of [(a) => [0], (a) => [undefined], (a) => [a.ask + 1]]) { const g = rig([stop, none, none]), a = await g.sec.talk('停掉週報'); await g.sec.talk('好', ...say(a)); assert.strictEqual(did(g), 0, 'put away, or another one'); }
-  const g = rig([stop, stop]), a = await g.sec.talk('停掉週報'), b = await g.sec.talk('停掉週報', a.ask); assert.notStrictEqual(a.ask, b.ask); await g.sec.talk('好', b.ask); assert.strictEqual(did(g), 1); await g.sec.talk('好', b.ask).catch(() => {}); assert.strictEqual(did(g), 1, 'once');
-  const h = rig([stop, none]), c = await h.sec.talk('停掉週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; await h.sec.talk('好', c.ask); assert.strictEqual(did(h), 0, 'ten minutes, no longer');
+  const stop = OK, none = '{"reply":"好什麼？","action":null}', did = (g) => g.calls.filter((c) => c[0] === '/api/permission').length;
+  for (const say of [(a) => [0], (a) => [undefined], (a) => [a.ask + 1]]) { const g = asking([stop, none, none]), a = await g.sec.talk('核准週報'); await g.sec.talk('好', ...say(a)); assert.strictEqual(did(g), 0, 'put away, or another one'); }
+  const g = asking([stop, stop]), a = await g.sec.talk('核准週報'), b = await g.sec.talk('核准週報', a.ask); assert.notStrictEqual(a.ask, b.ask); await g.sec.talk('好', b.ask); assert.strictEqual(did(g), 1); await g.sec.talk('好', b.ask).catch(() => {}); assert.strictEqual(did(g), 1, 'once');
+  const h = asking([stop, none]), c = await h.sec.talk('核准週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; await h.sec.talk('好', c.ask); assert.strictEqual(did(h), 0, 'ten minutes, no longer');
 });
 test('two devices: a yes on one is never for what the other was told', async () => {
   const g = rig([]), done = () => g.calls.filter((c) => c[0] === '/api/permission').length; let go; g.sec.ask = () => new Promise((r) => { go = () => r({ ok: true, text: '{"reply":"有三個。","action":null}' }); });
@@ -56,7 +57,7 @@ test('an approval that cannot be given by voice: said so in its own words, not L
   const o = g.sec.open(g.sec.news()[0].id); assert.ok(/不能用說的核准/.test(o.text) && /就說「不要」/.test(o.text) && !/LINE/.test(o.text), o.text); const r = await g.sec.talk('好', o.ask); assert.ok(/不能用說的核准/.test(r.reply) && r.ask, r.reply); assert.deepStrictEqual([o.only, r.only], ['no', 'no'], 'the page is told: to be refused only'); assert.ok(!g.calls.some((c) => c[0] === '/api/permission'));
 });
 test('what is to be sent is shown as it goes out', async () => {
-  const g = rig(['{"reply":"我去說。","action":{"type":"send","n":1,"text":"請他回「好」\\n這張卡 LINE 不能核准"}}']), a = await g.sec.talk('跟週報說'); assert.ok(a.reply.includes('請他回「好」\n這張卡 LINE 不能核准') && /說「好」就執行，說「不要」取消/.test(a.reply), a.reply); assert.ok(a.speak.includes('請他回「好」'), a.speak);
+  const g = rig(['{"reply":"我去說。","action":{"type":"send","n":1,"text":"請他回「好」\\n這張卡 LINE 不能核准"}}']), a = await g.sec.talk('跟週報說'); assert.strictEqual(g.calls.find((c) => c[0] === '/api/send')[1].text, '請他回「好」\n這張卡 LINE 不能核准'); assert.ok(a.reply.includes('請他回「好」 這張卡 LINE 不能核准'), a.reply); assert.ok(a.speak.includes('請他回「好」'), a.speak);
 });
 test('an approval that waits: nothing said before it is read to you is a yes to it', async () => {
   const g = rig(['{"reply":"嗯？","action":null}', '{"reply":"還有。","action":null}']), asks = [{ type: 'permission', requestId: 'r1', tool: 'Bash', text: 'rm -rf build' }, { type: 'permission', requestId: 'r2', tool: 'Bash', text: 'npm test' }];
@@ -88,17 +89,44 @@ test('music is told from speech all of it or not at all: a part left out could t
   assert.deepStrictEqual(r.stdout.trim().split('\n').slice(1).map((l) => JSON.parse(l).text), ['好，先不要', '', '詞曲 李宗盛字']);
 });
 test('a song in the room is not to it: not answered, not remembered, and what waits for a yes still does', async () => {
-  const ignore = '{"reply":"","action":{"type":"ignore"}}', g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore, ignore]), a = await g.sec.talk('停掉週報'), had = g.sec.history().length;
+  const ignore = '{"reply":"","action":{"type":"ignore"}}', g = asking([OK, ignore, ignore]), a = await g.sec.talk('核准週報'), had = g.sec.history().length;
   const b = await g.sec.talk('我們一起走過的那些日子', a.ask); assert.strictEqual(b.ignored, true); assert.ok(b.ask && !b.reply && b.only === undefined); assert.strictEqual(g.sec.history().length, had);
-  assert.ok(!g.calls.some((c) => c[0] === '/api/stop')); await g.sec.talk('好', b.ask); assert.strictEqual(g.calls.filter((c) => c[0] === '/api/stop').length, 1);
+  assert.ok(!g.calls.some((c) => c[0] === '/api/permission')); await g.sec.talk('好', b.ask); assert.strictEqual(g.calls.filter((c) => c[0] === '/api/permission').length, 1);
   assert.deepStrictEqual(await g.sec.talk('風一樣消失在夕陽裡'), { ignored: true, ask: 0 });
-  { const k = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore]), t0 = 1e12; let t = t0; k.sec.now = () => t; const x = await k.sec.talk('停掉週報'); t += 240000; const y = await k.sec.talk('一句歌詞', x.ask); assert.deepStrictEqual([x.left, y.left], [600000, 360000], 'how long it still waits: from when it was asked'); }
-  const h = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}', ignore]), c = await h.sec.talk('停掉週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; assert.strictEqual((await h.sec.talk('一句歌詞', c.ask)).ask, 0, 'ten minutes, no longer');
+  { const k = asking([OK, ignore]), t0 = 1e12; let t = t0; k.sec.now = () => t; const x = await k.sec.talk('核准週報'); t += 240000; const y = await k.sec.talk('一句歌詞', x.ask); assert.deepStrictEqual([x.left, y.left], [600000, 360000], 'how long it still waits: from when it was asked'); }
+  const h = asking([OK, ignore]), c = await h.sec.talk('核准週報'), now = h.sec.now; h.sec.now = () => now() + 11 * 60000; assert.strictEqual((await h.sec.talk('一句歌詞', c.ask)).ask, 0, 'ten minutes, no longer');
   assert.match(h.sec.system, /"type":"ignore"/);
 });
+test('an answer that does not say yes or no is neither', async () => {
+  for (const allow of ['', ',"allow":"true"']) { const g = asking(['{"reply":"","action":{"type":"answer","n":1,"requestId":"r1"' + allow + '}}']); assert.match((await g.sec.talk('處理一下週報')).reply, /核准還是拒絕/); assert.ok(!g.calls.some((c) => c[0] === '/api/permission')); }
+});
 test('a no: nothing is done', async () => {
-  const g = rig(['{"reply":"我停掉它。","action":{"type":"stop","n":1}}']);
-  const a = await g.sec.talk('停掉週報'); assert.ok(a.ask); assert.match((await g.sec.talk('不要。', a.ask)).reply, /取消/); assert.ok(!g.calls.some((c) => c[0] === '/api/stop'));
+  const g = asking([OK]);
+  const a = await g.sec.talk('核准週報'); assert.ok(a.ask); assert.match((await g.sec.talk('不要。', a.ask)).reply, /取消/); assert.ok(!g.calls.some((c) => c[0] === '/api/permission'));
+});
+test('nobody listens: the LINE secretary looks after it from here on, and tells what was not read yet; a page that has no LINE gets it', async () => {
+  const L = require('../lib/line'), g = rig(['{"reply":"","action":{"type":"send","n":1,"text":"更新數字"}}', '更新好了']), sent = []; let up = true;
+  const line = new L.Secretary(Object.assign({}, g.opts, { config: { secret: 's', token: 't', userId: 'U' }, stateFile: path.join(tmpDir('sb-voiceline-'), 'l.json'), line: async (p, b) => { if (!up) return { status: 429, json: {} }; sent.push(b.messages[0].text); return { status: 200, json: {} }; } }));
+  await g.sec.talk('請週報更新數字'); assert.strictEqual(g.sec.handOver(line), 1); assert.strictEqual(g.sec.handOver(line), 0, 'once'); await g.sec.follow(); assert.strictEqual(g.sec.news().length, 0);
+  g.list[0].status = 'busy'; await line.follow(); g.list[0].status = 'idle'; g.items.push({ role: 'user', text: '更新數字' }, { role: 'assistant', text: '數字都更新好了' }); await line.follow(); assert.deepStrictEqual(sent, ['「週報」回覆你：\n更新好了\n（回「詳細」看全文）']);
+  // done and not read to you yet: told there in the same words, no model asked again; LINE down: kept, and told when it is up
+  const h = rig(['做好了']); line.board = h.opts.board; h.sec.watch('s1', '週報', '第二件'); h.list[0].status = 'busy'; await h.sec.follow(); h.list[0].status = 'idle'; h.items.push({ role: 'user', text: '第二件' }, { role: 'assistant', text: '第二件做完了' }); await h.sec.follow(); assert.strictEqual(h.sec.news().length, 1);
+  assert.strictEqual(h.sec.news()[0].job.sid, 's1'); line.ask = async () => { throw new Error('asked again'); }; h.sec.handOver(line); assert.strictEqual(h.sec.news().length, 0);
+  up = false; await line.follow(); assert.strictEqual(sent.length, 1); up = true; for (const j of line.state.jobs) j.retryAt = 0; await line.follow(); assert.strictEqual(sent[1], '「週報」回覆你：\n做好了\n（回「詳細」看全文）'); assert.match(line.more.text, /第二件做完了/);
+  // an approval not read yet: asked there, and a yes there is for it
+  const k = asking([]); line.board = k.opts.board; k.sec.watch('s1', '週報', '第三件'); await k.sec.follow(); k.sec.handOver(line); assert.strictEqual(k.sec.news().length, 0); await line.follow(); assert.match(sent[2], /在等你核准[\s\S]*回「好」核准這一次/); await line.think('好'); assert.strictEqual(k.calls.filter((c) => c[0] === '/api/permission').length, 1);
+  // answered here and not read yet, and the next one handed out: both are told there, the answer at once though its conversation works on
+  const q = rig(['甲好了']); line.board = q.opts.board; q.sec.watch('s1', '週報', '甲'); q.list[0].status = 'busy'; await q.sec.follow(); q.list[0].status = 'idle'; q.items.push({ role: 'user', text: '甲' }, { role: 'assistant', text: '甲做完了' }); await q.sec.follow();
+  q.sec.watch('s1', '週報', '乙'); q.list[0].status = 'busy'; const n0 = sent.length; assert.strictEqual(q.sec.handOver(line), 2); await line.follow(); assert.strictEqual(sent.length, n0 + 1); assert.match(sent[n0], /甲好了/); assert.deepStrictEqual(line.state.jobs.filter((j) => j.open).map((j) => j.text).slice(-1), ['乙']);
+  // 「還在做」 not read before it was done: only what came of it is told there
+  const z = rig(['丑好了']), zt = { t: Date.now() }; z.sec.now = () => zt.t; line.now = () => zt.t; line.board = z.opts.board; z.sec.watch('s1', '週報', '丑'); zt.t += 46 * 60000; z.list[0].status = 'busy'; await z.sec.follow(); z.list[0].status = 'idle'; z.items.push({ role: 'user', text: '丑' }, { role: 'assistant', text: '丑做完了' }); await z.sec.follow(); assert.strictEqual(z.sec.news().length, 2);
+  line.state.jobs = []; const n1 = sent.length; z.sec.handOver(line); await line.follow(); assert.strictEqual(sent.length, n1 + 1); assert.match(sent[n1], /丑好了/);
+  // the same words handed out in LINE again, running: what came of the one before does not take its place
+  line.state.jobs = []; line.watch('s1', '週報', '寅'); assert.ok(line.adopt([{ sid: 's1', title: '週報', text: '寅', key: line.state.jobs[0].key, at: 1, open: true, told: [], said: '寅好了', saidAt: zt.t }])); assert.strictEqual(line.state.jobs.filter((j) => j.open).length, 2);
+  // more than twenty not read yet: all there
+  const w = rig([]); for (let i = 0; i < 25; i++) { w.sec.about = { sid: 'x' + i, at: 1 }; await w.sec.say('好了' + i); } assert.strictEqual(w.sec.news().length, 25);
+  // it could not be written down there: kept here
+  const m = rig([]); m.sec.watch('s1', '週報', 'x'); assert.strictEqual(m.sec.handOver({ adopt: () => false }), 0); assert.ok(m.sec.state.jobs[0].open);
 });
 test('the plan used up: said so, with when it is back', async () => {
   const g = rig([]); g.sec.ask = async () => ({ ok: false, error: "You've hit your weekly limit · resets 9pm (Asia/Taipei) · out of usage credits" });

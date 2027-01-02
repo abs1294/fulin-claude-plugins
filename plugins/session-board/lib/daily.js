@@ -63,10 +63,11 @@ function sentByBoard(opened, runs, promptOfSchedule) {
   for (const r of runs) if (r.how !== 'peer' && !/^\s*\//.test(promptOfSchedule(r.scheduleId) || '')) add(r.sessionId, r.startedAt);
   return out;
 }
-// the words the board sent by itself (sent: session id -> when): of each time, the first of yours from just before it on, left out
+const SecMark = require('./secmark');
+// the words the board sent by itself (sent: session id -> when): of each time, the first of yours from just before it on, left out; and all the secretary sent
 function notYours(rows, sent) {
   const left = new Map([...sent].map(([k, v]) => [k, v.slice()]));
-  return rows.filter((r) => { const l = r.who === 0 ? left.get(r.sid) : null, i = l ? l.findIndex((at) => r.at >= at - 5000 && r.at <= at + 60000) : -1; if (i < 0) return true; l.splice(i, 1); return false; });
+  return rows.filter((r) => { const l = r.who === 0 ? left.get(r.sid) : null, i = l ? l.findIndex((at) => r.at >= at - 5000 && r.at <= at + 60000) : -1; if (i < 0) return !(r.who === 0 && SecMark.is(r.text)); l.splice(i, 1); return false; });
 }
 function promptOf(date, list) {
   const L = ['日期：' + date, ''];

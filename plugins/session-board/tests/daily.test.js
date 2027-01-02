@@ -61,6 +61,8 @@ test('what the board sent by itself is not yours: the first words at each time, 
   assert.deepStrictEqual(notYours(rows, new Map([['a', [500, 899000]]])), [rows[1], rows[2], rows[3]]);
   const { sentByBoard } = require('../lib/daily');
   const runs = [{ sessionId: 'a', startedAt: 500, how: 'new', scheduleId: 1 }, { sessionId: 'a', startedAt: 900, how: 'board', scheduleId: 1 }, { sessionId: 'p', startedAt: 500, how: 'peer', scheduleId: 1 }, { sessionId: 's', startedAt: 500, how: 'board', scheduleId: 2 }, { sessionId: '', startedAt: 5, how: 'digest' }];
+  // what the secretary sent into a conversation of yours is not yours; what you typed is
+  assert.deepStrictEqual(require('../lib/daily').notYours([{ sid: 'a', who: 0, at: 1, text: require('../lib/secmark').put('代傳的') }, { sid: 'a', who: 0, at: 2, text: '我打的' }, { sid: 'a', who: 1, at: 3, text: '答' }], new Map()).map((r) => r.at), [2, 3]);
   assert.deepStrictEqual([...sentByBoard({ h: { by: 'health', at: 1 }, l: { by: 'line', at: 2 }, bad: null }, runs, (id) => ({ 1: '看一下進度', 2: ' /goal2:goal 做完' }[id]))], [['l', [2]], ['a', [500]]]);
   assert.deepStrictEqual(notYours(rows, new Map()), rows); assert.deepStrictEqual(notYours(rows, new Map([['a', [5e6]]])), rows);
 });

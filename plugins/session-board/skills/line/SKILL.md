@@ -1,6 +1,6 @@
 ---
 name: line
-description: 設定、檢查、關閉看板的「LINE 小秘書」：在自己的 LINE 官方帳號跟小秘書說話，它回報看板全局、讀某個對話做到哪，也能替你交代對話、開新對話、停止、核准請求（會先在 LINE 問你「好」才做）。帶使用者一步步完成：建 LINE 官方帳號與 Messaging API、把 Channel secret 與 access token 存成本機檔（不經過聊天）、用綁定碼綁自己的 LINE、開 Tailscale Funnel、設 webhook 並跑 LINE 的連線測試。當使用者打「/session-board:line」、說「設定 LINE 小秘書」、「LINE 小秘書壞了／沒回」、「我同事也要用 LINE 小秘書」、「關掉 LINE 小秘書」、「LINE 小秘書狀態」時觸發。
+description: 設定、檢查、關閉看板的「LINE 小秘書」：在自己的 LINE 官方帳號跟小秘書說話，它回報看板全局、讀某個對話做到哪，也能替你交代對話、開新對話、停止（交代了就直接做）、核准請求（先在 LINE 問你「好」），做完主動回報。帶使用者一步步完成：建 LINE 官方帳號與 Messaging API、把 Channel secret 與 access token 存成本機檔（不經過聊天）、用綁定碼綁自己的 LINE、開 Tailscale Funnel、設 webhook 並跑 LINE 的連線測試。當使用者打「/session-board:line」、說「設定 LINE 小秘書」、「LINE 小秘書壞了／沒回」、「我同事也要用 LINE 小秘書」、「關掉 LINE 小秘書」、「LINE 小秘書狀態」時觸發。
 allowed-tools: Bash(node:*)
 ---
 

@@ -16,6 +16,8 @@ const rig = () => {
   const write = async (t, a) => { if (a) answers.push(a); await line.handle(t, null, Date.now()); return said[said.length - 1]; };
   return { dir, mems, mine, prompts, answers, said, list, items, cut, line, voice, write, mem: M.at(dir) };
 };
+// (what still waits for a yes: a command a conversation wants to run)
+const OK1 = { type: 'answer', n: 1, requestId: 'r1', allow: true }, waiting = (g) => { g.list[0].status = 'waiting'; for (const s of [g.line, g.voice]) { const b = s.board; s.board = async (m, ...a) => (m === 'STREAM' ? { events: [{ type: 'permission', requestId: 'r1', tool: 'Bash', text: 'x' }] } : b(m, ...a)); } };
 const keep = (text, said, o) => ({ reply: '好。', action: null, remember: [Object.assign({ text, kind: 'rule', said }, o)] });
 
 test('kept from LINE, known by voice, after a restart too; corrected in its place', async () => {
@@ -52,7 +54,7 @@ test('what it kept is told you even when LINE did not take that answer; a yes is
   const g = rig(), real = g.line.line; g.line.line = async () => ({ status: 429, json: {} }); await g.write('以後都用表格', keep('都用表格', '以後都用表格')).catch(() => {}); g.line.line = real;
   assert.match(await g.write('嗯', { reply: '嗯。', action: null }), /^（記住了：都用表格）\n嗯。$/); assert.strictEqual(await g.write('嗯', { reply: '嗯。', action: null }), '嗯。');
   const huge = '長'.repeat(30000); g.line.later(huge); const p = await g.write('詳細'); assert.ok(p.startsWith('長'.repeat(16000)) && /太長，只放得下這些/.test(p) && p.length < 17000); assert.strictEqual(await g.write('詳細'), p, 'asked again: the same');
-  const a = await g.write('停掉週報', { reply: '我停掉它。' + '它還在跑。'.repeat(30) + '注意：停掉會遺失未存的內容。', more: 'x', action: { type: 'stop', n: 1 } }); assert.match(a, /注意：停掉會遺失未存的內容。\n（回「詳細」看更多）\n\n要我這樣做嗎？/);
+  waiting(g); const a = await g.write('核准週報', { reply: '我核准它。' + '它要跑一個指令。'.repeat(30) + '注意：會刪掉暫存檔。', more: 'x', action: OK1 }); assert.match(a, /注意：會刪掉暫存檔。\n（回「詳細」看更多）\n\n要我這樣做嗎？/);
 });
 test('kept of what was said: no code of the morning mail, nothing older than 90 days; several done, 詳細 gives each', async () => {
   const g = rig(), now = Date.now(); g.mem.add('me', '很久以前的星河卡', 'line', now - 91 * 86400000); g.mem.swept = 0; g.mem.add('me', '剛剛', 'line', now); assert.strictEqual(g.mem.all().length, 1); g.mem.add('me', '更久以前', 'line', now - 91 * 86400000); assert.strictEqual(g.mem.search('更久', now).length, 0, 'not found, though still in the file');
@@ -340,7 +342,7 @@ test('short: what is over waits behind 詳細, word for word, and no model is as
   assert.deepStrictEqual(L.brief('沒有標點'.repeat(50), 90)[0].length, 91);
 });
 test('短 by voice: 詳細 is on the screen and not read out; what waits for a yes still does', async () => {
-  const g = rig(); g.answers.push({ reply: '我停掉它。', more: '它在跑測試', action: { type: 'stop', n: 1 } }); const a = await g.voice.talk('停掉週報');
+  const g = rig(); waiting(g); g.answers.push({ reply: '我核准它。', more: '它在跑測試', action: OK1 }); const a = await g.voice.talk('核准週報');
   const b = await g.voice.talk('詳細', a.ask); assert.strictEqual(b.reply, '它在跑測試'); assert.ok(b.ask);
   g.answers.push({ reply: '閒著。', more: 'x', action: null }); const c = await g.voice.talk('週報呢'); assert.match(c.reply, /說「詳細」/); assert.strictEqual(c.speak, '閒著。');
 });

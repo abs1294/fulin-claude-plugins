@@ -116,12 +116,12 @@ function readEnds(file, size) {
 // that only what has been added to the file is read: a session at work grows all the time, and is asked about every
 // second.
 // Not yours: what the board sent in your place - the "carry on" sentences after a restart, a limit or an error.
-const BY_BOARD = /^（看板自動送出）/;
+const BY_BOARD = /^（看板自動送出）/, SecMark = require('./secmark');   // (and what the secretary sent for you)
 const { isAsk } = require('./delivered');
 const BACK_CAP = 96 * 1024 * 1024;
 const GROW_MAX = 8 * 1024 * 1024;       // more than this added at once: read backward again instead
 const { eachLineBackward } = require('./history');
-// -> {at, text, board} | null; board: sent by the board in your place
+// -> {at, text, board, sec} | null; board: sent by the board in your place; sec: by the secretary, as you told it
 function saidLine(line, max) {
   const isUser = line.indexOf(USER) >= 0, isMid = line.indexOf(QUEUED) >= 0;
   if (!isUser && !isMid) return null;
@@ -134,7 +134,7 @@ function saidLine(line, max) {
   }
   if (text === null || (!text && !pic)) return null;
   if (isAsk(text)) return null;   // the board's question which files were handed over: said about your last message, not in its place
-  return { at: Date.parse(j.timestamp) || 0, text: text || '（圖片）', board: BY_BOARD.test(text) };
+  return { at: Date.parse(j.timestamp) || 0, text: text || '（圖片）', board: BY_BOARD.test(text), sec: SecMark.is(text) };
 }
 const saidCache = new Map();   // file -> {size: bytes read so far (whole lines only), seen, at, text, textAt}
 // -> {at: when YOU last said something, text: the latest words put in (yours, or the board's in your place), textAt}
@@ -150,7 +150,7 @@ function saidOf(file) {
       const len = st.size - c.size, buf = Buffer.allocUnsafe(len);
       let got = 0; while (got < len) { const n = fs.readSync(fd, buf, got, len - got, c.size + got); if (n <= 0) break; got += n; }
       let start = 0;
-      for (;;) { const end = buf.indexOf(10, start); if (end < 0 || end >= got) break; const t = saidLine(buf.subarray(start, end)); if (t) { text = t.text; textAt = t.at; if (!t.board && t.at) at = t.at; } start = end + 1; }
+      for (;;) { const end = buf.indexOf(10, start); if (end < 0 || end >= got) break; const t = saidLine(buf.subarray(start, end)); if (t) { text = t.text; textAt = t.at; if (!t.board && !t.sec && t.at) at = t.at; } start = end + 1; }
       size = c.size + start;
     } catch (e) { return c; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
     const got = { size, seen: st.size, at, text, textAt };
@@ -161,7 +161,7 @@ function saidOf(file) {
   eachLineBackward(file, BACK_CAP, (line) => {
     const t = saidLine(line); if (!t) return true;
     if (!text) { text = t.text; textAt = t.at; }
-    if (t.board || !t.at) return true;   // the board's words: what you said yourself is further back
+    if (t.board || t.sec || !t.at) return true;   // the board's words: what you said yourself is further back
     at = t.at; return false;
   });
   const got = { size: st.size, seen: st.size, at, text, textAt };
@@ -261,7 +261,7 @@ function files(projectsDir, since) {
 function describe(f) {
   const e = ends(f.file, f);
   const t = S.cachedTitles(f.file);
-  return { sessionId: f.sessionId, cwd: e.cwd, folder: e.cwd ? baseName(e.cwd) : '', title: t.custom || t.ai || e.first || '', named: !!(t.custom || t.ai), entry: e.entry || '', src: e.src || '', first: e.first, last: e.last, at: f.mtimeMs, size: f.size };
+  return { sessionId: f.sessionId, cwd: e.cwd, folder: e.cwd ? baseName(e.cwd) : '', title: t.custom || t.ai || SecMark.bare(e.first) || '', named: !!(t.custom || t.ai), entry: e.entry || '', src: e.src || '', first: e.first, last: e.last, at: f.mtimeMs, size: f.size };
 }
 
 // o: {projectsDir, exclude: Set of session ids (open now, hidden), q, limit, now, days}

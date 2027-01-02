@@ -3,7 +3,7 @@
 // 秘書是一樣的」): you say 「嘿，小秘書」 to the board's page and ask about everything on the board, or hand something out.
 //
 // Its mind is the LINE secretary's (lib/line.js Secretary): the same view of the board, the same things it can do, and
-// the same rule - what changes something is done only after your yes. What it keeps of you is one with LINE's (lib/secmem.js);
+// the same rule - what you hand it is done at once; only a command another conversation wants to run, and what is forgotten, waits for your yes. What it keeps of you is one with LINE's (lib/secmem.js);
 // what waits for a yes is its own (voice-state.json): one
 // said here is never a yes to something asked in LINE, and it works without LINE set up.
 //
@@ -15,7 +15,7 @@ const Line = require('./line');
 
 const STATE = path.join(os.homedir(), '.claude', 'session-board', 'voice-state.json');
 const NAME = '小秘書';
-const NEWS_MS = 12 * 3600000, NEWS_MAX = 20;
+const NEWS_MS = 3 * 86400000, NEWS_MAX = 20;
 const SPOKEN = 220;   // about 45 seconds read out; the rest is on the screen
 
 // Is its name called, and what is said after it. The name as Whisper hears it, too (小蜜書, 小祕書). With a 嘿 it may come
@@ -75,14 +75,14 @@ class VoiceSecretary extends Line.Secretary {
   // until the page has read it aloud
   async say(text) {
     this.state.newsId = (this.state.newsId || 0) + 1;
-    this.state.news = this.news().concat([{ id: this.state.newsId, text: String(text), speak: spoken(text), at: this.now() }]).slice(-NEWS_MAX); this.save();
+    this.state.news = this.news().concat([{ id: this.state.newsId, text: String(text), speak: spoken(text), at: this.now(), job: this.about || undefined }]); { const rest = this.state.news.filter((n) => !n.job).slice(0, -NEWS_MAX); this.state.news = this.state.news.filter((n) => !rest.includes(n)); } this.save();   // (what came of something handed out is never pushed out by more of it)
     return { status: 200, json: {} };
   }
   // An approval something handed out waits for goes with its own words, and becomes what a 「好」 answers only when the page
   // reads them to you (open). Put there as soon as it was found, a 「好」 to another question approved what you had never
   // been told (review 2026-12-30)
   free() { return true; }
-  later(text) { const n = this.state.news[this.state.news.length - 1]; if (n) { this.laters = this.laters || new Map(); this.laters.set(n.id, text); if (this.laters.size > NEWS_MAX) this.laters.delete(this.laters.keys().next().value); } }
+  later(text) { const n = this.state.news[this.state.news.length - 1]; if (n) { this.laters = this.laters || new Map(); this.laters.set(n.id, text); if (this.laters.size > 200) this.laters.delete(this.laters.keys().next().value); } }
   hold(act) { const n = this.state.news[this.state.news.length - 1]; if (n) n.act = act; }
   open(id) {
     const n = this.news().find((x) => x.id === id); if (!n) return null;
@@ -106,6 +106,15 @@ class VoiceSecretary extends Line.Secretary {
     this.state.news = this.state.news.filter((x) => this.now() - x.at < NEWS_MS && x.id !== read);
     if (this.state.news.length !== was) this.save();
     return this.state.news;
+  }
+  // Nobody listens (no page with it on): what was handed out is looked after by the LINE secretary from here on, and what was
+  // not read to you yet is told there (asked 2027-01-02: 「交辦下去之後，不會再自動把結果收回來」). It knows of them all the same
+  handOver(to) {
+    const open = (this.state.jobs || []).filter((j) => j.open), news = this.news().filter((n) => n.job), live = (n) => open.find((j) => j.sid === n.job.sid && j.at === n.job.at && j.key === n.job.key);
+    // what is over is told as it was put here; of what goes on, LINE's looks for itself (an approval asks its own yes there)
+    const over = news.filter((n) => !live(n) && n.job.over).map((n) => Object.assign({}, n.job, { open: true, told: [], said: n.text.replace('（說「詳細」看全文）', '（回「詳細」看全文）'), saidOf: n.job.of, saidAt: n.at })); for (const o of over) { delete o.of; delete o.over; }
+    const more = over.concat(open.map((j) => Object.assign({}, j, { told: [], retryAt: 0, slow: j.slow && !news.some((n) => live(n) === j) }))); if (!more.length || !to.adopt(more)) return 0;
+    for (const j of open) j.open = false; this.state.news = this.state.news.filter((n) => !news.includes(n)); this.save(); return more.length;
   }
   async model(snap, t, extra) {
     const r = await super.model(snap, t, [extra, ALOUD].filter(Boolean).join('\n\n'));

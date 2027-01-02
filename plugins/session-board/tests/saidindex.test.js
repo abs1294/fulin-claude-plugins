@@ -35,6 +35,11 @@ test('found by what you said, what Claude said, what Claude did - not by what a 
   await m.done();
 });
 
+test('what the secretary sent for you is found, as its own', async () => {
+  const m = made(); m.put(1, [you(require('../lib/secmark').put('問一下極光卡')), you('我打的流星卡')]); m.scan();
+  assert.deepStrictEqual([await who(m.ix, '極光卡'), await who(m.ix, '流星卡')], [[[uuid(1), 'sec', '問一下極光卡']], [[uuid(1), 'you', '我打的流星卡']]]); await m.done();
+});
+
 test('only what was added is read; half a line waits; written anew or gone is forgotten; pieces longer than a chunk', async () => {
   const m = made(), has = async (q) => (await m.ix.search(q)).size;
   m.put(1, [you('第一')]); m.put(2, [you('乙')]); m.scan();

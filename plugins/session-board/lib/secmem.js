@@ -314,9 +314,10 @@ class SecMem {
 const scrub = (st, has) => {
   delete st.history;   // (its own until 0.120.0)
   if (Array.isArray(st.news)) st.news = st.news.filter((x) => !has(x.text));
+  for (const x of (Array.isArray(st.news) ? st.news : [])) if (x.job && (has(x.job.text) || has(x.job.title))) { x.job.text = ''; x.job.title = '一件交代的事'; }
   if (st.pending && has(st.pending.say)) st.pending = null;
   for (const k of Object.keys(st.asks || {})) if (has(st.asks[k].say)) delete st.asks[k];
-  for (const j of st.jobs || []) { if (j.said && has(j.said)) { delete j.said; delete j.saidOf; } if (has(j.text) || has(j.title)) { j.text = ''; j.title = '一件交代的事'; } }
+  for (const j of st.jobs || []) { if (j.said && has(j.said)) { j.said = '你交代的一件事做完了。回覆裡有你要我忘掉的事，要看請到那個對話。'; delete j.saidOf; } if (has(j.text) || has(j.title)) { j.text = ''; j.title = '一件交代的事'; } }
 };
 
 const made = new Map();
