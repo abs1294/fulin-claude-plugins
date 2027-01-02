@@ -12,7 +12,7 @@
 //   node gemini-usage.js --refresh   brings it up to date and prints one line {ok, at, files, read, error?}
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
-const { num, ymOf, walk, collect, main, dirOf } = require('./lib-tool-usage');
+const { num, ymOf, walk, collect, main, dirOf, addCall, split } = require('./lib-tool-usage');
 const FIELDS = ['in', 'cached', 'out', 'reason'];
 const homeOf = () => path.join(path.resolve(os.homedir(), process.env.GEMINI_CLI_HOME || ''), '.gemini');
 const chatOf = (p) => p.replace(/\\/g, '/').split('/chats/').pop().split('/');   // [file], or [conversation, file]: a subagent's
@@ -37,23 +37,24 @@ function readRun(file, size) {
   messagesOf(fs.readFileSync(file).subarray(0, size).toString('utf8'), (m) => {
     if (m.sessionId && !m.type) { if (!id) id = String(m.sessionId); return; }
     const was = all.get(m.id), ts = Date.parse(m.timestamp); if (!(ts > 0)) return;
-    all.set(m.id, { ts: was ? was.ts : ts, type: m.type, asked: !sub && m.type === 'user' && isAsked(m), t: m.tokens || (was && was.t) || null });
+    all.set(m.id, { ts: was ? was.ts : ts, type: m.type, asked: !sub && m.type === 'user' && isAsked(m), t: m.tokens || (was && was.t) || null, model: m.model || (was && was.model) || '' });
   });
   if (!id) return null;
   try { dir = path.win32.basename(fs.readFileSync(path.join(file.slice(0, file.replace(/\\/g, '/').lastIndexOf('/chats/')), '.project_root'), 'utf8').trim()).slice(0, 120); } catch (e) {}
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = { turns: 0, noTokens: 0, in: 0, cached: 0, out: 0, reason: 0, last: 0 }); m.last = Math.max(m.last, ts); last = Math.max(last, ts); return m; };
-  let open = 0;
+  let open = 0; const stat = {};
   for (const x of all.values()) {
     if (x.asked) { if (open) month(open).noTokens++; open = x.ts; month(x.ts).turns++; continue; }
     if (x.type !== 'gemini' || !x.t) continue;
     const m = month(x.ts), t = x.t, out = num(t.output) + num(t.thoughts); open = 0;
-    m.out += out; m.reason += num(t.thoughts); m.cached += num(t.cached); m.in += Math.max(num(t.input) + num(t.tool), num(t.total) - out);
+    m.out += out; m.reason += num(t.thoughts); m.cached += num(t.cached); const input = Math.max(num(t.input) + num(t.tool), num(t.total) - out); m.in += input;
+    addCall(m, x.ts, String(x.model).slice(0, 80), sub ? '?' : '', Object.assign({ out }, split(input, t.cached, 0))); if (!sub && input) stat.context = input;
   }
   if (open) month(open).noTokens++;
-  return { id, dir, src: '', last, months };
+  return { id, dir, src: '', last, months, stat };
 }
 
-const TOOL = { name: 'gemini', v: 1, fields: FIELDS, read: readRun,
+const TOOL = { name: 'gemini', v: 2, fields: FIELDS, read: readRun, isSub: (key) => key.includes('/'),
   // (by the name of the file, not the project's folder: Gemini renames that. An old .json continued becomes a .jsonl, both stay: the one that goes on is read)
   files: (home = homeOf()) => {
     const by = new Map(); let ps = []; try { ps = fs.readdirSync(path.join(home, 'tmp')); } catch (e) {}

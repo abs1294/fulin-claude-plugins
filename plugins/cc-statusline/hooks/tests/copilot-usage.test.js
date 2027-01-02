@@ -12,6 +12,7 @@ const L = (t, type, data) => JSON.stringify({ type, data, id: 'x', timestamp: t.
 const start = (t, id) => L(t, 'session.start', { sessionId: id, context: { cwd: 'C:\\w\\proj' } }), said = (t) => L(t, 'user.message', { content: '秘密' });
 const used = (t, id, inn, out, o) => L(t, 'session.usage_record', { usage: Object.assign({ inputTokens: inn, outputTokens: out, cacheReadTokens: inn / 2, cacheWriteTokens: 1, reasoningTokens: 2, cost: 3, initiator: 'user', accounting: { usageId: id }, copilotUsage: { totalNanoAiu: 1.5e9 } }, o) });
 const put = (home, id, text) => { const d = path.join(home, 'session-state', id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'events.jsonl'), text); return d; };
+const whole = (m) => JSON.stringify(m.cells.reduce((s, c) => [s[0] + c[4] + c[6] + c[7], s[1] + c[5]], [0, 0])) === JSON.stringify([m.in, m.out]);   // (the parts by day come to the month's own figures)
 const nov = new Date(2026, 10, 30, 23, 50), dec = new Date(2026, 11, 1, 0, 10), C = path.join(H, '.copilot');
 try {
   let r = go(); check(r.ok === true && r.files === 0, 'Copilot not here: nothing, no error', r);
@@ -25,8 +26,18 @@ try {
   check(JSON.stringify([n.turns, n.noTokens, n.tokens, n.in, n.out, n.cached, n.written, n.reason, n.credits, n.premiumRequests, n.runs]) === JSON.stringify([1, 0, 330, 300, 30, 150, 2, 4, 3, 3, 1]), 'the month before', n);
   check(JSON.stringify([d.turns, d.noTokens, d.tokens, d.credits, d.noCredits, d.premiumRequests, d.runs]) === JSON.stringify([4, 2, 110, 1.5, 1, 6, 2]), 'this month', d);
   check(JSON.stringify(d.sessions) === JSON.stringify([['b', 'proj', '', 66, 3, dec.getTime(), 2, 0, 3], ['a', 'proj', '', 44, 1, dec.getTime(), 0, 1.5, 3]]), 'by conversation', d.sessions);
+  check(whole(n) && whole(d) && n.cells.reduce((s, c) => s + c[8], 0) === 0.03 && d.cells.reduce((s, c) => s + c[8], 0) === 0.015 && JSON.stringify(d.models) === '[["",0,0],["",1,1]]', 'money: the credits Copilot itself counted, at a cent each; the call it gave none for has no price', [n.cells, d.cells, d.models]);
+  check(JSON.stringify(d.stats) === '[[0,60,null,3],[0,40,null,2]]', 'never compacted, the last call, no window told, messages over all months', d.stats);
   check(!('nano' in d) && !('premium' in d), 'only the names written down', Object.keys(d));
   check(!fs.readdirSync(U).some((f) => fs.readFileSync(path.join(U, f), 'utf8').includes('秘密')), 'no conversation text');
+  // a model with a price and no credits told: by the price; compacted, and one that failed
+  const c = put(C, 'c', start(dec, 'c') + said(dec) + used(dec, 'u8', 1000, 100, { model: 'gpt-6-luna', copilotUsage: undefined, maxPromptTokens: 128000 }) + L(dec, 'session.compaction_complete', { success: true }) + L(dec, 'session.compaction_complete', { success: false }));
+  go(); { const m = month('2026-12'), i = m.sessions.findIndex((s) => s[0] === 'c'), x = m.cells.find((y) => y[1] === i); check(JSON.stringify([m.models[x[2]], ...x.slice(4)]) === JSON.stringify([['gpt-6-luna', 1, 1], 499, 100, 1, 500, 0.00010503, 1]) && JSON.stringify(m.stats[i]) === '[1,1000,128000,1]', 'by the price list where Copilot gives no credits', [x, m.models, m.stats[i]]); }
+  // the same model with credits told for one call and not for the next at the same certainty is one row; where a list's price is only the nearest, two
+  put(C, 'c', start(dec, 'c') + said(dec) + used(dec, 'u8', 1000, 100, { model: 'gpt-6-luna', copilotUsage: undefined }) + used(dec, 'u8b', 1000, 100, { model: 'gpt-6-luna' })
+    + used(dec, 'u8c', 1000, 100, { model: 'gpt-6.4-sol', copilotUsage: undefined }) + used(dec, 'u8d', 1000, 100, { model: 'gpt-6.4-sol' }));
+  go(); { const m = month('2026-12'), l = m.models.filter((x) => x[0] === 'gpt-6-luna'); check(JSON.stringify(l) === '[["gpt-6-luna",1,1]]' && whole(m), 'one model told both ways is one row', m.models); check(JSON.stringify(m.models.filter((x) => x[0] === 'gpt-6.4-sol').map((x) => x[1]).sort()) === '[0,1]', 'told for one call, the nearest price for the next: two', m.models); check(m.home === path.join(H, '.copilot'), 'the folder it was read from', m.home); }
+  fs.rmSync(c, { recursive: true }); { const f = path.join(U, '.own.json'), j = JSON.parse(fs.readFileSync(f, 'utf8')); for (const k of Object.keys(j.files)) if (j.files[k].id === 'c') delete j.files[k]; fs.writeFileSync(f, JSON.stringify(j)); } go();
   r = go(); check(r.read === 0, 'nothing new: nothing read', r);
   fs.rmSync(a, { recursive: true }); go(); check(month('2026-12').tokens === 110, 'a log deleted: what it used stays');
   put(path.join(H, 'cx'), 'c', start(dec, 'c') + said(dec) + used(dec, 'u9', 30, 3)); env.COPILOT_HOME = '~/cx';

@@ -499,7 +499,7 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
 // the war room's provider cards (2026-12-17): only those with use, unknown said as 未知 and a partly-known figure as 至少 X.
 // With the page's real sep: trailing zeros of a credit are not eaten (10 credits were once "1 點")
 test('provider cards: who is shown, which one is picked, the words', () => {
-  const g = {}; vm.createContext(g);
+  const g = { thisMonth: () => '2027-01', budgets: null }; vm.createContext(g);
   const sepAt = page.indexOf('const sep = '), bigEnd = page.indexOf('\n}\n', page.indexOf('function big(n)')) + 3;
   vm.runInContext(page.slice(sepAt, bigEnd), g);
   const a = page.indexOf("let warProv = 'claude';"), b = page.indexOf('function provCards(', a); assert.ok(a > 0 && b > a);
@@ -519,6 +519,9 @@ test('provider cards: who is shown, which one is picked, the words', () => {
   g.pick('codex'); assert.deepStrictEqual(of(cl, used, cp), ['claude,codex', 'codex']);
   assert.deepStrictEqual(of(cl, cx, cp), ['claude', 'claude'], 'a month in which the one picked has none');
   assert.deepStrictEqual(of(Object.assign({}, cl, { tokens: 0, calls: 0 }), used, cp), ['codex', 'codex']);
+  // one with a budget is there before any use of this month, to change it or take it off - not in a month gone by
+  const withBudget = (month) => g.provPick({ month, providers: { rows: [cl, cx, cp] } }).used.map((x) => x.provider).join(); g.budgets = { codex: { monthly: 5 }, copilot: { monthly: 0 } };
+  assert.deepStrictEqual([withBudget('2027-01'), withBudget('2026-12')], ['claude,codex', 'claude']); g.budgets = null;
   assert.deepStrictEqual([g.provPick({}).used.length, g.provPick({}).on], [0, null], 'an old board without providers');
   const words = (r) => { const c = g.provCard(r); return [c.name, c.n, ...c.sub]; };
   assert.deepStrictEqual(words(cl), ['Claude', '9,000', '42 次呼叫']);

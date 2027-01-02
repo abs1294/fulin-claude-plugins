@@ -53,7 +53,7 @@ status line 上的 agents / MCP 呼叫 / skills / 近期編輯 / 動作歷史 / 
 
 ## 其他 CLI 的全機用量：Codex、Copilot、Gemini、Antigravity
 
-狀態列本身只顯示 Claude Code 的花費，但 cc-statusline 也負責蒐集這台電腦上另外四家 CLI 的用量，給別的 plugin（例如看板的戰情室）讀。每家每月一份 `~/.claude/usage-data/<家>/<yyyy-mm>.json`：token、送出的訊息數、每個對話一列。不含對話文字、不估金額。欄位說明與誰可以讀見 `docs/data-boundary.md`。
+狀態列本身只顯示 Claude Code 的花費，但 cc-statusline 也負責蒐集這台電腦上另外四家 CLI 的用量，給別的 plugin（例如看板的戰情室）讀。每家每月一份 `~/.claude/usage-data/<家>/<yyyy-mm>.json`：token、送出的訊息數、每個對話一列；1.23.0 起另有每天、每個模型的用量與照官方 API 牌價換算的美元（Copilot 用它自己回報的點數換算）。不含對話文字。欄位說明與誰可以讀見 `docs/data-boundary.md`。
 
 | 家 | 立即蒐集的指令 | 讀它自己的什麼紀錄 |
 | --- | --- | --- |

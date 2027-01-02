@@ -2,6 +2,15 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.23.0] - 2027-01-02
+### Added
+- **Codex、Copilot、Gemini、Antigravity 的用量也有金額和每日明細。** 以前每月檔只有整月的 token 總數，現在每次模型呼叫都記到它自己的那一天、模型和角色，子代理派了幾次也分得出來，所以看得出哪一天、哪個模型花最多。看板的戰情室靠這個把四家的頁做得跟 Claude 一樣。
+  - 金額照 2027-01-02 的官方 API 牌價換算，不是實際被收的錢。Copilot 用它自己回報的點數（1 點＝$0.01），沒回報的才照牌價。
+  - 牌價表上沒有的模型，用同一類裡版本最近的價格並標成暫估；同類也沒有的不算錢，也不當成 0 元。
+  - 一次送超過 27 萬 2 千 token（OpenAI）或 20 萬（Gemini 3.1 Pro）會加價，照官方規則算。
+  - 每個對話多了壓縮次數、最近一次的 context、訊息數；Gemini、Antigravity 不回報壓縮次數，留空。
+- 第一次蒐集會把還在的紀錄全部重讀一次。紀錄檔早就刪掉的對話，token 留著，但分不出模型，沒有金額。
+
 ## [1.22.0] - 2026-12-28
 ### Added
 - **蒐集這台電腦上所有 Antigravity CLI（Google 的 `agy`）的用量。** `scripts/antigravity-usage.js --refresh` 讀 Antigravity 自己的對話資料庫，每月一份 token 與訊息數，寫在 `usage-data/antigravity/`，格式跟 Gemini 那份相同。不只看板上開的，這台電腦上每一個 Antigravity 對話都算。不含對話文字、不估金額。

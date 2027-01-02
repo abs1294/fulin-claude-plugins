@@ -2564,14 +2564,31 @@ function createServer(token, port, deps = {}) {
   // (a throw: the database held for a moment - looked at again in five seconds)
   if (!deps.noSchedules && !deps.noTimers) { machine.look(); const t = setInterval(() => { try { if (leading()) machine.tick(); } catch (e) {} }, MachineLib.EVERY); if (t.unref) t.unref(); }
   // The monthly budget (lib/budget.js): looked at every ten minutes against this month's figure; said once per point per month.
+  // (deps.usageTool: a test's stand-in for cc-statusline's collectors, by provider - undefined: the real one is looked for)
+  const usageToolOf = (name) => (typeof deps.usageTool === 'function' ? { tool: deps.usageTool(name) } : undefined);
   const budgetCheck = async () => {
     try {
       if (!leading()) return;
-      const st = Budget.clean(config.value('budget', {})); if (!st.monthly) return;
-      const now = new Date(), r = await monthly.get(ymOf(now), false);
+      const now = new Date(), ym = ymOf(now);
+      notices.closeKind('budget', 'month over', 'budget:' + ym + ':');   // last month's are over
+      const by = Budget.cleanBy(config.value('budgetBy', {}));
+      for (const [p, name] of Object.entries(Budget.PROVIDERS)) {   // the others', each against its own month (one that fails is not in the way of the next)
+        if (!by[p].monthly) continue;
+        try {
+          const cost = ProviderUsage.costOfMonth(await ProviderUsage.toolMonth(p, ym, false, usageToolOf(p))); if (cost === null) continue;
+          // (the budget as it is now: it may have been changed or taken off while the figures were gathered)
+          const told = config.value('budgetStateBy', {}) || {}, d = Budget.decide({ name, month: ym, cost, day: now.getDate(), daysInMonth: new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(), settings: Budget.cleanBy(config.value('budgetBy', {}))[p], state: told[p] });
+          if (!d.tell) continue;
+          config.setValue('budgetStateBy', Object.assign({}, told, { [p]: d.state })); (deps.tell || tell)(d.tell.title, d.tell.text);
+          const over = d.pct >= 100, key = 'budget:' + ym + ':' + p + ':';
+          if (over) notices.close(key + 'warn', 'superseded');
+          notices.open({ key: key + (over ? '100' : 'warn'), kind: 'budget', title: d.tell.title, text: d.tell.text });
+        } catch (e) {}
+      }
+      if (!Budget.clean(config.value('budget', {})).monthly) return;
+      const r = await monthly.get(ym, false), st = Budget.clean(config.value('budget', {}));
       if (!r || !r.ok || !r.priced || !r.total) return;
       const d = Budget.decide({ month: r.month, cost: r.total.cost, day: now.getDate(), daysInMonth: r.daysInMonth, settings: st, state: config.value('budgetState', null) });
-      notices.closeKind('budget', 'month over', 'budget:' + r.month + ':');   // last month's are over
       if (d.tell) {
         config.setValue('budgetState', d.state); (deps.tell || tell)(d.tell.title, d.tell.text);
         const over = d.pct >= 100;
@@ -2949,7 +2966,7 @@ function createServer(token, port, deps = {}) {
         }
         // Looked at: first made true to the sessions as they are (an event may have been lost), then listed.
         if (p === '/api/notices') { const fixed = reconcile(); return send(res, 200, { open: notices.openList(), closed: notices.closedList(60), schedule: schedules.notices(), reconciled: fixed }); }
-        if (p === '/api/budget') return send(res, 200, { settings: Budget.clean(config.value('budget', {})), state: config.value('budgetState', null) });
+        if (p === '/api/budget') return send(res, 200, { settings: Budget.clean(config.value('budget', {})), by: Budget.cleanBy(config.value('budgetBy', {})), state: config.value('budgetState', null) });
         // who uses most of this computer's memory and processor, asked when you press for it
       if (p === '/api/machine') {
         let list; try { list = await machine.ask(); } catch (e) { return send(res, 500, { ok: false, error: '查不到每個程式用了多少' }); }
@@ -2975,9 +2992,9 @@ function createServer(token, port, deps = {}) {
           // - budgetCheck returns at once; harnessDue is [] without harness; goal2.pending() is [] without goal2)
           // (each from what its job runs on: budgetCheck's Budget.clean, harnessFolders, auto's cbmFolders, goal2Live - review
           // 2026-12-03. deps.noTimers is the tests' own and not looked at here, so the rows can be tested)
-          const budgetSet = Budget.clean(config.value('budget', {})), harnessIn = harnessFolders(), cbmIn = auto ? auto.ops.cbmFolders() : [], goal2Here = goal2Live();
+          const budgetSet = Budget.clean(config.value('budget', {})), budgetOthers = Object.entries(Budget.cleanBy(config.value('budgetBy', {}))).filter((x) => x[1].monthly), harnessIn = harnessFolders(), cbmIn = auto ? auto.ops.cbmFolders() : [], goal2Here = goal2Live();
           const asksGitHub = outOn('outboundUpdates') && isOn('versions');
-          const usd = (x) => '$' + Math.round(x).toLocaleString('en-US');
+          const usd = Budget.usd;
           const jobs = [
             { key: 'inbox', name: '收件抓取', what: '從連上的來源抓新訊息（' + (connected.join('、') || '沒有連上的來源') + '），抓完自動判讀', every: ib && ib.enabled && ib.pollMinutes ? '每 ' + ib.pollMinutes + ' 分鐘' : '只在按「現在抓取」時', on: !!(ib && ib.enabled && ib.pollMinutes && connected.length), last: inbox && inbox.last ? inbox.last.at : null, where: 'inbox' },
             { key: 'check', name: '檢查更新', what: asksGitHub ? '向你的 GitHub（marketplace）問 plugin 與看板有沒有新版，有就顯示「有新版本」' : '比對這台電腦裝好的看板和正在跑的版本，裝了新的就顯示「有新版本」（' + (!isOn('versions') ? '這台沒有 plugin-manager' : '對外連線的「版本與更新」關著') + '：不會向 GitHub 查 plugin 與看板的新版）', every: '每天一次（失敗一小時後再試）', on: !!auto, last: st.check ? st.check.at : null, where: 'settings' },
@@ -2986,7 +3003,7 @@ function createServer(token, port, deps = {}) {
             { key: 'harness', name: 'harness 健檢', what: '該健檢的專案開一個對話跑 /harness:review', every: '每天 10:00 之後最多一個專案', on: !!(auto && cfg.harness) && harnessIn.length > 0, last: dayAt(st.harnessDay), where: 'settings', missing: harnessIn.length ? '' : !isOn('harness') ? '這台電腦沒有裝 harness' : 'harness 沒有裝在任何專案（只裝在使用者層的不會健檢）' },
             { key: 'watchdog', name: '停住的對話', what: '對話卡住、撞到用量上限或伺服器錯誤時通知你，必要時叫它繼續', every: '每 30 秒', on: !!dog, last: null, where: 'settings' },
             { key: 'machine', name: '電腦負載', what: '看整台電腦的記憶體和 CPU，連續超過門檻就通知', every: '每 ' + MachineLib.EVERY / 1000 + ' 秒', on: !deps.noSchedules && pref('machineAlert'), last: null, where: 'settings' },
-            { key: 'budget', name: '額度預算', what: budgetSet.monthly ? '這個月用量到預算 ' + usd(budgetSet.monthly) + ' 的 ' + budgetSet.warnPct + '% 和 100% 時通知' : '這個月用量接近或超過你設的預算時通知', every: '每 10 分鐘', on: !deps.noSchedules && budgetSet.monthly > 0, last: null, where: 'settings', missing: budgetSet.monthly ? '' : '還沒設預算' },
+            { key: 'budget', name: '額度預算', what: budgetSet.monthly && !budgetOthers.length ? '這個月用量到預算 ' + usd(budgetSet.monthly) + ' 的 ' + budgetSet.warnPct + '% 和 100% 時通知' : budgetOthers.length ? '這個月用量到預算時通知：' + [...(budgetSet.monthly ? [['Claude', budgetSet]] : []), ...budgetOthers.map(([p, b]) => [Budget.PROVIDERS[p], b])].map(([n, b]) => n + ' ' + usd(b.monthly) + ' 的 ' + b.warnPct + '% 和 100%').join('、') : '這個月用量接近或超過你設的預算時通知', every: '每 10 分鐘', on: !deps.noSchedules && (budgetSet.monthly > 0 || budgetOthers.length > 0), last: null, where: 'settings', missing: budgetSet.monthly || budgetOthers.length ? '' : '還沒設預算' },
             { key: 'goal2tell', name: 'goal2 做完回報', what: '交給 goal2 的事做完、起它的那個對話已經沒在等時，把結果送回那個對話（需要 goal2 0.8.0 以上）', every: '每 60 秒', on: !deps.noSchedules && goal2Here, last: goalToldAt, where: '', missing: goal2Here ? '' : '這台電腦沒有裝 goal2' },
             { key: 'monthly', name: '月用量存檔', what: '把上個月的用量算好存起來，用量頁不用每次重算', every: '每 6 小時看一次', on: !!keeper, last: null, where: '' },
             { key: 'workdays', name: '假日行事曆', what: '有「工作天」排程時，抓今年與明年的國定假日', every: '每天一次', on: outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron))), last: null, where: '' },
@@ -3159,14 +3176,18 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/usage') {
           const ym = String(q.get('month') || ymOf(new Date()));
-          // (deps.usageTool: a test's stand-in for cc-statusline's collectors, by provider - undefined: the real one is looked for)
-          const toolOf = (name) => (typeof deps.usageTool === 'function' ? { tool: deps.usageTool(name) } : undefined);
+          const toolOf = usageToolOf;
           const force = q.get('force') === '1', [r, codexAll, copilotAll, geminiAll, antigravityAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force, toolOf('codex')), ProviderUsage.copilotMonth(ym, force, toolOf('copilot')), ProviderUsage.geminiMonth(ym, force, toolOf('gemini')), ProviderUsage.antigravityMonth(ym, force, toolOf('antigravity'))]);
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
           // row is this month's total above, Codex's, Copilot's, Gemini's and (2026-12-28) Antigravity's every run on this
           // computer (cc-statusline's files; the board's own conversations only where it is too old for them - for
           // Antigravity's, a cc-statusline from before scripts/antigravity-usage.js) - added beside the cached month, never into it.
-          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll, antigravityAll) }));
+          if (r.ok) {
+            const providers = ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll, antigravityAll);
+            // (as the account table has Claude's: its quota, and who is signed in - null where that is not known)
+            for (const x of providers.rows) if (x.month) { try { x.quota = readProviderQuota(x.provider); } catch (e) {} try { const w = withWho({ provider: x.provider }).who; x.account = w ? { signedIn: w.loggedIn !== false, name: String(w.email || '') } : null; } catch (e) {} }
+            return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers }));
+          }
           return send(res, 400, r);
         }
         if (p === '/api/stream') {
@@ -4241,10 +4262,18 @@ function createServer(token, port, deps = {}) {
         const m = Number(body.monthly), w = body.warnPct === undefined ? Budget.DEFAULTS.warnPct : Number(body.warnPct);
         if (!Number.isFinite(m) || m < 0 || m > 1000000) return send(res, 400, { ok: false, error: '預算要是 0 以上的數字（0 表示不設預算）' });
         if (!Number.isFinite(w) || w < 10 || w > 99) return send(res, 400, { ok: false, error: '警示門檻要在 10 到 99 之間' });
-        const next = Budget.clean({ monthly: m, warnPct: w });
+        const next = Budget.clean({ monthly: m, warnPct: w }), whose = body.provider === undefined ? 'claude' : body.provider;
+        if (whose !== 'claude' && !(typeof whose === 'string' && Object.prototype.hasOwnProperty.call(Budget.PROVIDERS, whose))) return send(res, 400, { ok: false, error: '不認得這一家' });
+        if (whose !== 'claude') {
+          const by = Object.assign(Budget.cleanBy(config.value('budgetBy', {})), { [whose]: next }), told = Object.assign({}, config.value('budgetStateBy', {})); delete told[whose];
+          config.setValue('budgetBy', by); config.setValue('budgetStateBy', told);
+          for (const k of ['warn', '100']) notices.close('budget:' + ymOf(new Date()) + ':' + whose + ':' + k, 'budget changed');
+          budgetCheck();
+          return send(res, 200, { ok: true, settings: next });
+        }
         config.setValue('budget', next);
         config.setValue('budgetState', null);   // a new budget: what was said about the old one no longer counts
-        notices.closeKind('budget', 'budget changed');
+        for (const k of ['warn', '100']) notices.close('budget:' + ymOf(new Date()) + ':' + k, 'budget changed');   // (the other providers' stay)
         budgetCheck();
         return send(res, 200, { ok: true, settings: next });
       }

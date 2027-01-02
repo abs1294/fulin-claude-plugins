@@ -11,7 +11,7 @@
 //   node codex-usage.js --refresh   brings it up to date and prints one line {ok, at, files, read, error?}
 'use strict';
 const fs = require('fs'), path = require('path');
-const { num, ymOf, walk, collect, main } = require('./lib-tool-usage');
+const { num, ymOf, walk, collect, main, addCall, split } = require('./lib-tool-usage');
 const FIELDS = [['in', 'input_tokens'], ['cached', 'cached_input_tokens'], ['out', 'output_tokens'], ['reason', 'reasoning_output_tokens']];
 const homeOf = () => require('../hooks/codex-limits.js').codexHome();   // ($CODEX_HOME read as the limits read it: ~, a relative one)
 const sourceOf = (m) => {
@@ -24,11 +24,13 @@ const sourceOf = (m) => {
 // one, and one counted from the start again, count their own reply only: a run carried on from another may begin with the other's
 // total. From the start again (each time a run is resumed): less than the one before, or all of it that one reply's own - which can
 // be more than what the one before came to (2026-12-24: 7 of 4 597 logs were short by all but the difference).
-const WANTED = /"type":"(?:session_meta|turn_context|task_started|token_count)"/;
+const WANTED = /"type":"(?:session_meta|turn_context|task_started|token_count|compacted)"/;
 function readRun(file, size) {
   const buf = fs.readFileSync(file).subarray(0, size);
   let meta = null, before = null, last = 0; const months = {}, contexts = [];
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = { turns: 0, noTokens: 0, in: 0, cached: 0, out: 0, reason: 0, last: 0 }); m.last = Math.max(m.last, ts); return m; };
+  const stat = { compacts: 0, context: 0, window: 0 };
+  let model = '', role = '';   // role: a subagent's, out of the run's beginning
   let started = 0, open = 0, ctx = null;   // open: when the turn going on began, while no count has come for it
   for (let at = 0; at < buf.length;) {
     let end = buf.indexOf(10, at); if (end < 0) end = buf.length;
@@ -36,24 +38,28 @@ function readRun(file, size) {
     if (!WANTED.test(head)) continue;
     let j; try { j = JSON.parse(buf.toString('utf8', from, end)); } catch (e) { continue; }
     const p = j.payload || {}, ts = Date.parse(j.timestamp);
-    if (j.type === 'session_meta') { if (!meta) meta = p; continue; }
+    if (j.type === 'session_meta') { if (!meta) { meta = p; const sub = p.source && typeof p.source === 'object' && p.source.subagent; if (sub) role = String(p.agent_role || (sub.thread_spawn && sub.thread_spawn.agent_role) || '?').slice(0, 80); } continue; }
     if (!(ts > 0)) continue;
-    if (j.type === 'turn_context') { contexts.push(ctx = { ts, got: false }); continue; }
+    if (j.type === 'compacted') { stat.compacts++; continue; }
+    if (j.type === 'turn_context') { if (typeof p.model === 'string') model = p.model.slice(0, 80); contexts.push(ctx = { ts, got: false }); continue; }
     if (j.type !== 'event_msg') continue;
     if (p.type === 'task_started') { if (open) month(open).noTokens++; open = ts; started++; month(ts).turns++; last = Math.max(last, ts); continue; }
     if (p.type !== 'token_count' || !p.info || !p.info.total_token_usage) continue;
     const total = p.info.total_token_usage, one = p.info.last_token_usage || total, b = month(ts);
     const again = !before || num(total.total_tokens) < num(before.total_tokens) || (num(total.total_tokens) > num(before.total_tokens) && num(total.total_tokens) === num(one.total_tokens));
-    for (const [k, f] of FIELDS) b[k] += again ? num(one[f]) : num(num(total[f]) - num(before[f]));
+    const grew = (f) => (again ? num(one[f]) : num(num(total[f]) - num(before[f]))), d = {};
+    for (const [k, f] of FIELDS) b[k] += d[k] = grew(f);
+    if (d.in + d.out > 0) addCall(b, ts, model, role, Object.assign({ out: d.out }, split(d.in, d.cached, grew('cache_write_input_tokens'))));   // (told again with nothing new: no call)
+    if (num(one.input_tokens)) { stat.context = num(one.input_tokens); stat.window = num(p.info.model_context_window); }
     before = total; last = Math.max(last, ts); open = 0; if (ctx) ctx.got = true;
   }
   if (open) month(open).noTokens++;
   if (!meta || !(meta.id || meta.session_id)) return null;
   if (!started) for (const c of contexts) { const m = month(c.ts); m.turns++; if (!c.got) m.noTokens++; }   // (an older Codex that did not write task_started)
-  return { id: String(meta.id || meta.session_id), dir: path.win32.basename(String(meta.cwd || '')).slice(0, 120), src: sourceOf(meta), last, months };
+  return { id: String(meta.id || meta.session_id), dir: path.win32.basename(String(meta.cwd || '')).slice(0, 120), src: sourceOf(meta), last, months, stat };
 }
 
-const TOOL = { name: 'codex', v: 3, fields: FIELDS.map((f) => f[0]), read: readRun,
+const TOOL = { name: 'codex', v: 4, fields: FIELDS.map((f) => f[0]), read: readRun, home: homeOf,
   // (by name: archived, it is the same run)
   files: (home = homeOf()) => ['sessions', 'archived_sessions'].flatMap((d) => walk(path.join(home, d), /^rollout-.*\.jsonl$/)).map((p) => [path.basename(p), p]),
   // The other way to the same figure (tool-check.js): what each call gave for itself, one told again with the same total left out

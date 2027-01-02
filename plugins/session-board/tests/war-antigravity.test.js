@@ -94,7 +94,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     assert.deepStrictEqual(mine.tables[1].rows, ['side-project|3,700|7', 'work|1,500|2']);
     assert.match(mine.tables[2].rows[0], /^side-project看板以外的，或已從看板刪掉的 · .+\|3,700\|7$/);
     assert.match(mine.tables[2].rows[1], /^看板上的 agy 對話看板上的對話 · .+\|1,500\|2$/, 'the board\'s own by its name here');
-    assert.match(mine.note, /^這台電腦上所有的 Antigravity CLI 對話都算：看板、終端機。數字來自 Antigravity 自己的執行紀錄（.+算的）；Antigravity 不回報費用，所以沒有金額。$/);
+    assert.match(mine.note, /^這台電腦上所有的 Antigravity CLI 對話都算：看板、終端機。數字來自 Antigravity 自己的執行紀錄（.+算的）；cc-statusline 更新到 1\.23\.0 以上、看板重開之後，紀錄還在的月份就會跟 Claude 一樣有金額、每天的長條圖、各模型。$/);
     assert.doesNotMatch(mine.words.replace(/^[\s\S]*?Antigravity 的 tokens/, ''), /Gemini|Codex|Copilot|只留 30 天|只算看板上開的|點數/, 'nothing of another provider\'s on its page');
     assert.deepStrictEqual(mine.checks.map((x) => [x[0], x[2]]), [['quiet', false]]); assert.match(mine.checks[0][1], /^已跟 Antigravity 自己的紀錄逐份比對，2 份全部一致（.+比對）。$/);
     assert.ok(mine.wide <= 0, 'nothing runs off the side: ' + mine.wide);

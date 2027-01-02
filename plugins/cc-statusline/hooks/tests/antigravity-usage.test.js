@@ -86,12 +86,19 @@ try {
   check(same(of(d, 'C'), ['', 0, 3, 3]), 'no count came: told, and no folder known', d.sessions);
   check(d.runs === 3 && d.turns === 7 && d.noTokens === 3 && d.tokens === 99449 + 44 && d.tokens === d.in + d.out && d.cached === 22114 + 22707 + 22835 && d.in === 24474 + 2642 + 2177 + 2288 + d.cached + 10 + 40 && d.out === 201 + 1 + 4, 'this month: what was read from the cache is part of in', d);
   check(same(d.sessions.map((s) => s.length), [7, 7, 7]) && d.sessions[0][2] === '' && d.sessions[0][5] === at(9) && d.cost === undefined, 'a row as Gemini\'s, no price', d.sessions);
+  { const i = d.sessions.findIndex((s) => s[0] === 'A'), c = d.cells.filter((x) => x[1] === i).map((x) => [d.models[x[2]], d.roles[x[3]], ...x.slice(4, 8), x[9]]), sum = d.cells.reduce((s, x) => [s[0] + x[4] + x[6] + x[7], s[1] + x[5]], [0, 0]);
+    check(same(sum, [d.in, d.out]) && same(c, [[['gemini-4-helium', 1, 1], '', 24474 + 2642 + 2177 + 2288, 201, 0, 22114 + 22707 + 22835, 4], [['gemini-4-helium', 1, 1], '?', 10, 1, 0, 0, 1]]), 'by model, each call\'s name out of gen_metadata; the subconversation apart', [c, sum]);
+    const a = d.cells.find((x) => x[1] === i); check(Math.abs(a[8] - (31581 * 1.5 + 67656 * 0.075 + 201 * 7.5) / 1e6) < 1e-8, 'what it costs', a);
+    check(same(d.stats[i], [null, 2288 + 22835, null, 3]), 'compacted and the window not told', d.stats[i]); }
   check(!fs.readdirSync(U).some((f) => fs.readFileSync(path.join(U, f), 'utf8').includes('秘密')), 'no conversation text');
   // the second way comes to the same
   const { readRun, TOOL: its } = require(TOOL);
   for (const id of ['A', 'B', 'C', 'F', 'S']) { const p = fileOf(H, id), x = its.recountFile(p).sum, mine = { in: 0, cached: 0, out: 0, reason: 0 }; for (const m of Object.values(readRun(p).months)) for (const k of Object.keys(mine)) mine[k] += m[k]; check(same(x, mine), 'counted a second way: ' + id, [x, mine]); }
   check(readRun(fileOf(H, 'S')).id === 'A' && readRun(fileOf(H, 'A')).dir === 'my proj', 'whose it is, where it was', readRun(fileOf(H, 'S')));
   r = go(); check(r.read === 0 && r.files === 5, 'nothing new: nothing read', r);
+  // what was counted of a subconversation before calls were told apart is still a subconversation's
+  { const own = path.join(U, '.own.json'), was = fs.readFileSync(own, 'utf8'), j = JSON.parse(was); for (const x of Object.values(j.files.S.months)) delete x.cells; fs.writeFileSync(own, JSON.stringify(j)); go(); const m = month(DEC);
+    check(same(m.cells.filter((x) => m.roles[x[3]] === '?').map((x) => [m.models[x[2]][0], x[4], x[5]]), [['', 10, 1]]), 'a subconversation without its calls', [m.roles, m.cells]); fs.writeFileSync(own, was); go(); }
   let c = compare(), k = read(path.join(U, 'check.json'));
   check(c.ok && c.bad === 0 && c.err === '' && k.v === 1 && k.unread === 0 && same(k.months[DEC], { runs: 4, compared: 4, gone: 0, off: 0, tok: 0 }) && same(k.months[NOV], { runs: 1, compared: 1, gone: 0, off: 0, tok: 0 }), 'compared: agrees', [c, k]);
   check(same(fs.readdirSync(T), []) && shot(path.join(H, '.gemini')) === before, 'comparing leaves nothing either', fs.readdirSync(T));

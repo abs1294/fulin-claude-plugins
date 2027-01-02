@@ -37,7 +37,7 @@
 4. **分得出「沒有」和「還不知道」**：例如帳號沒有 5 小時額度是 null；有但沒在計時是另一種寫法。
 5. **不寫對話內容**：公開介面只有數字、名稱、時間，例外是既有的訊息與摘要檔（見下表）。
 6. **不花使用者的錢、不讓人等**：不跑模型、不送訊息；重的工作在背景做。
-7. **單價只有一份**：`scripts/lib-price.js` 的牌價表。單價改變時要把算過的重算。
+7. **單價只有一份**：Claude 是 `scripts/lib-price.js` 的牌價表，另外四家的模型是 `scripts/lib-tool-price.js`（1.23.0 起）。單價改變時要把算過的重算。
 8. Windows、macOS、Linux 都要對；寫檔要整份換（先寫暫存檔再改名）。
 
 ## 匯總（誰都可以做，照這幾條選）
@@ -74,7 +74,7 @@
 **這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot／Gemini 跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列）；其中 Gemini 用量是 2026-12-18 的擴大——使用者當天要求把 Gemini 加進來（「還是要幫我做 Gemini」），同意它照同一條界線進分家列，這次擴大是經使用者同意的，不是靠既有例外往外推，而 cc-statusline 當時只蒐集 Claude Code 的用量、不收 Codex／Copilot／Gemini（2026-12-24 起三家都收，見本節末），所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
 
 - **範圍只到看板自己啟動的回合**：看板不讀 Codex 的 rollout jsonl、不讀 Copilot／Gemini 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在看板自己的累計裡（全機的讀 cc-statusline，2026-12-24 起），只有這份累計可用時畫面要明說。（Codex 額度是另一回事：由 cc-statusline 蒐集，見下一節。）
-- **只供看板自己的畫面**：不寫公開介面、不作其他 plugin 的來源、不跟 Claude 加總成一個總數、不計價（下面逐條）。
+- **只供看板自己的畫面**：不寫公開介面、不作其他 plugin 的來源、不跟 Claude 加總成一個總數、看板不計價（下面逐條；金額由 cc-statusline 算，見本節末 2027-01-02）。
 - **退場**：哪天要「這台機器全部的 Codex／Copilot／Gemini 用量」或跨 plugin 的合計，就由 cc-statusline 去收原始來源、在這份另開介面，session-board 改讀介面、刪掉自己的累計；在那之前，任何擴大（新欄位、新來源、跨對話合計超出分家列）都要先改這份、經使用者同意，不可以靠「已經有例外了」往外推。
 
 session-board 自己啟動的 Codex／Copilot／Gemini 回合（`lib/codex.js`、`lib/copilot.js`、`lib/gemini.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
@@ -99,11 +99,20 @@ session-board 自己啟動的 Codex／Copilot／Gemini 回合（`lib/codex.js`�
 - **不動 Antigravity 的檔**：agy 可能正在寫。腳本不在原地開資料庫（實測連唯讀開啟都會在旁邊留下 `-shm`、`-wal`），而是把資料庫和它的 `-wal` 複製到系統暫存資料夾裡自己的資料夾、讀完就刪；複製途中檔案又變了就重新複製，三次都不行這次就不讀。`.gemini` 底下不寫、不改、不刪任何東西。只讀有變的對話（看資料庫與 `-wal` 兩個檔的大小和修改時間）。
 - **要 Node 22.13 以上**（內建的 SQLite；22.5 到 22.12 要加 `--experimental-sqlite`）。不夠時不讀，回 `ok:false` 加原因，已經算過的月份檔留著。
 - **誰在讀這一份**：看板的戰情室（session-board 0.110.0 起，`lib/provider-usage.js` 的 `antigravityMonth`），只讀公開介面列的月份檔與對帳檔；看板對話自己的累計顯示仍然只算自己啟動的回合（上一段）。
-- 不啟動 `agy`、不問網路、不讀 Antigravity 的登入檔與設定檔、不寫對話文字、不計價。
+- 不啟動 `agy`、不問網路、不讀 Antigravity 的登入檔與設定檔、不寫對話文字。金額照牌價換算（1.23.0 起，見下面 2027-01-02）。
 
 **2026-12-24 起 Codex 例外**（使用者指出戰情室只算到 5 回合，實際 1,485）：戰情室的 Codex 改讀 cc-statusline 的「Codex 全機用量」（見公開介面），看板、Claude Code 裡叫的、codex exec、終端機都算；讀不到那份（cc-statusline 舊於 1.18.0）才退回只算看板上開的。同日 Copilot 也照辦（使用者同意）：改讀「Copilot 全機用量」（1.19.0 起），讀不到才退回。Gemini 也在同一天照辦（使用者要求）：改讀「Gemini 全機用量」（1.20.0 起），讀不到才退回。Antigravity 在 2026-12-28 照辦（使用者要求）：改讀「Antigravity 全機用量」（1.22.0 起），讀不到才退回。四家的退場條件都已滿足；看板自己的累計只剩兩個用途：該對話自己的顯示、以及 cc-statusline 太舊時的退路。以下是當時的理由：
 
 理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot／Gemini 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
+
+**2027-01-02 起四家也有金額與每日明細**（使用者要求：「希望看到 Claude 有呈現的資訊，其他三家都有，只是數字會根據不同家 AI 而有所不同」）。這一條改掉上面各段的「不計價」「沒有金額」「沒有每天的明細」；那些句子只剩對看板自己的累計（退路）仍然成立。分工不變：
+
+- **cc-statusline 蒐集並計價**（1.23.0 起）：四支 `scripts/<家>-usage.js` 把每次模型呼叫記到它自己的那一天、模型、角色，照 `scripts/lib-tool-price.js` 換成美元，寫進四家每月檔的 `models`、`roles`、`cells`、`stats`。
+- **單價來源**（2027-01-02 讀）：OpenAI `developers.openai.com/api/docs/pricing`、Google `aistudio.google.com/docs/pricing`、Copilot 的 MAI 模型 `docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing`。表上沒有的模型用同一類裡版本最近的那個，並標成暫估；同類也沒有的不計價，不當 0 元。一次呼叫的輸入超過門檻（OpenAI 27 萬 2 千、Google 20 萬）的加價照官方算。單價是手動維護的，不會自己去查；改了之後，下次蒐集會把每個月的金額都重算一次。
+- **Copilot 先用它自己回報的點數**（1 點＝$0.01），沒回報點數的呼叫才照牌價。
+- **看板只匯總與顯示**：`lib/provider-usage.js` 的 `pageOf` 把每月檔整理成跟 Claude 那一頁同樣的形狀，同一段畫面程式畫；看板不讀單價、不讀各家的用量原始紀錄。對話的名稱是內容不是用量，看板自己讀：Codex 的 `session_index.jsonl`、Copilot 的 `workspace.yaml`；Gemini、Antigravity 沒有可以直接讀的名稱，顯示編號。
+- **各家各自的預算**：看板讀同一份每月檔的 `cells` 加總，跟那一家自己的預算比，到門檻通知。各家仍然不加總成一個總數。
+- **還是沒有的**：Copilot、Gemini 的剩餘額度（見下一節）；Gemini、Antigravity 不回報寫入快取與壓縮次數，寫 `null` 或 0 並在畫面顯示「—」；四家的紀錄都不寫是哪個帳號用的。
 
 ## 非 Claude provider 的額度（2026-12-19，使用者批准）
 
@@ -193,10 +202,10 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 | 單一對話用量 | `S/claude-toksum2-<sid>.json` | `v:1`、`at`、`total`：`cost`、`tok`、`mainCost`、`mainTok`、`agentCost`、`agentTok`、`agentRuns`、`unpricedTok`、`approxTok`（後兩個大於 0＝有一部分沒有單價或是暫估單價）；`context`：`{tokens, model, effort, at}`，最近一則回覆送進模型的量，還沒回覆過是 null | 回覆完、送出訊息、子代理結束、狀態列刷新 | `scripts/lib-session-usage.js`（1.10.0 起） |
 | 每則用量紀錄 | `U/records/meta.json`、`U/records/<yyyy-mm>/<專案>.jsonl`（專案＝對話紀錄的資料夾名，超過 180 字的縮短，跟 `meta.projects` 同名） | 一行一則，已去重、已計價。行只增不減，但既有行會改寫：同一則後來讀到較大的 token 數、或牌價變了，就改那一行的 token 與費用（1.19.0 起；快取這些檔的人要看檔案時間，不能只讀新增的部分）。`id` 後面有 `#n` 的是同一則回覆裡第 n 次、被拒前已有輸出的嘗試，照它自己的模型計價。欄位：`id`、`ts`、`sid`、`agent`、`role`、`team`、`file`、`line`、`model`、`key`、`in`、`out`、`cw5`、`cw1`、`rd`、`think`、`cost`、`flag`、`entry`、`acct`；0 與空字串省略；月份照 `ts` 的 UTC。`acct`（1.15.0 起，2026-12-10）＝產生該則的帳號 profile 識別：該 profile 設定目錄絕對路徑的 md5 base64 前 12 字（`scripts/lib-records.js` 的 `acctKey(dir)`；預設帳號算 `~/.claude` 的，所以每個帳號都有值可對應；路徑本身不寫進紀錄）。依據是 hook 指名該對話來收集時的 `CLAUDE_CONFIG_DIR`（那就是該對話跑的帳號），從什麼時候起是哪個帳號另記在 `U/records/.own/accts.json`；全掃收集到的（1.18.0 起）照那個對話自己的 hook 說過的、那一則當時的帳號蓋章，不看全掃程序自己的環境（它不代表那些對話的帳號，蓋了會歸錯）。沒有 `acct`＝不知道是哪個帳號（舊紀錄、那個對話的 hook 從沒說過的、早於它第一次說的），匯總時當未知，不要當預設帳號。`meta.json`：`v:1`、`at`、`prices`、`modelIds`、`projects`、`months`、`records`、`unread`（上次全部看過時有幾份讀不到，不是 0 就代表可能少算）。逐欄說明在 `scripts/lib-records.js` 檔頭。Claude Code 清掉對話紀錄之後仍留著 | 該對話回覆完、送出訊息、子代理結束；全部對話最多 10 分鐘一次（`meta.at`＝上次全部看過的時間） | `scripts/lib-records.js`（1.10.0 起） |
 | 全機用量明細 | `U/cc-statusline-usage-detail.json` | `v:1`、`at`、`sig`、`tz`、`prices`、`modelIds`、`byDay`、`byModel`、`byProject`、`sessions`、`sessionsTotal`、`sessionsRest` | 最多 15 分鐘一次（1.9.x 是 6 小時） | `scripts/all-usage-refresh.js`：從每則用量紀錄匯總（1.9.0 起） |
-| Codex 全機用量 | `U/codex/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`）、`in`、`cached`、`out`、`reason`、`runs`、`noTokens`（1.19.0 起：Codex 沒寫下 token 的回合數，多半是中途停掉或失敗；它們用了多少不在任何數字裡）、`sessions`：`[id, 專案資料夾名, 來源, tokens, turns, 最後時間(毫秒), noTokens]`，tokens 多到少。來源：`board` 看板、`claude` Claude Code 裡叫的、`exec` codex exec、`terminal` 終端機、`other`。沒有對話文字、沒有金額（Codex 不回報） | 有人請它蒐集時（見入口） | `scripts/codex-usage.js`（1.18.0 起）：讀 Codex 自己的執行紀錄 `sessions/`、`archived_sessions/` 的 rollout 檔；紀錄檔被刪後，算過的留著 |
-| Copilot 全機用量 | `U/copilot/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`、`noTokens`、`tokens`（＝`in`＋`out`；`cached`、`written` 含在 `in`，`reason` 含在 `out`）、`in`、`cached`、`written`、`out`、`reason`、`credits`（AI Credits）、`noCredits`（沒回報 credits 的呼叫數）、`premiumRequests`（只算由你的訊息開始的呼叫，跟 Copilot 自己的結算相同）、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens, credits, premiumRequests]`。沒有對話文字、沒有金額 | 有人請它蒐集時（見入口） | `scripts/copilot-usage.js`（1.19.0 起）：讀 Copilot CLI 自己的紀錄 `session-state/*/events.jsonl`；紀錄被刪後，算過的留著 |
-| Gemini 全機用量 | `U/gemini/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`（送出的訊息，`/` 和 `?` 開頭的指令不算）、`noTokens`（沒等到帶 token 數的回覆）、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`；工具結果另佔的 token 算在 `in`）、`in`、`cached`、`out`、`reason`、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens]`。子代理的 tokens 算在它的對話裡。沒有對話文字、沒有金額 | 有人請它蒐集時（見入口） | `scripts/gemini-usage.js`（1.20.0 起）：讀 Gemini CLI 自己的紀錄 `.gemini/tmp/*/chats/`；Gemini 預設 30 天清掉自己的紀錄，算過的留著 |
-| Antigravity 全機用量 | `U/antigravity/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`（送出的訊息；跟 Gemini 不同，指令沒有另外扣掉）、`noTokens`（沒等到帶 token 數的模型呼叫）、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`）、`in`（新送的加上從快取讀的）、`cached`（從快取讀的）、`out`、`reason`、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens]`，跟 Gemini 那份同形狀；`id` 是 Antigravity 的對話 id。子對話的 tokens 算在最上層那個對話裡、送給它的訊息不算 `turns`（沒有實測，見「非 Claude provider 的用量」）。沒有對話文字、沒有金額（Antigravity 不回報） | 有人請它蒐集時（見入口）；每天對帳時也會先蒐集一次 | `scripts/antigravity-usage.js`（1.22.0 起）：讀 Antigravity CLI 自己的對話資料庫 `.gemini/antigravity-cli/conversations/*.db`（複製出來讀，不動原檔）；對話被清掉後，算過的留著。要 Node 22.13 以上。只在 Windows、agy 1.6.4 量過 |
+| Codex 全機用量 | `U/codex/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`）、`in`、`cached`、`out`、`reason`、`runs`、`noTokens`（1.19.0 起：Codex 沒寫下 token 的回合數，多半是中途停掉或失敗；它們用了多少不在任何數字裡）、`sessions`：`[id, 專案資料夾名, 來源, tokens, turns, 最後時間(毫秒), noTokens]`，tokens 多到少。來源：`board` 看板、`claude` Claude Code 裡叫的、`exec` codex exec、`terminal` 終端機、`other`。沒有對話文字；1.23.0 起另有 `models`、`roles`、`cells`、`stats`（每天、每個模型的用量與金額，見表下「四家每月檔的每日明細」） | 有人請它蒐集時（見入口） | `scripts/codex-usage.js`（1.18.0 起）：讀 Codex 自己的執行紀錄 `sessions/`、`archived_sessions/` 的 rollout 檔；紀錄檔被刪後，算過的留著 |
+| Copilot 全機用量 | `U/copilot/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`、`noTokens`、`tokens`（＝`in`＋`out`；`cached`、`written` 含在 `in`，`reason` 含在 `out`）、`in`、`cached`、`written`、`out`、`reason`、`credits`（AI Credits）、`noCredits`（沒回報 credits 的呼叫數）、`premiumRequests`（只算由你的訊息開始的呼叫，跟 Copilot 自己的結算相同）、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens, credits, premiumRequests]`。沒有對話文字；1.23.0 起另有 `models`、`roles`、`cells`、`stats`（每天、每個模型的用量與金額，見表下「四家每月檔的每日明細」） | 有人請它蒐集時（見入口） | `scripts/copilot-usage.js`（1.19.0 起）：讀 Copilot CLI 自己的紀錄 `session-state/*/events.jsonl`；紀錄被刪後，算過的留著 |
+| Gemini 全機用量 | `U/gemini/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`（送出的訊息，`/` 和 `?` 開頭的指令不算）、`noTokens`（沒等到帶 token 數的回覆）、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`；工具結果另佔的 token 算在 `in`）、`in`、`cached`、`out`、`reason`、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens]`。子代理的 tokens 算在它的對話裡。沒有對話文字；1.23.0 起另有 `models`、`roles`、`cells`、`stats`（每天、每個模型的用量與金額，見表下「四家每月檔的每日明細」） | 有人請它蒐集時（見入口） | `scripts/gemini-usage.js`（1.20.0 起）：讀 Gemini CLI 自己的紀錄 `.gemini/tmp/*/chats/`；Gemini 預設 30 天清掉自己的紀錄，算過的留著 |
+| Antigravity 全機用量 | `U/antigravity/<yyyy-mm>.json` | `v:1`、`at`、`month`（本機時間）、`turns`（送出的訊息；跟 Gemini 不同，指令沒有另外扣掉）、`noTokens`（沒等到帶 token 數的模型呼叫）、`tokens`（＝`in`＋`out`；`cached` 含在 `in`、`reason` 含在 `out`）、`in`（新送的加上從快取讀的）、`cached`（從快取讀的）、`out`、`reason`、`runs`、`sessions`：`[id, 專案資料夾名, '', tokens, turns, 最後時間(毫秒), noTokens]`，跟 Gemini 那份同形狀；`id` 是 Antigravity 的對話 id。子對話的 tokens 算在最上層那個對話裡、送給它的訊息不算 `turns`（沒有實測，見「非 Claude provider 的用量」）。沒有對話文字；1.23.0 起另有 `models`、`roles`、`cells`、`stats`（每天、每個模型的用量與金額，見表下「四家每月檔的每日明細」） | 有人請它蒐集時（見入口）；每天對帳時也會先蒐集一次 | `scripts/antigravity-usage.js`（1.22.0 起）：讀 Antigravity CLI 自己的對話資料庫 `.gemini/antigravity-cli/conversations/*.db`（複製出來讀，不動原檔）；對話被清掉後，算過的留著。要 Node 22.13 以上。只在 Windows、agy 1.6.4 量過 |
 | 用量對帳 | `U/check.json` | `v:1`、`at`、`unread`（這次讀不到的對話檔數）、`months`：`{yyyy-mm（本機時間）: {records, compared, gone, low, missing, twice, in, out, cw, rd, think, tok, cost}}`。`records`＝紀錄則數、`compared`＝跟原始對話逐欄比過的、`gone`＝原始對話已被 Claude Code 清掉、無從比對的、`low`／`missing`／`twice`＝記少、漏記、重複的則數，其餘是少算的量。三個都是 0＝一致。`low`／`missing` 是自動補過一次之後還剩的 | 一天一次，跟著全機用量更新 | `scripts/usage-check.js`（1.19.0 起）：用另一套讀法重讀原始對話，不共用收集時的程式 |
 | Codex／Copilot／Gemini／Antigravity 對帳 | `U/codex/check.json`、`U/copilot/check.json`、`U/gemini/check.json`、`U/antigravity/check.json` | `v:1`、`at`、`unread`（這次讀不到的紀錄檔數）、`months`：`{yyyy-mm（本機時間）: {runs, compared, gone, off, tok}}`。`runs`＝那個月有用量的執行紀錄數、`compared`＝紀錄還在、這次讀得到而比過的、`gone`＝紀錄已被清掉、無從比對的、`off`＝兩種算法對不上的（自動重讀過一次之後還剩的）、`tok`＝差多少 tokens（多或少都算）。比的是整份紀錄的總數，分不出差在哪個月，所以跨月的紀錄對不上時，它涵蓋的每個月都列、差額相同，各月不可以相加。沒用過的那家沒有這個檔，或 `months` 是空的 | 一天一次，接在用量對帳後面 | `scripts/tool-check.js`（1.20.0 起；Antigravity 1.22.0 起）：Codex 用每次呼叫的數字對累計值，Copilot 用它的結算對逐次紀錄，Gemini 用每則的總數對各分項，Antigravity 用它另外記下的每次模型呼叫（資料庫的 `gen_metadata` 表）對各步驟上記的數字（`steps` 表）；Antigravity 蒐集時讀不懂、這一種讀法卻讀得到的對話也列在 `off`（歸在那個檔最後修改的月份），兩種都讀不到的算 `unread` |
 | 壓縮次數 | `S/claude-compacts-<sid>.json` | `count`＝這段對話自己壓縮幾次、`last`＝最近一次（毫秒）；沒有檔＝0 次。1.11.0 起加 `v:1`、`inherited`＝從哪段對話複製出來時、那段當時已經壓縮過幾次（`--fork-session` 從那段最後一次壓縮接著開始，0＝不是）、`from`＝那段的 session id（認不出來是空字串或沒有）、`inheritedAt`＝帶過來的那次壓縮的時間。畫面上的「壓縮幾次」＝`count + inherited`。1.13.0 起加 `autoPre`＝這段對話自己最近一次**自動**壓縮時 context 有多少 tokens（對話紀錄壓縮邊界的 `compactMetadata.preTokens`；你下的 /compact 不算）、`autoAt`＝那次的時間（毫秒）；沒自動壓縮過就沒有這兩欄。autoCompactWindow 是 auto 或沒設時，Claude Code 在哪裡壓縮沒有寫在任何設定裡，這是它實際壓縮的位置。對話紀錄裡自己的壓縮邊界比 hook 記的多（狀態檔被清過、當時沒裝）時，`count` 補到邊界數；只補最近 30 天有動的對話 | 壓縮時；回覆完、每 10 分鐘全機看一次對話紀錄時補上 | `hooks/compact-monitor.js`、`scripts/lib-compacts.js`（由 `scripts/lib-records.js` 執行） |
@@ -207,6 +216,15 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 | skill | `S/claude-skills-<sid>.json` | `{名稱: {count, last}}`；只留最近的 | 用到時 | `hooks/skill-tracker.js` |
 | MCP 呼叫 | `S/claude-mcp-<sid>.json` | `{名稱: {count, errors, last}}`；只留最近的 | 用到時 | `hooks/mcp-tracker.js` |
 | 改過的檔 | `S/claude-files-<sid>.json` | 檔名陣列，最近 8 個 | 改檔時 | `hooks/file-tracker.js` |
+
+**四家每月檔的每日明細**（`U/codex`、`U/copilot`、`U/gemini`、`U/antigravity` 的 `<yyyy-mm>.json`，1.23.0 起；`v` 仍是 1，只加欄位，舊檔沒有這四欄時當作「還沒有」，不當 0）：
+
+- `models`：`[模型名, 單價是否確定(1/0), 有沒有單價(1/0)]`。模型名空字串＝紀錄沒寫是哪個模型。同一個模型的呼叫單價情形不同（Copilot 只有一部分回報點數）時會有好幾列，顯示時要自己併。
+- `roles`：`''`＝對話自己，其他是子代理的名稱，`'?'`＝子代理但不知道名稱。一個子代理一列，所以同名的會有好幾列；要數派了幾次就數列數。
+- `cells`：`[日, sessions 的第幾個, models 的第幾個, roles 的第幾個, 輸入(不含快取), 輸出, 寫入快取, 讀取快取, 美元, 呼叫次數]`，索引從 0 起。`輸入＋寫入快取＋讀取快取` 加總＝那個月的 `in`，`輸出` 加總＝`out`。沒有單價的那幾列美元是 0，要看 `models` 的第三欄分辨，不可以當成免費。
+- `home`（只有 Codex、Copilot）：這次讀的是哪個資料夾（已解開 `CODEX_HOME`／`COPILOT_HOME`）。要在那裡找別的東西（例如對話名稱）就用它，不要自己再解一次。
+- `stats`：跟 `sessions` 同順序，`[壓縮次數, 最近一次呼叫的輸入 tokens, 模型視窗大小, 送出的訊息數]`，是整個對話到現在的，不只這個月；那一家不回報的是 `null`。
+- 紀錄檔在 1.23.0 之前就被刪掉的（對話自己的或它子代理的那一份），那一份的整個月記在它最後那一天、模型名空字串、沒有金額。
 
 不是公開介面（只有 cc-statusline 自己用）：`~/.claude/rate-limit-snapshots.json`、`U/cc-statusline-all-usage.json`、`U/cc-statusline-cumulative.json`、`U/cc-statusline-prices.json`、`U/records/.own/`、`U/codex/.own.json`、`U/copilot/.own.json`、`U/gemini/.own.json`、`U/antigravity/.own.json`、`U/<codex｜copilot｜gemini｜antigravity>/.check.json`、`S/claude-crons-*`、`S/claude-agent-models-*`。
 

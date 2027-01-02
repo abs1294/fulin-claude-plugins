@@ -12,13 +12,14 @@
 //   node copilot-usage.js --refresh   brings it up to date and prints one line {ok, at, files, read, error?}
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
-const { num, ymOf, collect, main, dirOf } = require('./lib-tool-usage');
+const { num, ymOf, collect, main, dirOf, addCall, split } = require('./lib-tool-usage');
 const FIELDS = ['in', 'cached', 'written', 'out', 'reason', 'nano', 'premium', 'noCredits'];
 const homeOf = () => { const v = (process.env.COPILOT_HOME || '').trim(); return v ? path.resolve(os.homedir(), v.replace(/^~(?=[\\/]|$)/, os.homedir())) : path.join(os.homedir(), '.copilot'); };
 
-const WANTED = /"type":"(?:session\.start|user\.message|session\.usage_record)"/;
+const WANTED = /"type":"(?:session\.start|user\.message|session\.usage_record|session\.compaction_complete)"/;
 function readRun(file, size) {
   const buf = fs.readFileSync(file).subarray(0, size), months = {}, calls = new Set();
+  const stat = { compacts: 0, context: 0, window: 0 };
   let id = '', dir = '', last = 0, open = 0;
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = Object.assign({ turns: 0, noTokens: 0, last: 0 }, Object.fromEntries(FIELDS.map((f) => [f, 0])))); m.last = Math.max(m.last, ts); last = Math.max(last, ts); return m; };
   for (let at = 0; at < buf.length;) {
@@ -29,20 +30,23 @@ function readRun(file, size) {
     const d = j.data || {}, ts = Date.parse(j.timestamp);
     if (j.type === 'session.start') { if (!id) { id = String(d.sessionId || ''); dir = path.win32.basename(String((d.context && d.context.cwd) || '')).slice(0, 120); } continue; }
     if (!(ts > 0)) continue;
+    if (j.type === 'session.compaction_complete') { if (d.success !== false) stat.compacts++; continue; }
     if (j.type === 'user.message') { if (open) month(open).noTokens++; open = ts; month(ts).turns++; continue; }
     const u = d.usage; if (j.type !== 'session.usage_record' || !u || typeof u !== 'object') continue;
     const call = u.accounting && u.accounting.usageId; if (call) { if (calls.has(call)) continue; calls.add(call); }
     const m = month(ts), nano = u.copilotUsage && u.copilotUsage.totalNanoAiu; open = 0;
     m.in += num(u.inputTokens); m.out += num(u.outputTokens); m.cached += num(u.cacheReadTokens); m.written += num(u.cacheWriteTokens); m.reason += num(u.reasoningTokens);
     if (Number.isFinite(nano)) m.nano += num(nano); else m.noCredits++;
+    addCall(m, ts, String(u.model || '').slice(0, 80), '', Object.assign({ out: num(u.outputTokens) }, split(u.inputTokens, u.cacheReadTokens, u.cacheWriteTokens), Number.isFinite(nano) ? { nano: num(nano) } : {}));
+    if (num(u.inputTokens)) { stat.context = num(u.inputTokens); stat.window = num(u.maxPromptTokens); }
     if (u.initiator === 'user') m.premium += num(u.cost);
   }
   if (open) month(open).noTokens++;
-  return id ? { id, dir, src: '', last, months } : null;
+  return id ? { id, dir, src: '', last, months, stat } : null;
 }
 
 const credits = (x) => Math.round(x.nano / 1e3) / 1e6;
-const TOOL = { name: 'copilot', v: 1, fields: FIELDS, read: readRun,
+const TOOL = { name: 'copilot', v: 2, fields: FIELDS, read: readRun, home: homeOf,
   files: (home = homeOf()) => { const at = path.join(home, 'session-state'); let es = []; try { es = fs.readdirSync(at, { withFileTypes: true }); } catch (e) {} return es.filter((e) => e.isDirectory()).map((e) => [e.name, path.join(at, e.name, 'events.jsonl')]).filter(([, p]) => fs.existsSync(p)); },
   // The other way to the same figure (tool-check.js): its own closing account, which goes on when a conversation is resumed, and
   // the calls after the last one

@@ -53,7 +53,7 @@
 // node:sqlite: Node 22.13 and later (22.5 to 22.12 only with --experimental-sqlite); without it nothing is read and it says so.
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
-const { ymOf, collect, main, dirOf } = require('./lib-tool-usage');
+const { ymOf, collect, main, dirOf, addCall, split } = require('./lib-tool-usage');
 const FIELDS = ['in', 'cached', 'out', 'reason'], TMP = 'cc-agy-db-', TMP_STALE_MS = 3600000, CALL_MAX = 1e9;
 const NO_SQLITE = '讀 Antigravity 的對話紀錄要 Node 22.13 以上（22.5 到 22.12 要加 --experimental-sqlite），這裡是 ' + process.version;
 const homeOf = () => path.join(path.resolve(os.homedir(), process.env.ANTIGRAVITY_CLI_HOME || ''), '.gemini', 'antigravity-cli');
@@ -164,6 +164,20 @@ function namesIn(m, outer, inner) {
 }
 // Is what names these conversations another conversation's - copied in by a branch? (naming none: this file's own)
 const copied = (names, kin) => names.length > 0 && !names.some((x) => kin.has(x));
+// Which model each call ran on: gen_metadata has the name (1.19), the steps have the time; both have the call's own figures, and
+// by those the two are put together (measured 2027-01-02: 31 calls in 30 conversations, as many rows in one as in the other).
+// -> (a call's figures) -> the name, '' when it cannot be told. (Names only: a table that cannot be read takes no figure with it.)
+function modelsOf(db, kin) {
+  const by = new Map(), key = (u) => [u.in, u.cached, u.out, u.reason].join();
+  try {
+    for (const r of db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all()) {
+      const call = partOf(blobOf(r.data), 1), u = call && partOf(call, 4), name = call && only(call, 19, 2);
+      if (!u || !name || copied(namesIn(call, 20, 2), kin)) continue;
+      const k = key(usageOf(u)); if (!by.has(k)) by.set(k, []); by.get(k).push(Buffer.from(name).toString('utf8').slice(0, 80));
+    }
+  } catch (e) {}
+  return (u) => (by.get(key(u)) || []).shift() || '';
+}
 // One conversation's database -> {id, dir, src, last, months: {ym: {turns, noTokens, in, cached, out, reason, last}}}.
 // A table that is not there, a step that cannot be read as measured: thrown (collect() counts it failed and reads it again
 // the next time), no figure is made of half of it. None yet said in it: no months.
@@ -171,7 +185,9 @@ function readRun(file) {
   const { own, id, kin, list } = kinOf(file);
   const sub = id !== own, months = {}; let last = 0, open = 0;
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = { turns: 0, noTokens: 0, in: 0, cached: 0, out: 0, reason: 0, last: 0 }); m.last = Math.max(m.last, ts); last = Math.max(last, ts); return m; };
+  const stat = {};
   withCopy(file, (db) => {
+    const modelOf = modelsOf(db, kin);
     for (const r of db.prepare('SELECT step_type AS type, metadata FROM steps WHERE step_type IN (14, 15) ORDER BY idx').all()) {
       const m = blobOf(r.metadata);
       if (copied(namesIn(m, 20, 4), kin)) continue;   // (a branch's copy of the conversation it was cut from: that one's)
@@ -180,13 +196,14 @@ function readRun(file) {
       const u = partOf(m, 9); if (!u) continue;   // (a call with no count: the message before it stays without one)
       const x = usageOf(u), t = month(ts); open = 0;
       for (const k of FIELDS) t[k] += x[k];
+      addCall(t, ts, modelOf(x), sub ? '?' : '', Object.assign({ out: x.out }, split(x.in, x.cached, 0))); if (!sub) stat.context = x.in;
     }
   });
   if (open) month(open).noTokens++;
-  return { id, dir: (list.get(own) || {}).dir || (list.get(id) || {}).dir || '', src: '', last, months };
+  return { id, dir: (list.get(own) || {}).dir || (list.get(id) || {}).dir || '', src: '', last, months, stat };
 }
 
-const TOOL = { name: 'antigravity', v: 1, fields: FIELDS, read: readRun, stat: statOf,
+const TOOL = { name: 'antigravity', v: 2, fields: FIELDS, read: readRun, stat: statOf, isSub: (key, r) => r.id !== key,
   files: (home = homeOf()) => { const at = path.join(home, 'conversations'); let names = []; try { names = fs.readdirSync(at); } catch (e) {} return names.filter((n) => /\.db$/i.test(n)).map((n) => [n.slice(0, -3), path.join(at, n)]); },
   // The other way to the same figure (tool-check.js): what agy wrote down of each model call in gen_metadata, added up here on
   // its own, not by what reads the steps

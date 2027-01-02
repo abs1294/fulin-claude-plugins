@@ -25,6 +25,7 @@
 // pretending it is 0. Claude's row is not computed here from anything new: the caller passes
 // the month total the board already adds up from cc-statusline's records (lib/monthly.js).
 
+const fs = require('fs'), os = require('os'), path = require('path');
 const num = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
 // A figure that may simply not have been recorded (an old month's total with no
 // call count, 2026-12-12): null for unknown, never num()'s 0 dressed up as one.
@@ -223,6 +224,7 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll, anti
   // Claude Code and `codex exec` were left out, as were conversations deleted from the board). Taken when it has any and no
   // fewer turns than the board itself counted (another CODEX_HOME, or not brought up to date: the board's own stays).
   const takeAll = (row, all, idOf, o) => {
+    if (all && !(all.runs > 0) && row.turns === 0 && row.tokens === 0) row.month = pageOf(all, ym, () => null);   // (none yet this month: the same page, at 0)
     if (!all || !(all.runs > 0) || !(all.turns >= num(row.turns))) return;
     const mine = new Map(list.filter((c) => c && c.provider === row.provider && idOf(c)).map((c) => [idOf(c), c]));
     const by = (i) => { const m = new Map(); for (const s of all.sessions) { const x = m.get(s[i]) || { name: s[i], tokens: 0, turns: 0, runs: 0 }; x.tokens += s[3]; x.turns += s[4]; x.runs++; m.set(s[i], x); } return [...m.values()].sort((a, b) => b.tokens - a.tokens); };
@@ -233,8 +235,10 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll, anti
       conversations: all.runs, legacy: 0, sources: by(2), projects: by(1).slice(0, 15), projectsTotal: by(1).length,
       list: all.sessions.slice(0, 30).map((s) => { const c = mine.get(s[0]); return { sessionId: c ? c.sessionId : '', title: c && typeof c.title === 'string' ? c.title : '', project: s[1], source: s[2], at: s[5], tokens: s[3], turns: s[4], credits: o.board ? knownNum(s[7]) : null, premiumRequests: o.board ? knownNum(s[8]) : null }; }),
     });
+    row.month = pageOf(all, ym, (id) => mine.get(id));
     if (o.board) Object.assign(row, { credits: knownNum(all.credits), creditsPartial: num(all.noCredits) > 0, premiumRequests: knownNum(all.premiumRequests), premiumRequestsPartial: false });
   };
+  // (.month: the page Claude's month has, of this provider - see pageOf)
   takeAll(codex, codexAll, (c) => c.threadId, {});
 
   // Copilot: credits / premiumRequests / tokens are each unknown until a run or call reports them, so
@@ -330,12 +334,68 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll, anti
   return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini, antigravity] };
 }
 
+// A provider's month in the shape Claude's has (scripts/usage-scan.js: total days, and each day's part as `slice`), so the war room
+// draws it with the same code and shows the same things (asked 2027-01-02: what Claude's page shows, the others' are to show too).
+// Out of cc-statusline's file alone, prices on it already (its models, roles, cells, stats - 1.23.0 on).
+// null: a file from before those; the page shows the plain figures then.
+// roles: 'src:<who started it>' for a conversation itself, 'sub:<name>' for a subagent's. stats: by conversation, [compacted, in the
+// last call, the model's window, messages], null where the tool does not say. boardOf(run id) -> the board's conversation, or undefined.
+function pageOf(all, ym, boardOf) {
+  if (![all.models, all.roles, all.cells, all.stats].every(Array.isArray)) return null;
+  const [y, m] = ym.split('-').map(Number), daysInMonth = new Date(y, m, 0).getDate(), titles = titlesOf(all.tool, all.home);
+  const slice = { models: all.models, projects: [], roles: [], runs: [], sessions: [], cells: [] }, ix = new Map(), stats = {}, premium = {}, nameOf = new Map();
+  const titled = (id) => { if (!nameOf.has(id)) nameOf.set(id, titles(id)); return nameOf.get(id); };   // (looked up once a conversation, not once a cell)
+  const at = (table, key, row) => { if (!ix.has(key)) { ix.set(key, table.length); table.push(row); } return ix.get(key); };
+  const days = Array.from({ length: daysInMonth }, (_, i) => ({ day: i + 1, in: 0, out: 0, cw: 0, cr: 0, tok: 0, cost: 0, n: 0 }));
+  for (const [day, si, mi, ri, i, o, cw, cr, cost, n] of all.cells) {
+    const s = all.sessions[si], d = days[day - 1]; if (!s || !d) continue;
+    const c = boardOf(s[0]), sid = c ? c.sessionId : s[0], sub = all.roles[ri], role = sub ? 'sub:' + sub : 'src:' + s[2];
+    const pi = at(slice.projects, 'p' + s[1], [s[1], s[1], s[1]]), r = at(slice.roles, 'r' + role, role), run = at(slice.runs, 'n' + si + '|' + ri, [pi, r, 0, sub ? 1 : 0]);
+    const x = at(slice.sessions, 's' + sid, [sid, pi, (c && typeof c.title === 'string' && c.title) || titled(s[0])]);
+    slice.cells.push([day, run, mi, x, i, o, cw, cr, cost, n]);
+    d.in += i; d.out += o; d.cw += cw; d.cr += cr; d.tok += i + o + cw + cr; d.cost += cost; d.n += n;
+    if (Array.isArray(all.stats[si])) stats[sid] = all.stats[si];
+  }
+  // (Copilot alone tells these: how many premium requests a conversation took in the month)
+  if (all.tool === 'copilot') for (const s of all.sessions) { const n = knownNum(s[8]), c = boardOf(s[0]); if (n !== null) premium[c ? c.sessionId : s[0]] = n; }
+  return { ok: true, month: ym, from: new Date(y, m - 1, 1).getTime(), to: new Date(y, m, 1).getTime(), daysInMonth, computedAt: all.at, dataAt: all.at,
+    priced: !all.cells.length || all.models.some((x) => x[2]), noWritten: ['gemini', 'antigravity'].includes(all.tool), days, slice, stats, premium };
+}
+// What a month of a provider comes to in money so far (the budget's check), null: not known
+const costOfMonth = (all) => (all && Array.isArray(all.cells) ? all.cells.reduce((n, c) => n + num(c[8]), 0) : null);
+
+// The names the tools themselves keep for their conversations: a title, as Claude's conversations have theirs (content, not use - read
+// here as the others' titles are). Codex: session_index.jsonl, the last line of each; Copilot: workspace.yaml of each. The others
+// keep none that can be read without opening their databases. -> (run id) -> the title or ''
+const named = new Map();   // file -> {sig, titles | title}
+const sigOf = (f) => { try { const s = fs.statSync(f); return s.size + ':' + s.mtimeMs; } catch (e) { return ''; } };
+const tidyTitle = (t) => String(t || '').replace(/\s+/g, ' ').replace(/^Codex Companion Task: /, '').trim().slice(0, 200);
+// home: the tool's folder as the collector found it (its own file tells; none: where it is by default)
+function titlesOf(tool, home) {
+  if (tool === 'codex') {
+    const f = path.join(home || path.join(os.homedir(), '.codex'), 'session_index.jsonl'), sig = sigOf(f); let k = named.get(f);
+    if (!k || k.sig !== sig) {
+      k = { sig, titles: new Map() };
+      if (sig) try { for (const l of fs.readFileSync(f, 'utf8').split('\n')) { let j; try { j = JSON.parse(l); } catch (e) { continue; } if (j && j.id) k.titles.set(j.id, tidyTitle(j.thread_name)); } } catch (e) {}
+      named.set(f, k);
+    }
+    return (id) => k.titles.get(id) || '';
+  }
+  if (tool === 'copilot') return (id) => {
+    if (!/^[\w-]+$/.test(id)) return '';
+    const f = path.join(home || path.join(os.homedir(), '.copilot'), 'session-state', id, 'workspace.yaml'), sig = sigOf(f), was = named.get(f);
+    if (was && was.sig === sig) return was.title;
+    let title = ''; if (sig) try { const m = /^name: (.+)$/m.exec(fs.readFileSync(f, 'utf8')); title = m ? m[1].trim() : ''; if (/^"/.test(title)) title = JSON.parse(title); else title = title.replace(/^'(.*)'$/, (_, x) => x.replace(/''/g, "'")); } catch (e) {}
+    title = /^[|>][+-]?$/.test(title) ? '' : tidyTitle(title); named.set(f, { sig, title }); return title;
+  };
+  return () => '';
+}
+
 // cc-statusline's month of every Codex / Copilot / Gemini / Antigravity run (its public files), brought up to date first: by its own collector,
 // at most once a minute unless forced. No such collector (an older cc-statusline) or no file: null, and the board's own is shown.
 // (Antigravity's, 2026-12-28: scripts/antigravity-usage.js --refresh and <usage-data>/antigravity/<yyyy-mm>.json + check.json,
 // in Gemini's shape - cc-statusline's docs/data-boundary.md. A cc-statusline from before it has no such script: null.)
 // check: how that month compared with the tool's own logs (cc-statusline scripts/tool-check.js, once a day); null: not compared yet.
-const fs = require('fs'), os = require('os'), path = require('path');
 const USAGE = () => path.join(os.homedir(), '.claude', 'usage-data');
 const jobs = new Map();   // tool -> {at, job}
 // (these are there or not: no version of one could not be asked. Looked for by a word in it, 1.19.0's were not found - 2026-12-24)
@@ -351,7 +411,7 @@ async function toolMonth(name, ym, force, o = {}) {
   if (s.job) await s.job;
   try {
     const j = JSON.parse(fs.readFileSync(path.join(USAGE(), name, ym + '.json'), 'utf8'));
-    return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? Object.assign(j, { check: monthCheck(path.join(name, 'check.json'), ym) }) : null;
+    return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? Object.assign(j, { tool: name, check: monthCheck(path.join(name, 'check.json'), ym) }) : null;
   } catch (e) { return null; }
 }
 const codexMonth = (ym, force, o) => toolMonth('codex', ym, force, o), copilotMonth = (ym, force, o) => toolMonth('copilot', ym, force, o), geminiMonth = (ym, force, o) => toolMonth('gemini', ym, force, o), antigravityMonth = (ym, force, o) => toolMonth('antigravity', ym, force, o);
@@ -366,4 +426,4 @@ function monthCheck(file, ym) {
   } catch (e) { return null; }
 }
 
-module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, antigravityMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, emptyAntigravity, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, noteAntigravity, aggregate };
+module.exports = { toolMonth, costOfMonth, findUsage, codexMonth, copilotMonth, geminiMonth, antigravityMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, emptyAntigravity, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, noteAntigravity, aggregate };

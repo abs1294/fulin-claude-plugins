@@ -1409,9 +1409,9 @@
   .bars { position: relative; } .bcol { position: relative; } .bcol:hover .b, .bcol.on .b { filter: brightness(1.15); } .bcol:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r-s); }
   /* a day's numbers and, right above its bar, the button of its summary: straight up from the bar, never across another's.
      One of it, moved to the day under the pointer (dayPop): going to it past another bar does not change the day */
-  .bpop { position: absolute; z-index: 12; display: grid; justify-items: center; gap: 6px; white-space: nowrap; padding: 8px 12px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); font-size: var(--fs-md); }
+  .bpop { position: absolute; z-index: 12; display: grid; justify-items: center; gap: 6px; width: max-content; max-width: 100%; box-sizing: border-box; text-align: center; padding: 8px 12px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); font-size: var(--fs-md); }
   .bpop[hidden] { display: none; } .bpop::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 12px; }
-  @media (max-width: 600px) { .bpop { position: fixed; left: 16px !important; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom, 0px)) !important; white-space: normal; } }
+  @media (max-width: 600px) { .bpop { position: fixed; width: auto; max-width: none; left: 16px !important; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom, 0px)) !important; white-space: normal; } }
   @media (max-width: 600px) { body.tabs-on .bpop { bottom: calc(var(--tabbar-room, 96px) + env(safe-area-inset-bottom, 0px)) !important; } }   /* (above the bar at the bottom: it lay under it - 2026-12-14) */
   .axis .kept { position: relative; } .axis .kept::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--fill-ok); }
   .bars { touch-action: pan-y; user-select: none; -webkit-user-select: none; } .bcol { cursor: pointer; } .bars.picking, .bars.picking .bcol { cursor: ew-resize; } .bars.picking .bpop { display: none; } .bcol.off .b { opacity: .28; }
@@ -1447,6 +1447,7 @@
   .mtable.accts .t, .mtable.accts .q { min-width: 0; }
   .mtable.accts .q { color: var(--dim); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
   .mtable.accts .q span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mtable.accts .q span.why { white-space: normal; }   /* (why there is none: a sentence, whole) */
   .mtable.accts .q b { color: var(--ink); font-weight: 600; }
   .mtable.accts .q b.used { color: var(--red); }
   /* The cards that pick Claude / Codex / Copilot / Gemini (2026-12-17), over the figures they change: the one picked in the tint
@@ -5567,8 +5568,8 @@ const TOUR_CHAPTERS=[
 ["queue", "home", "", "排好順序，快用完就接下一個", "在設定的「帳號」把你的帳號和各家排好。第一個快用完時，看板會問你要不要接到第二個。", "額度卡上的小圓點和 ⇄", "小圓點是目前排到哪一個。按 ⇄ 可以看整條順序、自己先換；自己換不會寫交接摘要：換 Claude 帳號，開著的 Claude 對話下一句就用新帳號；換到另一家，之後開的對話才用那一家。"],
 ["toast", "home", "", "快用完會先問你，不會偷偷換", "額度用到 98% 左右，畫面上方會跳出提醒。你按確認才換；按「稍後」，這一輪就不再提醒。", "畫面上方的提醒", "你沒確認，就算用到 100% 也不會自動換。後面沒有能接手的，就不會跳。幾 % 提醒可以在設定改。"],
 ["input", "home", "", "換過去之後，接著聊就好", "你按確認後，換成另一個 Claude 帳號的，照常說下一句就好。換成另一家的，看板會寫好交接摘要，開一個新對話接著做。", "首頁的輸入框", "換 Claude 帳號之前，會先把進行中的對話整理成重點，接起來比較省額度。換另一家時，原本的對話會留著，並標記已交接。"],
-["war-kpi", "war", "", "這個月用了多少，看戰情室", "Claude 這個月用了多少、換算成費用是多少。也用別家的話，按最上面的卡片換著看。", "「戰情室」頁最上面", "金額是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢。想控制就按「設定預算」，到門檻會通知你。下面每天一根長條，點兩根可以只算那幾天。換算費用、預算和長條圖只有 Claude 有；別家列的是它們自己回報的用量，不換算成錢。"],
-["war-tables", "war", "", "花在哪個專案、哪個模型", "看 Claude 的用量時，下面的分頁可以換著看，找出用最多的是哪一個。", "長條圖下面的明細", "點欄位名稱可以排序，按「匯出 CSV」能存成檔案，用 Excel 開。換到別家時沒有這些分頁，列的是那一家自己的明細。"],
+["war-kpi", "war", "", "這個月用了多少，看戰情室", "這個月用了多少、換算成費用是多少，先看到的是 Claude。也用別家的話，按最上面的卡片換著看。", "「戰情室」頁最上面", "金額是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢。想控制就按「設定預算」，到門檻會通知你。下面每天一根長條，點兩根可以只算那幾天。每一家都是同樣的內容，預算也各設各的。"],
+["war-tables", "war", "", "花在哪個專案、哪個模型", "下面的分頁可以換著看，找出用最多的是哪一個。", "長條圖下面的明細", "點欄位名稱可以排序，按「匯出 CSV」能存成檔案，用 Excel 開。換到別家時也是這幾個分頁。"],
 ["acct-portable", "settings", "", "換一家，你的設定跟著過去", "你替 Claude 寫的規則和工具（CLAUDE.md、agents、commands、hooks、MCP），會轉成對方看得懂的格式。", "設定 →「帳號」", "你自己手寫過對方的設定檔，看板不會蓋掉，會請 AI 把兩邊整合好。各家帶得過去哪些，看設定 →「帳號」的資產轉換清冊。"]]],
 ["auto", "讓它自己跑", "排程、通知、自動接著做、用手機看", "約 2 分鐘",[
 ["sched-list", "sched", "", "排好時間，到點它自己做", "按右上的「＋ 新增排程」。半夜跑，早上看結果。", "「排程」頁", ""],
@@ -17320,6 +17321,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('peek
 // With digits given, exactly that many decimals (money); without, a whole number.
 const sep = (x, digits) => Number(x).toLocaleString('en-US', { minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0 });
 const bigNum = (n) => big(n);
+const usdAbout = (x) => '$' + sep(x, x > 0 && x < 10 ? 2 : 0);   // whole dollars, but a small sum is not told as $0 (Copilot, Antigravity: cents a month)
 function big(n) {
   if (n == null) return '—';
   const f = (x, d) => Number(x).toLocaleString('en-US', { maximumFractionDigits: d });   // up to d decimals, no trailing zeros
@@ -17833,18 +17835,21 @@ function when(ts) {
 const doing = (a) => a.state === 'tool' ? '正在用 ' + a.tool : a.state === 'thinking' ? '思考中' : a.state === 'writing' ? '寫回覆中' : '啟動中';
 
 // The monthly budget, in the war room: how far along this month is, and a form to set it (lib/budget.js on the board).
-let budget = null, budgetOpen = false;
-async function loadBudget() { try { const r = await api('/api/budget'); if (r.ok) { budget = r.data.settings; if (view === 'war') monthCame(); } } catch (e) {} }
-function budgetLine(d) {
+// Each provider's own, by its name (budgets.claude, budgets.codex, …; lib/budget.js PROVIDERS); null: not asked yet.
+let budgets = null, budgetOpen = false;
+async function loadBudget() { try { const r = await api('/api/budget'); if (r.ok) { budgets = Object.assign({}, r.data.by, { claude: r.data.settings }); if (view === 'war') monthCame(); } } catch (e) {} }
+const budgetPct = (cost, monthly) => Math.round((cost / monthly) * 1e8) / 1e6;   // (lib/budget.js pctOf: the page and the notice say the same)
+function budgetLine(d, prov) {
   const wrap = el('div', 'mbudget');
-  const b = budget || { monthly: 0, warnPct: 80 };
+  const b = (budgets && budgets[prov]) || { monthly: 0, warnPct: 80 }, whose = prov === 'claude' ? '' : PROV_NAMES[prov] + ' ';
   const line = el('div', 'bl');
-  if (b.monthly) {
-    const pct = (d.total.cost / b.monthly) * 100, over = pct >= 100, warn = pct >= b.warnPct;
+  if (b.monthly && !d.priced) line.append(el('span', '', whose + '本月預算 ' + usdAbout(b.monthly) + '，用了多少不知道：' + (d.plain ? '讀不到這個月的金額明細' : '這個月的模型查不到單價') + '，到門檻也不會通知。'));
+  else if (b.monthly) {
+    const pct = budgetPct(d.total.cost, b.monthly), over = pct >= 100, warn = pct >= b.warnPct;
     const bar = el('div', 'bbar' + (over ? ' over' : warn ? ' warn' : '')); const fill = el('i'); fill.style.width = Math.min(100, pct).toFixed(1) + '%'; bar.append(fill);
     bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', '已用預算的 ' + Math.floor(pct) + '%');
-    line.append(el('span', '', '本月預算 $' + sep(b.monthly, 0) + '，已用 '), el('b', over ? 'over' : warn ? 'warn' : '', Math.floor(pct) + '%'), el('span', '', over ? '（超過 $' + sep(d.total.cost - b.monthly, 0) + '）' : '（還剩 $' + sep(b.monthly - d.total.cost, 0) + '）'), bar);
-  } else line.append(el('span', '', '還沒有設定每月預算。設了之後，費用達到門檻時看板會跳通知。'));
+    line.append(el('span', '', whose + '本月預算 ' + usdAbout(b.monthly) + '，已用 '), el('b', over ? 'over' : warn ? 'warn' : '', Math.floor(pct) + '%'), el('span', '', over ? '（超過 ' + usdAbout(Math.max(0, d.total.cost - b.monthly)) + '）' : '（還剩 ' + usdAbout(b.monthly - d.total.cost) + '）'), bar);
+  } else line.append(el('span', '', '還沒有設定' + (whose ? ' ' + whose + '的' : '') + '每月預算。設了之後，費用達到門檻時看板會跳通知。'));
   const tog = el('button', 'btn', b.monthly ? '改預算' : '設定預算'); tog.type = 'button'; tog.addEventListener('click', () => { budgetOpen = !budgetOpen; drawMonth(); });
   line.append(tog); wrap.append(line);
   if (budgetOpen) {
@@ -17853,9 +17858,9 @@ function budgetLine(d) {
     const w = el('input'); w.type = 'number'; w.min = '10'; w.max = '99'; w.value = b.warnPct; w.setAttribute('aria-label', '到預算的百分之幾時先通知');
     const save = el('button', 'btn primary', '儲存'); save.type = 'button';
     save.addEventListener('click', async () => {
-      const r = await api('/api/budget', { monthly: Number(m.value || 0), warnPct: Number(w.value || 80) });
+      const r = await api('/api/budget', { provider: prov, monthly: Number(m.value || 0), warnPct: Number(w.value || 80) });
       if (!r.ok) return say(r.data.error || '存不進去', true);
-      budget = r.data.settings; budgetOpen = false; say(budget.monthly ? '已設定每月預算 $' + sep(budget.monthly, 0) + '：到 ' + budget.warnPct + '% 與 100% 時各通知一次' : '已取消預算'); drawMonth();
+      const now = r.data.settings; budgets = Object.assign({}, budgets, { [prov]: now }); budgetOpen = false; say(now.monthly ? '已設定' + (whose ? ' ' + whose : '') + '每月預算 ' + usdAbout(now.monthly) + '：到 ' + now.warnPct + '% 與 100% 時各通知一次' : '已取消預算'); drawMonth();
     });
     f.append('每月預算 $', m, '　到 ', w, ' % 時先通知，到 100% 再通知一次　', save, el('span', 'hint', '填 0 就是不設預算。金額是 API 等值費用，不是你實際被收的訂閱費。'));
     wrap.append(f);
@@ -17915,11 +17920,13 @@ function fitTable(t) {
   queueMicrotask(() => { fitNow(t); for (const x of tablesOn) if (!x.isConnected) { tableFit.unobserve(x); tablesOn.delete(x); } });
   return t;
 }
-function acctTable(d, cur, mo) {
-  if (!Array.isArray(warAccounts) || warAccounts.length < 2) return null;
-  const { known, rows, unknown } = acctRows(warAccounts, d.accounts);
+// own: another provider's {name, quota, account: {signedIn, name} or null where that is not known} - it has one account at a time, and all
+// of the month is that one's row
+function acctTable(d, cur, mo, own) {
+  if (!own && (!Array.isArray(warAccounts) || warAccounts.length < 2)) return null;
+  const { known, rows, unknown } = own ? { known: true, rows: [{ a: { name: own.name + (own.account && own.account.signedIn && own.account.name ? '（目前登入 ' + own.account.name + '）' : ''), plan: (own.quota && own.quota.plan) || '', signedIn: !own.account || own.account.signedIn, quota: own.quota }, usage: d.total }], unknown: null } : acctRows(warAccounts, d.accounts);
   const t = fitTable(el('div', 'mtable accts'));
-  t.append(el('h4', '', '帳號（佇列順序）'));
+  t.append(el('h4', '', own ? '帳號' : '帳號（佇列順序）'));
   const h = el('div', 'trow cols');
   for (const [i, c] of ['帳號', '額度（上次查到）', cur ? '本月費用' : mo + ' 月費用', cur ? '本月 tokens' : mo + ' 月 tokens'].entries()) h.append(el('span', i > 1 ? 'n' : '', c));
   t.append(h);
@@ -17929,7 +17936,7 @@ function acctTable(d, cur, mo) {
     if (!a) { q.append(el('span', '', '沒有額度資料')); return q; }
     if (!a.signedIn) { q.append(el('span', '', a.sameAs ? '跟「' + a.sameAs + '」是同一個帳號' : '沒有登入')); return q; }
     if (quota.from === 'none') { q.append(el('span', '', '沒有限制')); return q; }
-    if (!quota.fiveHour && !quota.sevenDay && quota.fiveHourState !== 'idle' && quota.fiveHourState !== 'over') { q.append(el('span', '', '沒有額度資料')); return q; }
+    if (!quota.fiveHour && !quota.sevenDay && ![quota.fiveHourState, quota.sevenDayState].some((x) => x === 'idle' || x === 'over')) { q.append(el('span', own && quota.unknown ? 'why' : '', (own && quota.unknown && quota.unknown.replace('，按 ↻ 查一次', '，到額度卡按 ↻ 查一次')) || '沒有額度資料')); return q; }
     for (const [label, w, state] of [['5 小時', quota.fiveHour, quota.fiveHourState], ['7 天', quota.sevenDay, quota.sevenDayState]]) {
       const s = el('span', '');
       const idle = !w && (state === 'idle' || state === 'over');
@@ -17951,7 +17958,7 @@ function acctTable(d, cur, mo) {
   };
   rows.forEach(({ a, usage }, i) => {
     const state = a.current ? '（目前）' : a.duplicateBlocked ? '（跟「' + a.sameAs + '」重複）' : !a.signedIn ? '（未登入）' : a.usedUp ? '（額度用完）' : '';
-    const name = (i + 1) + '. ' + a.name + (a.plan ? ' · ' + a.plan : '') + state;
+    const name = (own ? '' : (i + 1) + '. ') + a.name + (a.plan ? ' · ' + a.plan : '') + state;
     t.append(row(name, a, usage, name));
   });
   if (unknown) t.append(row('預設／未知', null, unknown, '預設／未知：沒有帳號標記的紀錄，分不出是哪個帳號用的'));
@@ -17960,6 +17967,7 @@ function acctTable(d, cur, mo) {
   // 戰情室（手機）: 表格為什麼沒有資料的說明照樣顯示) - one long note hid both together before
   const notes = [el('div', 'mexplain table-note long', '額度是現在的；費用與 tokens 是這個月的整月，不跟著長條圖選的日子變。')];
   const why = [];
+  if (own) why.push(own.name + ' 的紀錄沒有寫是哪個帳號用的：費用與 tokens 是這台電腦上全部的，換過帳號的話，之前帳號用的也在裡面。');
   if (unknown) why.push('「預設／未知」是沒有帳號標記的舊紀錄（或已不在佇列的帳號），分不出是哪個帳號用的，所以不算進任何一列。');
   if (!known) why.push('這個月是舊版算的，沒有分帳號。按「重新計算」就有。');
   else if (d.accountsCover != null && d.total.cost > 0 && d.accountsCover < d.total.cost * 0.995) why.push('分帳號只涵蓋 $' + sep(d.accountsCover, 2) + '，這個月總額是 $' + sep(d.total.cost, 2) + '：有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是哪個帳號用的。');
@@ -17987,9 +17995,10 @@ function provCard(r) {
   }
   return { name: PROV_NAMES[r.provider] || r.provider, n: provFig(r.tokens, r.tokensPartial, bigNum), sub };
 }
-// the ones with use this month, and the one the page shows: the one picked, when it has any
+// the ones with use this month - or with a budget, which has to be there to change or take off before any use - and the one the
+// page shows: the one picked, when it is one of them
 function provPick(d) {
-  const used = ((d.providers && d.providers.rows) || []).filter(provUsed);
+  const used = ((d.providers && d.providers.rows) || []).filter((r) => provUsed(r) || (d.month === thisMonth() && budgets && budgets[r.provider] && budgets[r.provider].monthly > 0));
   return { used, on: used.find((r) => r.provider === warProv) || used[0] || null };
 }
 function provCards(used, on) {
@@ -18070,12 +18079,36 @@ function provPage(box, r, cur, mo) {
     box.append(t);
   }
   const some = (f) => ['tokens', 'turns', ...(cop ? ['credits', 'premiumRequests'] : [])].some(f);
-  box.append(el('div', 'mexplain table-note', (r.all ? (r.provider !== 'codex' ? '這台電腦上所有的 ' + name + ' CLI 對話都算：看板、終端機。' + (r.provider === 'gemini' ? 'Gemini 預設只留 30 天的紀錄，開始收集之前就清掉的算不到。' : '') : '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。') + '數字來自 ' + name + ' 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '；' + name + ' 不回報費用，所以沒有金額。'
+  box.append(el('div', 'mexplain table-note', (r.all ? (r.provider !== 'codex' ? '這台電腦上所有的 ' + name + ' CLI 對話都算：看板、終端機。' + (r.provider === 'gemini' ? 'Gemini 預設只留 30 天的紀錄，開始收集之前就清掉的算不到。' : '') : '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。') + '數字來自 ' + name + ' 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '；' + 'cc-statusline 更新到 1.23.0 以上、看板重開之後，紀錄還在的月份就會跟 Claude 一樣有金額、每天的長條圖、各模型。'
       + (r.noTokens > 0 ? '其中 ' + sep(r.noTokens) + ' 回合 ' + name + ' 沒有寫下用了多少 token（中途停掉、失敗或還在跑），不在上面的 tokens 裡，實際會再多一點。' : '') : '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。')
     + (some((k) => k !== 'premiumRequests' && r[k] == null) || list.some((c) => c.tokens == null || (cop && c.credits == null)) ? '「未知」是沒有回報，或舊用量分不出是哪個月，看板不估計。' : '') + (some((k) => r[k + 'Partial']) ? '「至少」是只算到有回報的部分。' : '')
     + (cop ? '點數是 Copilot 算用量的單位；高階模型請求是它用比較高階的模型時另外算的次數。' : '')
     + (r.legacy ? '有 ' + sep(r.legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來。' : '')));
   if (chk && !off) box.append(chk);
+}
+// Another provider's month as the page draws one (lib/provider-usage.js pageOf: its days, and each day's part): the same figures, tables
+// and bars as Claude's, by the same code (asked 2027-01-02). null: a cc-statusline from before it told them - provPage then.
+// whole: what it is drawn from and for (loading, a failed reckoning).
+function provMonth(r, whole) {
+  const m = r && r.month; if (!m) return null;
+  if (!m.total) Object.assign(m, sliceUsage(m, 1, m.daysInMonth));
+  return Object.assign({}, m, { loading: whole.loading, slow: whole.slow, stale: whole.stale, error: whole.error, check: r.check });
+}
+// who did it: a role of Claude's, or 'src:…' / 'sub:…' (the others' - who started the conversation, or a subagent of it)
+function roleName(prov, role) {
+  if (prov === 'claude') return role === '' ? '主對話（你直接對話的 session）' : role === '?' ? '子代理（沒有角色紀錄）' : role;
+  if (/^sub:/.test(role)) return role === 'sub:?' ? '子代理（沒有角色紀錄）' : '子代理：' + role.slice(4);
+  const S = prov === 'codex' ? CODEX_SRC : OWN_SRC; return S[role.slice(4)] || S.other;
+}
+// What only this provider has, and what its figures cover: under the tables
+function provNotes(r) {
+  const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot';
+  return (r.provider === 'codex' ? '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。' : '這台電腦上所有的 ' + name + ' CLI 對話都算：看板、終端機。')
+    + (r.provider === 'gemini' ? 'Gemini 預設只留 30 天的紀錄，開始收集之前就清掉的算不到。' : '') + '用量來自 ' + name + ' 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '，'
+    + (cop ? '費用用它回報的點數換算（1 點＝$0.01），它沒回報點數的才照模型的牌價。' : '費用是照官方 API 牌價換算的，' + name + ' 自己不回報費用。')
+    + (r.noTokens > 0 ? '其中 ' + sep(r.noTokens) + ' 回合 ' + name + ' 沒有寫下用了多少 token（中途停掉、失敗或還在跑），不在上面的數字裡，實際會再多一點；整個對話都沒寫的，不會列在「各 session」。' : '')
+    + (r.provider === 'gemini' || r.provider === 'antigravity' ? name + ' 不回報寫入快取和壓縮次數，所以那幾格是「—」。' : '')
+    + (cop ? '高階模型請求是它用比較高階的模型時另外算的次數。' : '');
 }
 // This month's figures as one CSV file: a section a block, a blank line between them. With a byte-order mark, so Excel reads the Chinese.
 // Picking days on the bars: one is pressed, then another - the start and the end (asked 2026-11-23: 點兩根長條圖不就是起訖了嗎);
@@ -18103,32 +18136,41 @@ function rangeBar(d, ym, bars, R, f, span) {
   cols.forEach((c, i) => c.addEventListener('keydown', (e) => { if (e.key !== ' ') return; e.preventDefault(); const n = press(i + 1); if (n) n.focus(); }));
   if (!R) { line.hidden = true; return line; }
   const off = el('button', 'btn danger', '清除'); off.type = 'button'; off.addEventListener('click', () => set(0));
-  line.append(el('span', 'mrange-sum', (R.open ? '從 ' + span + ' 開始，再點一根當訖。現在只算這一天：' : '下面只算 ' + span + '（' + (R.b - R.a + 1) + ' 天）：') + (d.priced ? '$' + sep(f.total.cost, 2) + (d.total.cost > 0 ? '，佔本月 ' + Math.round((f.total.cost / d.total.cost) * 100) + '%' : '') + '，' : '') + bigNum(f.total.tok) + ' tokens，' + sep(f.sessionCount) + ' 個 session、' + sep(f.records) + ' 次模型呼叫'), off);
+  line.append(el('span', 'mrange-sum', (R.open ? '從 ' + span + ' 開始，再點一根當訖。現在只算這一天：' : '下面只算 ' + span + '（' + (R.b - R.a + 1) + ' 天）：') + (costIn(d, f.total) === null ? '查不到單價，' : '$' + sep(f.total.cost, 2) + (d.total.cost > 0 ? '，佔本月 ' + Math.round((f.total.cost / d.total.cost) * 100) + '%' : '') + '，') + bigNum(f.total.tok) + ' tokens，' + sep(f.sessionCount) + ' 個 session、' + sep(f.records) + ' 次模型呼叫'), off);
   return line;
 }
-function exportUsage(d, ym, days) {
-  const q = (v) => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+// what a row (a day, a model, a project, a role, a conversation, a total) comes to, null where none of it has a price: never $0.00
+// What a row cost, null: not known - none of it has a price (priced: false, see sliceUsage). Any part that has one is shown, a 0 too;
+// no use at all cost 0, whatever is known of the rest of the month
+const costIn = (d, v) => (v && v.n === 0 && v.tok === 0 ? 0 : d.priced && v && typeof v.cost === 'number' && (v.cost > 0 || v.priced !== false) ? v.cost : null);
+const usdOr = (c, n = 2) => (c === null ? '—' : '$' + sep(c, n));
+const NO_MODEL = '沒寫是哪個模型';   // (what was used is known, by which is not)
+// a model's name with what there is to say of its price (the table and the CSV say the same)
+const pricedName = (m) => (m.model || NO_MODEL) + (m.priced === false ? '（查不到單價）' : m.unpriced ? '（部分查不到單價）' : m.exact === false ? '（暫估單價）' : '');
+function exportUsage(d, ym, days, prov = 'claude') {
+  // (a title that begins as a formula does would be run by the spreadsheet: an apostrophe makes it text)
+  const q = (v) => { const t = v == null ? '' : typeof v === 'string' ? v.replace(/^(?=[=+\-@\t\r])/, "'") : String(v); return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const row = (...a) => a.map(q).join(',');
-  const n2 = (x) => (d.priced && typeof x === 'number' ? x.toFixed(2) : '');
-  const out = [row('月份', ym), ...(days ? [row('日期範圍', days.split('-').map((x) => ym + '-' + x.padStart(2, '0')).join(' 到 '))] : []), row('API 等值費用 (USD)', n2(d.total.cost)), row('總 tokens', d.total.tok), row('計算時間', new Date(d.computedAt).toLocaleString('zh-TW', { hour12: false })), ''];
+  const n2 = (v) => { const c = costIn(d, v); return c === null ? '' : c.toFixed(2); };
+  const out = [row('月份', ym), ...(days ? [row('日期範圍', days.split('-').map((x) => ym + '-' + x.padStart(2, '0')).join(' 到 '))] : []), row('API 等值費用 (USD)', n2(d.total)), row('總 tokens', d.total.tok), row('計算時間', new Date(d.computedAt).toLocaleString('zh-TW', { hour12: false })), ''];
   out.push(row('每日'), row('日期', '費用 (USD)', 'tokens', '輸入', '輸出', '寫入快取', '讀取快取', '呼叫次數'));
-  for (const x of d.days) out.push(row(ym + '-' + String(x.day).padStart(2, '0'), n2(x.cost), x.tok, x.in, x.out, x.cw, x.cr, x.n));
+  for (const x of d.days) out.push(row(ym + '-' + String(x.day).padStart(2, '0'), n2(x), x.tok, x.in, x.out, d.noWritten ? '' : x.cw, x.cr, x.n));
   out.push('', row('各模型'), row('模型', '費用 (USD)', 'tokens', '呼叫次數'));
-  for (const x of d.models || []) out.push(row(x.model, n2(x.cost), x.tok, x.n));
+  for (const x of d.models || []) out.push(row(pricedName(x), n2(x), x.tok, x.n));
   out.push('', row('各專案'), row('專案', '資料夾', '費用 (USD)', 'tokens', '呼叫次數'));
-  for (const x of d.projects || []) out.push(row(x.name, x.path, n2(x.cost), x.tok, x.n));
+  for (const x of d.projects || []) out.push(row(x.name, x.path, n2(x), x.tok, x.n));
   out.push('', row('各角色'), row('角色', '費用 (USD)', 'tokens', '次數', '呼叫次數'));
-  for (const x of d.roles || []) out.push(row(x.role === '' ? '主對話' : x.role, n2(x.cost), x.tok, x.runs, x.n));
+  for (const x of d.roles || []) out.push(row(prov !== 'claude' ? roleName(prov, x.role) : x.role === '' ? '主對話' : x.role, n2(x), x.tok, x.runs, x.n));
   out.push('', row('各 session'), row('session', '標題', '專案', '費用 (USD)', 'tokens', '呼叫次數', days ? '這段第一天' : '本月第一次', days ? '這段最後一天' : '本月最後一次'));
   const ts = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '');
-  for (const x of d.sessions || []) out.push(row(x.sessionId, x.title, x.projectName, n2(x.cost), x.tok, x.n, ...(days ? [ym + '-' + String(x.firstDay).padStart(2, '0'), ym + '-' + String(x.lastDay).padStart(2, '0')] : [ts(x.first), ts(x.last)])));
+  for (const x of d.sessions || []) out.push(row(x.sessionId, x.title, x.projectName, n2(x), x.tok, x.n, ...(days || x.firstDay ? [ym + '-' + String(x.firstDay).padStart(2, '0'), ym + '-' + String(x.lastDay).padStart(2, '0')] : [ts(x.first), ts(x.last)])));
   const blob = new Blob(['\uFEFF' + out.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = el('a'); a.href = URL.createObjectURL(blob); const fname = 'claude-usage-' + ym + (days ? '_' + days.split('-').map((x) => x.padStart(2, '0')).join('-') : '') + '.csv'; a.download = fname; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const a = el('a'); a.href = URL.createObjectURL(blob); const fname = prov + '-usage-' + ym + (days ? '_' + days.split('-').map((x) => x.padStart(2, '0')).join('-') : '') + '.csv'; a.download = fname; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   say('已匯出 ' + fname + '（在瀏覽器的下載資料夾）');
   return out.join('\r\n');
 }
 function drawWar() {
-  if (!budget) loadBudget();
+  if (!budgets) loadBudget();
   loadWarAccounts();   // the quota beside each account is now's, asked again on entering (2026-12-10)
   closeStream();
   view = 'war'; active = null; war = null; warShape = ''; stopAsk = null; setPlace('war');
@@ -18256,13 +18298,14 @@ function dayPops(bars) {
   bars.addEventListener('focusout', (e) => { if (!bars.contains(e.relatedTarget)) off = setTimeout(hide, 100); });
   return { show: (col, fill, high, now) => { clearTimeout(off); clearTimeout(next); if (col === cur) return; if (!cur || now) put(col, fill, high); else next = setTimeout(() => put(col, fill, high), 220); }, stay: (col) => { if (col === cur) clearTimeout(next); } };
 }
-function dayPop(pop, col, date, words, some, high) {
+// mine: of another provider's page - the summary is made of Claude's conversations alone, and says so
+function dayPop(pop, col, date, words, some, high, mine) {
   const st = () => (dailyDays.get(date.slice(0, 7)) || {})[date] || {};
   col.tabIndex = 0; col.setAttribute('role', 'button'); col.setAttribute('aria-label', words + (st().state === 'done' ? '，有摘要' : ''));
   const fill = (box) => {
     box.append(el('span', '', words));
     if (new Date(date + 'T00:00:00') > new Date() || !some) return;
-    const s = st(), b = el('button', 'btn', s.state === 'running' ? '寫摘要中…' : s.state === 'done' ? '看摘要' : '摘要'); b.type = 'button'; ld(b);
+    const s = st(), b = el('button', 'btn', s.state === 'running' ? '寫摘要中…' : mine ? (s.state === 'done' ? '看 Claude 對話的摘要' : 'Claude 對話的摘要') : s.state === 'done' ? '看摘要' : '摘要'); b.type = 'button'; ld(b);
     b.title = dailyReady === null ? '這個看板還是舊的程式，重啟看板後才能用' : dailyReady ? (s.state === 'done' ? '看這一天的摘要' : '用 daily-report 的寫法把這一天做了什麼寫成摘要，約半分鐘到兩分鐘；會存起來，不會寄出') : '這台電腦沒有裝 deliver-report（日報用的 plugin）'; b.disabled = !dailyReady;
     b.addEventListener('click', (e) => { e.stopPropagation(); openDaily(date, s.state !== 'done' && s.state !== 'running'); }); box.append(b);
   };
@@ -18316,9 +18359,12 @@ function setWarSort(key, col, textCol) {
 const usageByMonth = new Map();   // 'YYYY-MM' -> figures, or {loading:true}, or {ok:false,error}
 const shiftMonth = (ym, by) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + by, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 
+// (two may be out at once - entering the war room asks, 重新計算 asks again: what was worked out anew is never put back to the
+// figures as they were by the other one's answer coming later. usageAnew: of a month, the last one asked anew, out: not answered yet)
+let usageAsks = 0; const usageAnew = new Map();
 async function loadUsage(force) {
   loadWarAccounts();   // worked out again / another month: the accounts' quota asked again with it (2026-12-10)
-  const ym = warMonth;
+  const ym = warMonth, ask = ++usageAsks, during = !force && !!(usageAnew.get(ym) || {}).out; if (force) usageAnew.set(ym, { ask, out: true });
   const had = usageByMonth.get(ym);
   usageByMonth.set(ym, Object.assign({}, had && had.ok ? had : {}, { loading: true, slow: !!force }));   // (重新計算: added up for sure)
   drawMonth();
@@ -18327,6 +18373,9 @@ async function loadUsage(force) {
   let r;
   try { r = await api('/api/usage?month=' + ym + (force ? '&force=1' : '')); } catch (e) { r = { data: { ok: false, error: '看板程序沒有回應' } }; }
   clearTimeout(slow);
+  const anew = usageAnew.get(ym);
+  if (during || (anew && anew.ask > ask)) return;   // (the one asked anew puts its own, or has)
+  if (force) anew.out = false;
   usageByMonth.set(ym, r.data);
   monthCame();
 }
@@ -18334,22 +18383,40 @@ async function loadUsage(force) {
 // Some days of a month (a to b, both in), added up from each day's part (scripts/usage-scan.js slice): the same figures the
 // whole month has - total, models, projects, roles, sessions - so the tables below draw either.
 function sliceUsage(d, a, b) {
-  const S = d.slice, zero = () => ({ in: 0, out: 0, cw: 0, cr: 0, tok: 0, cost: 0, n: 0 }), total = zero(), M = new Map(), P = new Map(), R = new Map(), X = new Map(), D = new Map();
+  const S = d.slice, zero = () => ({ in: 0, out: 0, cw: 0, cr: 0, tok: 0, cost: 0, n: 0, unpriced: 0, priced: false }), total = zero(), M = new Map(), P = new Map(), R = new Map(), X = new Map(), D = new Map();
   let unpricedTok = 0, approxTok = 0;
   const of = (map, k, more) => { let v = map.get(k); if (!v) { v = Object.assign(zero(), more); map.set(k, v); } return v; };
+  // (priced: some of the row has a price)
+  // (a model may be there more than once, its price known or certain for some calls only: one row, `unpriced` the tokens of it with no price)
   for (const [day, run, mi, si, i, o, cw, cr, cost, n] of S.cells) {
     if (day < a || day > b) continue;
     const tok = i + o + cw + cr, [pi, ri, team] = S.runs[run], [model, exact, priced] = S.models[mi], p = S.projects[pi], s = S.sessions[si], sp = S.projects[s[1]] || ['', '', ''];
     const who = of(R, ri, { role: S.roles[ri], seen: new Set(), team: 0, M: new Map(), P: new Map() });
     const sess = of(X, si, { sessionId: s[0], title: s[2], project: sp[0], projectName: sp[1], firstDay: day, lastDay: day }); sess.firstDay = Math.min(sess.firstDay, day); sess.lastDay = Math.max(sess.lastDay, day);
-    for (const v of [total, of(D, day, { day }), of(M, mi, { model, exact: !!exact, priced: !!priced }), of(P, pi, { id: p[0], name: p[1], path: p[2] }), sess, who]) { v.in += i; v.out += o; v.cw += cw; v.cr += cr; v.tok += tok; v.cost += cost; v.n += n; }
+    const md = of(M, model, { model, exact: true, priced: false }); if (priced) { md.priced = true; if (!exact) md.exact = false; }
+    for (const v of [total, of(D, day, { day }), md, of(P, pi, { id: p[0], name: p[1], path: p[2] }), sess, who]) { v.in += i; v.out += o; v.cw += cw; v.cr += cr; v.tok += tok; v.cost += cost; v.n += n; if (!priced) v.unpriced += tok; if (priced) v.priced = true; }
     if (!who.seen.has(run)) { who.seen.add(run); if (team) who.team++; }
-    who.M.set(model, (who.M.get(model) || 0) + cost); who.P.set(p[1], (who.P.get(p[1]) || 0) + cost);
+    for (const [map, k] of [[who.M, model], [who.P, pi]]) { const v = of(map, k); v.cost += cost; v.tok += tok; if (priced) v.priced = true; }
     if (!priced) unpricedTok += tok; else if (!exact) approxTok += tok;
   }
-  const list = (map, n) => [...map.values()].sort((x, y) => y.cost - x.cost || y.tok - x.tok).slice(0, n || 1000), most = (map, k, n) => [...map].sort((x, y) => y[1] - x[1]).slice(0, n).map(([v, cost]) => ({ [k]: v, cost }));
-  return { total, unpricedTok, approxTok, records: total.n, sessionCount: X.size, models: list(M), projects: list(P), sessions: list(X, 500), days: d.days.filter((x) => x.day >= a && x.day <= b),
-    roles: list(R).map((v) => { const o = Object.assign({}, v, { runs: v.seen.size, models: most(v.M, 'model', 3), projects: most(v.P, 'name', 5) }); delete o.seen; delete o.M; delete o.P; return o; }) };
+  const list = (map, n) => [...map.values()].sort((x, y) => y.cost - x.cost || y.tok - x.tok).slice(0, n || 1000), most = (map, k, n, name = (v) => v) => [...map].sort((x, y) => y[1].cost - x[1].cost || y[1].tok - x[1].tok).slice(0, n).map(([v, x]) => ({ [k]: name(v), cost: x.cost, priced: x.priced }));
+  if (!S.cells.some((c) => c[0] >= a && c[0] <= b)) total.priced = true;
+  return { total, unpricedTok, approxTok, records: total.n, sessionCount: X.size, models: list(M), projects: list(P), sessions: list(X, 5000), days: d.days.filter((x) => x.day >= a && x.day <= b).map((x) => (D.has(x.day) ? Object.assign({}, x, { priced: D.get(x.day).priced }) : x)),
+    roles: list(R).map((v) => { const o = Object.assign({}, v, { runs: v.seen.size, models: most(v.M, 'model', 3), projects: most(v.P, 'name', 1000, (pi) => S.projects[pi][1]) }); delete o.seen; delete o.M; delete o.P; return o; }) };
+}
+// Claude's whole month comes added up, without which of its rows have no price at all: told from its days, so such a row says — and
+// not $0.00, as it does when days are picked. Its figures stay as they came.
+function markUnpriced(d) {
+  if (!d.ok || !d.slice || !d.total) return;
+  if (d.total.priced === undefined) {
+    const w = sliceUsage(d, 1, d.daysInMonth); d.total.priced = w.total.priced;
+    for (const [k, id] of [['days', 'day'], ['projects', 'id'], ['roles', 'role'], ['sessions', 'sessionId']]) {
+      const by = new Map(w[k].map((x) => [x[id], x])); for (const x of d[k] || []) if (by.has(x[id]) && by.get(x[id]).priced === false) x.priced = false;
+    }
+    // (a role's folders come by name alone, and two may have the same: only one that cost nothing can be the one with no price)
+    for (const r of d.roles || []) { const of = w.roles.find((x) => x.role === r.role); for (const p of r.projects || []) if (!p.cost && of && of.projects.some((x) => x.name === p.name && !x.priced)) p.priced = false; }
+  }
+  if (costIn(d, d.total) === null) d.priced = false;   // (nothing of the month has a price: no total, average or budget used of it either)
 }
 let warPartsOpen = false;   // a phone's 用量細項 open
 let warRange = null, monthDrag = false;   // the days picked on the bars: {ym, a, b}; one being dragged now
@@ -18363,7 +18430,11 @@ function drawMonth() {
   monthOwed = false;
   box.textContent = '';
   const ym = warMonth, cur = ym === thisMonth();
-  const d = usageByMonth.get(ym) || { loading: true };
+  const d0 = usageByMonth.get(ym) || { loading: true };
+  // which of Claude / Codex / Copilot / Gemini / Antigravity the page shows: d is its month, in one shape whoever's it is
+  const pv = d0.ok ? provPick(d0) : { used: [], on: null }, other = pv.on && pv.on.provider !== 'claude' ? pv.on : null, prov = other ? other.provider : 'claude', NAME = PROV_NAMES[prov] || prov;
+  const d = (other && provMonth(other, d0)) || d0, plain = other && d === d0;   // plain: of this one there are only the bare figures (provPage)
+  markUnpriced(d);
   const [y, mo] = ym.split('-').map(Number);
   // the days picked: everything under the bars is of those days only
   const R = d.ok && d.slice && warRange && warRange.ym === ym ? warRange : null, f = R ? sliceUsage(d, R.a, R.b) : d;
@@ -18382,11 +18453,9 @@ function drawMonth() {
   if (!PH) head.append(side);
   const again = el('button', 'btn', '重新計算'); again.type = 'button'; again.disabled = !!d.loading; again.addEventListener('click', () => loadUsage(true));
   if (PH) phoneActs.push(again); else head.append(again);
-  // which of Claude / Codex / Copilot / Gemini the page shows; everything from the budget down to the tables is Claude's
-  const pv = d.ok ? provPick(d) : { used: [], on: null }, other = pv.on && pv.on.provider !== 'claude' ? pv.on : null;
-  const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other ? (other.all ? '每月用量（這台電腦上所有的 ' + PROV_NAMES[other.provider] + '）' : '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）') : WAR_MONTH;
-  if (d.ok && !d.loading && !other) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
-  const budgetHere = cur && d.ok && d.priced && !other, hasBudget = !!(budget && budget.monthly);
+  const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other && !plain ? '每月用量與 API 等值費用（這台電腦上所有的 ' + NAME + '）' : other ? (other.all ? '每月用量（這台電腦上所有的 ' + PROV_NAMES[other.provider] + '）' : '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）') : WAR_MONTH;
+  if (d.ok && !d.loading && !plain) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '', prov)); if (PH) phoneActs.push(csv); else head.append(csv); }
+  const hasBudget = !!(budgets && budgets[prov] && budgets[prov].monthly), budgetHere = cur && d.ok && (hasBudget || (!plain && d.priced));   // (one there is can be changed or taken off, whatever is known of the month)
   if (PH) {
     if (budgetHere) { const bt = el('button', 'btn', hasBudget ? '改預算' : '設定預算'); bt.type = 'button'; bt.addEventListener('click', () => { budgetOpen = !budgetOpen; drawMonth(); }); phoneActs.push(bt); }
     // (not while there is nothing to press in it: the first working out)
@@ -18397,29 +18466,32 @@ function drawMonth() {
   if (PH && d.loading && side.textContent) { side.classList.add('mnote-ph'); box.append(side); }
   if (pv.used.length > 1) box.append(provCards(pv.used, pv.on));
   // (a phone: the budget line only once there is a budget, or its form is open - 設定預算 itself is in the ⋯)
-  if (budgetHere && (!PH || hasBudget || budgetOpen)) box.append(budgetLine(d));
+  if (budgetHere && (!PH || hasBudget || budgetOpen)) box.append(budgetLine(plain ? { priced: false, plain } : d, prov));
 
   if (!d.ok) { box.append(d.loading ? ldBox(d.slow ? '計算中…正在加總這個月的用量，大約要幾秒到二十秒' : '讀取中…') : el('div', 'quiet', '算不出來：' + (d.error || '未知的原因'))); return; }
   if (d.stale) box.append(el('div', 'bad', '這次重新計算失敗（' + (d.error || '') + '），下面是上一次算出的數字。'));
-  if (other) return provPage(box, other, cur, mo);
-  if (!d.priced) box.append(el('div', 'bad', 'cc-statusline 還沒有這些模型的單價，所以只有 token 數、沒有金額。它會自己去查，晚一點再看。'));
+  if (plain) return provPage(box, other, cur, mo);
+  const chk = other ? toolCheckLine(d.check, NAME) : checkLine(d.check), chkOff = other ? !!chk && d.check.off > 0 : checkOff(d.check);
+  if (!d.priced && other) box.append(el('div', 'bad', '這些模型查不到單價，所以只有 token 數、沒有金額。'));
+  else if (!d.priced) box.append(el('div', 'bad', 'cc-statusline 還沒有這些模型的單價，所以只有 token 數、沒有金額。它會自己去查，晚一點再看。'));
 
-  if (checkOff(d.check)) box.append(checkLine(d.check));
+  if (chkOff) box.append(chk);
 
   // The headline figures.
   const kp = el('div', 'pulse'); kp.style.borderBottom = '0'; kp.style.padding = '8px 8px 4px';
   const kpi = (n, label, title) => { const k = el('div', 'kpi'); k.append(el('div', 'n', n), el('div', 'l', label)); if (title) k.title = title; kp.append(k); };
   const elapsedDays = cur ? Math.max(1 / 24, (Date.now() - d.from) / 86400000) : d.daysInMonth;
-  kpi(d.priced ? '$' + sep(d.total.cost, 2) : '—', 'API 等值費用', '照官方 API 牌價換算：如果這些用量是走 API 計費要付的金額。不是你訂閱方案實際被收的錢');
+  kpi(d.priced ? '$' + sep(d.total.cost, 2) : '—', 'API 等值費用', (prov === 'copilot' ? '用 Copilot 回報的點數換算，1 點＝$0.01' : '照官方 API 牌價換算：如果這些用量是走 API 計費要付的金額') + '。不是你訂閱方案實際被收的錢');
   kpi(bigNum(d.total.tok), '總 tokens', sep(d.total.tok) + ' tokens');
-  if (d.priced) kpi('$' + sep(d.total.cost / elapsedDays, 0), cur ? '每天平均（到現在）' : '每天平均');
-  if (d.priced && cur) kpi('$' + sep(d.total.cost / elapsedDays * d.daysInMonth, 0), '照這個速度到月底', '到目前的金額 ÷ 已過的天數 × 這個月的天數。只是線性推估');
+  if (d.priced) kpi(usdAbout(d.total.cost / elapsedDays), cur ? '每天平均（到現在）' : '每天平均');
+  if (d.priced && cur) kpi(usdAbout(d.total.cost / elapsedDays * d.daysInMonth), '照這個速度到月底', '到目前的金額 ÷ 已過的天數 × 這個月的天數。只是線性推估');
   box.append(kp);
   const parts = el('div', 'mparts');
   for (const [label, v, tip] of [['輸入', d.total.in, '沒有命中快取的輸入'], ['輸出', d.total.out, '模型寫出來的，含思考'], ['寫入快取', d.total.cw, '第一次送進去、被存成快取的內容'], ['讀取快取', d.total.cr, '重複送、命中快取的內容。數量最大但單價最低']]) {
-    const s = el('span'); s.append(label + ' ', el('b', '', bigNum(v))); s.title = tip + '：' + sep(v) + ' tokens'; parts.append(s);
+    const s = el('span'); const none = d.noWritten && label === '寫入快取'; s.append(label + ' ', el('b', '', none ? '—' : bigNum(v))); s.title = none ? NAME + ' 不回報這一項' : tip + '：' + sep(v) + ' tokens'; parts.append(s);
   }
   parts.append(el('span', '', sep(d.sessionCount) + ' 個 session、' + sep(d.records) + ' 次模型呼叫'));
+  if (other) parts.append(el('span', '', provFig(other.turns, other.turnsPartial) + ' 回合' + (prov === 'copilot' ? '、' + provFig(other.credits, other.creditsPartial, creditNum) + ' 點、' + provFig(other.premiumRequests, other.premiumRequestsPartial) + ' 次高階模型請求' : '')));
   // a phone: the token kinds, the counts and when it was worked out folded into one line under the figures
   if (PH) {
     const det = el('details', 'mparts-ph'); det.open = warPartsOpen; det.addEventListener('toggle', () => { warPartsOpen = det.open; });
@@ -18429,7 +18501,7 @@ function drawMonth() {
   // The account queue (2026-12-10): under the headline figures, before the chart - quota now and the
   // month's cost per account, always in sight rather than behind the detail tables' tabs. Only with a
   // second account in the queue; the figures are the whole month's, whatever days are picked below.
-  const acct = acctTable(d, cur, mo);
+  const acct = acctTable(d, cur, mo, other ? { name: NAME, quota: other.quota, account: other.account } : null);
   if (acct) box.append(...acct);
 
   // One bar per day of the month.
@@ -18438,16 +18510,17 @@ function drawMonth() {
   const bars = el('div', 'bars'); bars.setAttribute('role', 'group'); const pop = dayPops(bars);
   if (!dailyDays.has(ym)) loadDaily(ym);
   const kept = dailyDays.get(ym) || {};
-  bars.setAttribute('aria-label', y + ' 年 ' + mo + ' 月每天的' + (d.priced ? '費用' : 'token 數') + '長條圖，最高的一天是 ' + (d.priced ? '$' + sep(max, 0) : bigNum(max)));
+  bars.setAttribute('aria-label', y + ' 年 ' + mo + ' 月每天的' + (d.priced ? '費用' : 'token 數') + '長條圖，最高的一天是 ' + (d.priced ? usdAbout(max) : bigNum(max)));
   const axis = el('div', 'axis');
   for (const x of d.days) {
     const v = d.priced ? x.cost : x.tok;
     const col = el('div', 'bcol');
     const b = el('div', 'b' + (x.day === today ? ' today' : '') + (v > 0 ? '' : ' zero'));
+    const dayCost = costIn(d, x);
     b.style.height = v > 0 ? Math.max(2, Math.round((v / max) * 100)) + '%' : '1px';
-    const words = mo + '/' + x.day + (x.day === today ? '（今天）' : '') + '：' + (d.priced ? '$' + sep(x.cost, 2) + '，' : '') + bigNum(x.tok) + ' tokens';
+    const words = mo + '/' + x.day + (x.day === today ? '（今天）' : '') + '：' + (dayCost !== null ? '$' + sep(dayCost, 2) + '，' : '查不到單價，') + bigNum(x.tok) + ' tokens';
     if (R && (x.day < R.a || x.day > R.b)) col.classList.add('off');
-    col.append(b); dayPop(pop, col, ym + '-' + String(x.day).padStart(2, '0'), words, v > 0, v / max);
+    col.append(b); dayPop(pop, col, ym + '-' + String(x.day).padStart(2, '0'), words, x.tok > 0, v / max, !!other);
     bars.append(col);
     const ax = el('span', x.day === today ? 'today' : '', x.day === 1 || x.day % 5 === 0 || x.day === today ? String(x.day) : ''); if ((kept[ym + '-' + String(x.day).padStart(2, '0')] || {}).state === 'done') { ax.classList.add('kept'); ax.title = '這天有摘要'; }
     axis.append(ax);
@@ -18456,12 +18529,12 @@ function drawMonth() {
   const topV = top ? (d.priced ? top.cost : top.tok) : 0;
   // the caption: what the bars are (and the top day), then how to use them - one box, so look A can show it as a card
   // with the how-to as its hover text; the other looks read the two parts as the one line it always was
-  const capHow = '（滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天；下方有點的是已經有摘要的日子）';
-  const cap = el('div', 'mcap'); cap.append(el('span', 'mcap-what', '每天的' + (d.priced ? '費用' : 'token 數') + (topV > 0 ? '，最高是 ' + mo + '/' + top.day + ' 的 ' + (d.priced ? '$' + sep(topV, 0) : bigNum(topV)) : '')), el('span', 'mcap-how', capHow)); cap.title = capHow.slice(1, -1);
+  const capHow = '（滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天；下方有點的是已經有摘要的日子' + (other ? '，摘要只寫那天的 Claude 對話，不含 ' + NAME : '') + '）';
+  const cap = el('div', 'mcap'); cap.append(el('span', 'mcap-what', '每天的' + (d.priced ? '費用' : 'token 數') + (topV > 0 ? '，最高是 ' + mo + '/' + top.day + ' 的 ' + (d.priced ? usdAbout(topV) : bigNum(topV)) : '')), el('span', 'mcap-how', capHow)); cap.title = capHow.slice(1, -1);
   const chart = el('div', 'mchart'); chart.append(cap, bars, axis, rangeBar(d, ym, bars, R, f, span)); box.append(chart);
 
   // Where it went: by model, by project, the costliest sessions.
-  const share = (c) => (f.total.cost > 0 ? Math.round((c / f.total.cost) * 100) + '%' : '—');
+  const cost = (v) => costIn(d, v), share = (c) => (c !== null && f.total.cost > 0 ? Math.round((c / f.total.cost) * 100) + '%' : '—');
   // a table whose column names sort it: click one, click it again to turn it round; rows carry their raw figures in r.sv
   const table = (title, cols, rows, key) => {
     const t = fitTable(el('div', 'mtable'));
@@ -18502,63 +18575,66 @@ function drawMonth() {
   // it actually ran). High rate with a small share of use = dear but little
   // used; a large share of use = dear because much used.
   const useShare = (tok) => (f.total.tok > 0 ? Math.round((tok / f.total.tok) * 100) + '%' : '—');
-  const rate = (m) => (d.priced && m.priced && m.tok > 0 ? '$' + sep((m.cost / m.tok) * 1e6, 2) : '—');
+  const perTok = (m) => { const t = m.tok - (m.unpriced || 0); return d.priced && m.priced && t > 0 ? m.cost / t : null; }, rate = (m) => (perTok(m) === null ? '—' : '$' + sep(perTok(m) * 1e6, 2));   // (of the tokens there is a price for)
   const calls = (m) => (m.n == null ? '未知' : sep(m.n));   /* an old month's calls are unknown, not 0 and not a dash (2026-12-12) */
   const mt = table('各模型', ['模型', '費用', '費用佔比', '呼叫次數', '用量佔比', '輸入', '輸出', '寫入快取', '讀取快取', '每百萬 tokens'], f.models.map((m) =>
-    line([m.model + (m.priced ? (m.exact ? '' : '（暫估單價）') : '（查不到單價）'), d.priced ? '$' + sep(m.cost, 2) : '—', share(m.cost), calls(m), useShare(m.tok), bigNum(m.in), bigNum(m.out), bigNum(m.cw), bigNum(m.cr), rate(m)],
-      m.model + '：共 ' + sep(m.tok) + ' tokens（輸入 ' + sep(m.in) + '、輸出 ' + sep(m.out) + '、寫入快取 ' + sep(m.cw) + '、讀取快取 ' + sep(m.cr) + '）' + (m.n ? '，' + sep(m.n) + ' 次呼叫，平均每次 $' + (m.cost / m.n).toFixed(3) + '、' + sep(Math.round(m.tok / m.n)) + ' tokens' : ''), null,
-      [m.model, d.priced ? m.cost : null, d.priced ? m.cost : null, m.n, m.tok, m.in, m.out, m.cw, m.cr, d.priced && m.priced && m.tok > 0 ? m.cost / m.tok : null])), 'models');
+    line([pricedName(m), usdOr(cost(m)), share(cost(m)), calls(m), useShare(m.tok), bigNum(m.in), bigNum(m.out), d.noWritten ? '—' : bigNum(m.cw), bigNum(m.cr), rate(m)],
+      (m.model || NO_MODEL) + '：共 ' + sep(m.tok) + ' tokens（輸入 ' + sep(m.in) + '、輸出 ' + sep(m.out) + (d.noWritten ? '' : '、寫入快取 ' + sep(m.cw)) + '、讀取快取 ' + sep(m.cr) + '）' + (m.unpriced && m.priced ? '，其中 ' + sep(m.unpriced) + ' tokens 查不到單價、沒算進費用' : '') + (m.n ? '，' + sep(m.n) + ' 次呼叫，平均每次 ' + (cost(m) === null ? '' : '$' + (m.cost / m.n).toFixed(3) + '、') + sep(Math.round(m.tok / m.n)) + ' tokens' : ''), null,
+      [m.model, cost(m), cost(m), m.n, m.tok, m.in, m.out, d.noWritten ? null : m.cw, m.cr, perTok(m)])), 'models');
   mt.classList.add('models');
   const tabFrom = box.children.length;   // from here on the tables, put into tabs at the end (warTabs)
   box.append(mt);
   box.append(el('div', 'mexplain long', '用量佔比＝這個模型的 tokens 佔' + W + '全部 tokens 的比例。每百萬 tokens＝費用 ÷ tokens，是它實際跑出來的平均單價（讀取快取很便宜，佔比高會把均價拉低）。費用佔比遠高於用量佔比的是「貴但少用」，兩個都高的是「貴而且多用」。' + (f.models.some((m) => m.n == null) ? '呼叫次數顯示「未知」是因為這個月是舊版算的，按「重新計算」就有。' : '')));
   // sorted another way, every folder is listed (a row of "the rest" would hide the ones the new order brings up)
   const nP = warSort.projects ? f.projects.length : 12, topP = f.projects.slice(0, nP), restP = f.projects.slice(nP);
-  const pRows = topP.map((p) => line([p.name, d.priced ? '$' + sep(p.cost, 2) : '—', share(p.cost), bigNum(p.tok)], p.path || p.id, null, [p.name, d.priced ? p.cost : null, d.priced ? p.cost : null, p.tok]));
-  if (restP.length) pRows.push(line(['其他 ' + restP.length + ' 個資料夾', d.priced ? '$' + sep(restP.reduce((a, p) => a + p.cost, 0), 2) : '—', share(restP.reduce((a, p) => a + p.cost, 0)), bigNum(restP.reduce((a, p) => a + p.tok, 0))]));
+  const pRows = topP.map((p) => line([p.name || '（沒有資料夾）', usdOr(cost(p)), share(cost(p)), bigNum(p.tok)], p.path || p.id, null, [p.name, cost(p), cost(p), p.tok]));
+  if (restP.length) { const all = restP.reduce((a, p) => ({ cost: a.cost + p.cost, tok: a.tok + p.tok, priced: a.priced || p.priced !== false }), { cost: 0, tok: 0, priced: false }); pRows.push(line(['其他 ' + restP.length + ' 個資料夾', usdOr(cost(all)), share(cost(all)), bigNum(all.tok)])); }
   grid.append(table('各專案（session 啟動的資料夾）', ['專案', '費用', '佔比', 'tokens'], pRows, 'projects'));
   box.append(grid);
   // Who did the work: the conversations themselves, and each agent role sent out from them (subagents and team members).
   if (Array.isArray(f.roles) && f.roles.length) {
-    const who = (r) => (r.role === '' ? '主對話（你直接對話的 session）' : r.role === '?' ? '子代理（沒有角色紀錄）' : r.role);
-    const mix = (r) => r.models.filter((m) => r.cost > 0 && m.cost / r.cost >= 0.05).slice(0, 2).map((m) => m.model + ' ' + Math.round((m.cost / r.cost) * 100) + '%').join('、') || '—';
+    const who = (r) => roleName(prov, r.role), talk = (r) => (other ? /^src:/.test(r.role) : r.role === '');
+    const mix = (r) => r.models.filter((m) => r.cost > 0 && m.cost / r.cost >= 0.05).slice(0, 2).map((m) => (m.model || NO_MODEL) + ' ' + Math.round((m.cost / r.cost) * 100) + '%').join('、') || '—';
     const rt = table('各角色（誰做的）', ['誰做的', '費用', '佔比', '次數', '每次平均', '主要模型', 'tokens'], f.roles.map((r) =>
-      line([who(r), d.priced ? '$' + sep(r.cost, 2) : '—', share(r.cost), r.runs == null ? '未知' : sep(r.runs), d.priced && r.runs ? '$' + sep(r.cost / r.runs, 2) : '—', mix(r), bigNum(r.tok)],
-        who(r) + '：' + (r.runs == null ? '次數未知' : sep(r.runs) + (r.role === '' ? ' 個對話' : ' 次派工' + (r.team ? '（其中 ' + sep(r.team) + ' 次是團隊成員）' : ''))) + '，' + (r.n == null ? '呼叫次數未知' : sep(r.n) + ' 次呼叫模型') + '。花在：' + r.projects.map((p) => p.name + ' $' + sep(p.cost, 2)).join('、'), null,
-        [who(r), d.priced ? r.cost : null, d.priced ? r.cost : null, r.runs, d.priced && r.runs ? r.cost / r.runs : null, mix(r), r.tok])), 'roles');
+      line([who(r), usdOr(cost(r)), share(cost(r)), r.runs == null ? '未知' : sep(r.runs), cost(r) !== null && r.runs ? '$' + sep(r.cost / r.runs, 2) : '—', mix(r), bigNum(r.tok)],
+        who(r) + '：' + (r.runs == null ? '次數未知' : sep(r.runs) + (talk(r) ? ' 個對話' : ' 次派工' + (r.team ? '（其中 ' + sep(r.team) + ' 次是團隊成員）' : ''))) + '，' + (r.n == null ? '呼叫次數未知' : sep(r.n) + ' 次呼叫模型') + '。花在：' + r.projects.slice(0, 5).map((p) => p.name + (cost(p) === null ? '（查不到單價）' : ' $' + sep(p.cost, 2))).join('、'), null,
+        [who(r), cost(r), cost(r), r.runs, cost(r) !== null && r.runs ? r.cost / r.runs : null, mix(r), r.tok])), 'roles');
     rt.classList.add('roles');
     box.append(rt);
     if (d.rolesCover && !R) box.append(el('div', 'bad', '這張表只涵蓋 $' + sep(d.rolesCover, 2) + '，本月總額是 $' + sep(f.total.cost, 2) + '：這個月有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是誰做的。'));
-    box.append(el('div', 'mexplain long', '主對話是你直接對話的 session 自己用掉的；其他每一列是從對話派出去的子代理或團隊成員，依它的角色加總。次數＝' + W + '有用量的對話數或派工次數，每次平均＝費用 ÷ 次數。各列加起來等於' + W + '總額。滑鼠停在一列上看它花在哪些專案。'));
+    box.append(el('div', 'mexplain long', (other ? '每一列是這些對話從哪裡叫起來的' + (prov === 'codex' ? '；Codex 自己再派出去的子代理另外列。' : '；' + NAME + ' 的紀錄不寫是誰叫的，所以只分看板上的和看板以外的。') : '主對話是你直接對話的 session 自己用掉的；其他每一列是從對話派出去的子代理或團隊成員，依它的角色加總。') + '次數＝' + W + '有用量的對話數或派工次數，每次平均＝費用 ÷ 次數。各列加起來等於' + W + '總額。滑鼠停在一列上看它花在哪些專案。'));
   } else if (Array.isArray(f.roles) && d.rolesCover === 0) box.append(el('div', 'mexplain', '這個月的對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，算不出各角色各花多少。上面的總額是當時記下的。'));
   else if (!Array.isArray(f.roles) && d.files) box.append(el('div', 'mexplain', '這個月是舊版算的，沒有分角色。按「重新計算」就有（已經被 Claude Code 清掉紀錄的部分算不回來）。'));
   // One table of sessions: what each cost this month, joined with what is known
   // about the ones that are still open (compactions, context in use, messages).
   // Every session with usage this month is in it; the open ones are always
   // shown, the rest beyond the first TOP_SESSIONS on request.
-  const liveBy = new Map(sessions.map((s) => [s.sessionId, s]));
-  const statBy = new Map(((war && war.usage) || []).map((u) => [u.sessionId, u]));
+  const mineNow = sessions.filter((s) => (s.provider || 'claude') === prov), liveBy = new Map(mineNow.map((s) => [s.sessionId, s]));   // (each provider's page has its own)
+  const statBy = other ? new Map(Object.entries(d.stats).map(([id, [compacts, context, size, messages]]) => [id, { compacts, context, contextPct: context && size ? Math.min(100, Math.round((context / size) * 100)) : null, messages }])) : new Map(((war && war.usage) || []).map((u) => [u.sessionId, u]));
   const inMonth = new Set(f.sessions.map((s) => s.sessionId));
-  const rows = f.sessions.map((s) => ({ id: s.sessionId, title: s.title, project: s.projectName, cost: s.cost, tok: s.tok, first: s.first, last: s.last, days: R ? mo + '/' + s.firstDay + (s.lastDay > s.firstDay ? ' 到 ' + mo + '/' + s.lastDay : '') : '' }));
-  if (!R) for (const s of sessions) if (!inMonth.has(s.sessionId)) rows.push({ id: s.sessionId, title: s.title, project: s.folder, cost: null, tok: null });
+  const rows = f.sessions.map((s) => ({ id: s.sessionId, title: s.title, project: s.projectName, cost: cost(s), tok: s.tok, first: s.first, last: s.last, days: R || other ? mo + '/' + s.firstDay + (s.lastDay > s.firstDay ? ' 到 ' + mo + '/' + s.lastDay : '') : '' }));
+  if (!R) for (const s of mineNow) if (!inMonth.has(s.sessionId)) rows.push({ id: s.sessionId, title: s.title, project: s.folder, cost: null, tok: null });
   // sorted another way, every session is listed: the first TOP_SESSIONS by cost would not be the first ones of the new order
   const shownRows = rows.filter((r, i) => showAllSessions || warSort.sessions || i < TOP_SESSIONS || liveBy.has(r.id));
+  const pctAll = shownRows.every((r) => { const u = statBy.get(r.id); return !u || !u.context || u.contextPct != null; });   // (sorted by one measure: % when every one has it, else tokens - and then it is the tokens that are shown)
+  const ctxTok = !pctAll && !!warSort.sessions && warSort.sessions[0] === 5;
   const sCols = ['session', W + '費用', '佔比', W + ' tokens', '壓縮', 'context', '訊息'];
   const st = table('各 session（' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + '，共 ' + sep(rows.length) + ' 個；有圓點的是還開著的）', sCols, shownRows.map((r) => {
     const s = liveBy.get(r.id), u = statBy.get(r.id);
     const name = el('span', 't');
     if (s) name.append(el('span', 'dot ' + s.group + (reviewOf(s) || (onSchedule(s) ? ' sched' : ''))));
     name.append((s ? s.title : r.title || 'session ' + r.id.slice(0, 8)) + '　·　' + (r.project || ''));
+    if (!R && d.premium && d.premium[r.id] != null) name.append(el('span', 'tsub', sep(d.premium[r.id]) + ' 次高階模型請求'));   // (Copilot's, of the whole month)
     const tip = (r.days ? r.days + ' 有用量。' : r.first ? '本月 ' + when(r.first) + ' 到 ' + when(r.last) + '。' : '這個編號在本月沒有算到用量（可能這個月還沒用，或用量記在它被搬動前的編號下）。')
       + (s ? '還開著，點了打開對話' : '已經關閉');
-    return line([name, r.cost == null ? '—' : d.priced ? '$' + sep(r.cost, 2) : '—', r.cost == null ? '—' : share(r.cost), r.tok == null ? '—' : bigNum(r.tok),
-      u && u.compacts != null ? sep(u.compacts) + ' 次' : '—', u ? (u.contextPct != null ? u.contextPct + '%' : u.context ? bigNum(u.context) + ' tokens' : '—') : '—', u && u.messages != null ? sep(u.messages) : '—'],
+    return line([name, usdOr(r.cost), share(r.cost), r.tok == null ? '—' : bigNum(r.tok),
+      u && u.compacts != null ? sep(u.compacts) + ' 次' : '—', u ? (u.contextPct != null && !ctxTok ? u.contextPct + '%' : u.context ? bigNum(u.context) : '—') : '—', u && u.messages != null ? sep(u.messages) : '—'],
       tip, s ? () => openChat(r.id) : null,
-      [(s ? s.title : r.title || '') || 'session ' + r.id.slice(0, 8), r.cost, r.cost, r.tok, u ? u.compacts : null, u ? (u.contextPct != null ? u.contextPct : null) : null, u ? u.messages : null]);
+      [(s ? s.title : r.title || '') || 'session ' + r.id.slice(0, 8), r.cost, r.cost, r.tok, u ? u.compacts : null, u ? (pctAll && u.contextPct != null ? u.contextPct : u.context || null) : null, u ? u.messages : null]);
   }), 'sessions');
   st.classList.add('wide');
   box.append(st);
-  if (layoutAll()) warFlair(box, d, ym, cur, R);
+  if (layoutAll()) warFlair(box, d, ym, cur, R, prov);
   if (rows.length > shownRows.length || showAllSessions) {
     // on the table's title line, after the title (below the table it was a button alone on a line)
     const more = el('button', 'btn', showAllSessions ? '只顯示前 ' + TOP_SESSIONS + ' 個與還開著的' : '顯示全部 ' + sep(rows.length) + ' 個'); more.type = 'button'; more.style.marginLeft = '10px'; more.style.fontWeight = '400';
@@ -18566,8 +18642,9 @@ function drawMonth() {
     st.querySelector('h4').append(more);
   }
   if (f.unpricedTok || f.approxTok) box.append(el('div', 'quiet', (f.approxTok ? bigNum(f.approxTok) + ' tokens 用的是相近模型的暫估單價。' : '') + (f.unpricedTok ? bigNum(f.unpricedTok) + ' tokens 查不到單價，沒算進費用。' : '')));
-  if (!checkOff(d.check)) { const c = checkLine(d.check); if (c) box.append(c); }
-  if (!cur) box.append(el('div', 'quiet', '過去的月份存在看板裡，隔一天以上再打開時重算。Claude Code 清掉舊的對話紀錄不影響。'));
+  if (chk && !chkOff) box.append(chk);
+  if (other) box.append(el('div', 'mexplain table-note', provNotes(other)));
+  else if (!cur) box.append(el('div', 'quiet', '過去的月份存在看板裡，隔一天以上再打開時重算。Claude Code 清掉舊的對話紀錄不影響。'));
   warTabs(box, tabFrom);
 }
 
@@ -18575,11 +18652,11 @@ function drawMonth() {
 // figures count up; the cost card says how this month compares with the one before (the same days of it, for the month
 // still running). Nothing here is clicked or changes a figure.
 const warSeen = new Set(), warPrevAsked = new Set();
-function warFlair(box, d, ym, cur, R) {
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches, first = !d.loading && !warSeen.has(ym);
-  if (!d.loading) warSeen.add(ym);
+function warFlair(box, d, ym, cur, R, prov) {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches, seenAs = ym + prov, first = !d.loading && !warSeen.has(seenAs);
+  if (!d.loading) warSeen.add(seenAs);
   // compared with last month
-  const k0 = box.querySelector('.pulse .kpi'), prevYm = shiftMonth(ym, -1), p = usageByMonth.get(prevYm);
+  const k0 = box.querySelector('.pulse .kpi'), prevYm = shiftMonth(ym, -1), p0 = usageByMonth.get(prevYm), p = p0 && p0.ok && prov !== 'claude' ? provMonth(((p0.providers && p0.providers.rows) || []).find((x) => x.provider === prov), p0) : p0;
   if (d.priced && k0 && !R) {
     if (p && p.ok && p.priced) {
       const upto = cur ? new Date().getDate() : 0;
@@ -18592,7 +18669,7 @@ function warFlair(box, d, ym, cur, R) {
         // reversed column, so first is last)
         const lab = k0.querySelector('.l'); if (phoneWide()) { chip.classList.add('under'); k0.prepend(chip); } else if (lab) lab.append(chip);
       }
-    } else if (!p && !warPrevAsked.has(prevYm)) {
+    } else if (!p0 && !warPrevAsked.has(prevYm)) {
       // asked once, quietly: a month already counted comes straight from the board's store
       warPrevAsked.add(prevYm);
       api('/api/usage?month=' + prevYm).then((r) => { if (!usageByMonth.get(prevYm) && r && r.data && r.data.ok) { usageByMonth.set(prevYm, r.data); if (view === 'war' && warMonth === ym) monthCame(); } }).catch(() => {});
@@ -18625,7 +18702,7 @@ function warTabs(box, from) {
   for (const k of kids) {
     const kind = kindOf(k);
     if (kind) { cur = { key: kind, pane: el('div', 'mpanel') }; panels.push(cur); }
-    else if (k.classList.contains('quiet')) continue;   // the notes about the whole month stay below
+    else if (k.classList.contains('quiet') || k.classList.contains('table-note')) continue;   // the notes about the whole month stay below
     if (cur) cur.pane.append(k);
   }
   const bar = el('div', 'mtabs'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', '明細');
@@ -19587,7 +19664,7 @@ async function poll() {
     const running = sessions.filter((s) => s.status === 'busy' || s.status === 'background').length;
     $('warDot').className = 'dot' + (running ? ' running' : '');
     // What is inside: this month's figure (asked once a minute; the board keeps it for that long anyway).
-    if (beats % 20 === 0 || !warSubInfo.at) { warSubInfo.at = Date.now(); api('/api/usage').then((u) => { if (u.ok && u.data.total) warSubInfo.text = u.data.priced ? '本月 $' + sep(u.data.total.cost, 0) : '本月 ' + bigNum(u.data.total.tok) + ' tokens'; }).catch(() => {}); }
+    if (beats % 20 === 0 || !warSubInfo.at) { warSubInfo.at = Date.now(); api('/api/usage').then((u) => { if (u.ok && u.data.total) markUnpriced(u.data); if (u.ok && u.data.total) warSubInfo.text = u.data.priced ? '本月 $' + sep(u.data.total.cost, 0) : '本月 ' + bigNum(u.data.total.tok) + ' tokens'; }).catch(() => {}); }
     $('warSub').textContent = (warSubInfo.text || '每月用量與費用') + (running ? ' · ' + running + ' 個執行中' : '');
     $('warBtn').classList.toggle('active', view === 'war');
     if (view === 'war') pollWar();

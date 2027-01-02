@@ -275,7 +275,7 @@ test('antigravityMonth: cc-statusline\'s file of the month with how it compared;
   assert.strictEqual(ask('2026-12', T), null, 'no file yet');
   assert.strictEqual(fs.readFileSync(ran, 'utf8'), '--refresh;', 'asked to bring it up to date all the same');
   fs.writeFileSync(path.join(D, '2026-12.json'), JSON.stringify(file));
-  assert.deepStrictEqual(ask('2026-12', T), Object.assign({}, file, { check: null }), 'the month, not compared yet');
+  assert.deepStrictEqual(ask('2026-12', T), Object.assign({}, file, { tool: 'antigravity', check: null }), 'the month, not compared yet');
   fs.writeFileSync(path.join(D, 'check.json'), JSON.stringify({ v: 1, at: 6, unread: 1, months: { '2026-12': { runs: 1, compared: 1, gone: 0, off: 0, tok: 0 } } }));
   assert.deepStrictEqual(ask('2026-12', T).check, { runs: 1, compared: 1, gone: 0, off: 0, tok: 0, at: 6, unread: 1 });
   assert.strictEqual(ask('2026-12', null), null, 'a cc-statusline from before the collector: the file is not read, the board shows its own');
@@ -290,4 +290,33 @@ test('antigravityMonth: cc-statusline\'s file of the month with how it compared;
   fs.mkdirSync(path.join(H, '.claude', 'usage-data', 'gemini'), { recursive: true });
   fs.writeFileSync(path.join(H, '.claude', 'usage-data', 'gemini', '2026-12.json'), JSON.stringify(file));
   assert.strictEqual(ask('2026-12', T), null);
+});
+
+test('a provider\'s month in the shape of Claude\'s: days, models, who did it, conversations by name; nothing of it from an older file (2027-01-02)', () => {
+  const fs = require('fs'), path = require('path'), H = require('./_tmp').tmpDir('sb-page-');   // (the folder each was read from is in its file)
+  try {
+    fs.writeFileSync(path.join(H, 'session_index.jsonl'), ['{"id":"o","thread_name":"old name"}', '{broken', '{"id":"o","thread_name":"Codex Companion Task: 查一下"}', ''].join('\n'));
+    const all = { v: 1, tool: 'codex', home: H, at: 7, month: '2026-12', turns: 3, noTokens: 0, tokens: 3600, runs: 2, sessions: [['o', 'work', 'exec', 3300, 2, 9, 0], ['th', 'work', 'board', 300, 1, 8, 0]],
+      models: [['gpt-5.6-terra', 1, 1], ['odd', 0, 0]], roles: ['', 'looker'], cells: [[1, 0, 0, 0, 1000, 100, 50, 850, 0.5, 2], [3, 0, 1, 1, 1000, 300, 0, 0, 0, 1], [3, 1, 0, 0, 200, 50, 0, 50, 0.25, 1]], stats: [[2, 100, 400, 2], [0, 50, null, 1]] };
+    const convs = [{ sessionId: 'b1', title: '看板的', provider: 'codex', threadId: 'th', createdAt: new Date(2026, 11, 1).getTime(), log: [] }];
+    const m = P.aggregate(convs, '2026-12', null, all).rows[1].month;
+    assert.deepStrictEqual([m.ok, m.daysInMonth, m.days.length, m.priced, m.noWritten, m.computedAt], [true, 31, 31, true, false, 7]);
+    assert.deepStrictEqual([1, 2, 3].map((d) => [m.days[d - 1].tok, m.days[d - 1].cost, m.days[d - 1].n]), [[2000, 0.5, 2], [0, 0, 0], [1600, 0.25, 2]]);
+    assert.strictEqual(m.days.reduce((n, d) => n + d.tok, 0), all.tokens, 'the days come to the month');
+    assert.deepStrictEqual(m.slice.sessions.map((s) => [s[0], s[2]]), [['o', '查一下'], ['b1', '看板的']], 'by the name it has here, or by the last the tool gave it');
+    assert.deepStrictEqual(m.slice.roles, ['src:exec', 'sub:looker', 'src:board']);
+    assert.deepStrictEqual(m.stats, { o: [2, 100, 400, 2], b1: [0, 50, null, 1] });
+    assert.strictEqual(P.costOfMonth(all), 0.75);
+    // two subagents of one name are two runs of one role
+    const two = P.aggregate(convs, '2026-12', null, Object.assign({}, all, { roles: ['', '?', '?'], cells: [[1, 0, 0, 0, 9, 1, 0, 0, 0.1, 1], [1, 0, 0, 1, 9, 1, 0, 0, 0.1, 1], [1, 0, 0, 2, 9, 1, 0, 0, 0.1, 1], [2, 0, 0, 2, 9, 1, 0, 0, 0.1, 1]] })).rows[1].month.slice;
+    assert.deepStrictEqual([two.roles, two.runs.length, new Set(two.runs.filter((r) => r[3]).map((r) => r[1])).size], [['src:exec', 'sub:?'], 3, 1]);
+    for (const k of ['models', 'roles', 'cells', 'stats']) { const old = Object.assign({}, all); delete old[k]; assert.strictEqual(P.aggregate(convs, '2026-12', null, old).rows[1].month, null, 'without ' + k); }
+    assert.strictEqual(P.costOfMonth({ sessions: [] }), null); assert.strictEqual(P.costOfMonth(null), null);
+    assert.strictEqual(P.aggregate(convs, '2026-12', null, Object.assign({}, all, { models: [['odd', 0, 0]], cells: [[1, 0, 0, 0, 1, 1, 0, 0, 0, 1]] })).rows[1].month.priced, false, 'no price for any model of it');
+    // Copilot's own names: as its yaml writes them; an id is never a way out of the folder
+    const put = (id, text) => { fs.mkdirSync(path.join(H, 'session-state', id), { recursive: true }); fs.writeFileSync(path.join(H, 'session-state', id, 'workspace.yaml'), text); };
+    put('c1', 'id: c1\nname: 修好登入\n'); put('c2', "name: 'it''s one'\r\n"); put('c3', 'name: "a \\"b\\""\n'); put('c4', 'name: |-\n  x\n'); fs.writeFileSync(path.join(H, 'workspace.yaml'), 'name: out\n');
+    const ids = ['c1', 'c2', 'c3', 'c4', 'c5', '..'], cp = Object.assign({}, all, { tool: 'copilot', sessions: ids.map((id) => [id, 'p', '', 1, 1, 9, 0, 1, 1]), roles: [''], cells: ids.map((_, i) => [1, i, 0, 0, 1, 0, 0, 0, 0.01, 1]), stats: ids.map(() => [null, null, null, 1]) });
+    assert.deepStrictEqual(P.aggregate([], '2026-12', null, null, cp).rows[2].month.slice.sessions.map((s) => s[2]), ['修好登入', "it's one", 'a "b"', '', '', '']);
+  } finally { fs.rmSync(H, { recursive: true, force: true }); }
 });
