@@ -336,14 +336,15 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 | `reject <id>` | 目標檔現況 hash＝`afterHash` 時還原備份（新建的刪掉），標 reverted；hash 不同（之後又被改過）就不動檔、exit 1 請人工處理 | 標 rejected | 同黃區（＝revert） |
 | `revert <id>` | 同 reject | 不適用 | 同黃區 |
 
-- **核可只認使用者原話（審查 R14）**：`learn-pending.js approve|reject|revert` 偵測到 `CLAUDECODE` 環境變數（Claude Code 的工具執行的；已實測 Bash 子程序帶 `CLAUDECODE=1`）時拒絕執行，印「請使用者在提示列輸入『核可 <id>』或『駁回 <id>』」。`learn-approve.js`（UserPromptSubmit hook）讀使用者這一則訊息的原文，比對「核可|同意|approve <id>」「駁回|拒絕|reject <id>」「還原|revert <id>」，命中才執行同一套動作，並用 `additionalContext` 告訴 Claude 結果（紅區核可時附上要執行的建議內容）。`list` 不受限。
-- **選單路徑也算使用者本人動作（2026-10-17）**：實際上沒有人照開場那一行去提示列打「核可 <編號>」，黃區擱著沒人審。改成開場回報在待你看／待核不為 0 時，叫 Claude 本回合用 AskUserQuestion 逐項問（每項一題，選項「核可 <編號>」「駁回 <編號>」「稍後」）；`learn-approve.js` 另接 PostToolUse matcher `AskUserQuestion`，讀 `tool_response.answers`（題目原文 → 答案原文）執行同一套動作。答案是「核可|駁回|還原 <id>」照答案裡的 id；答案只有動作詞時題目裡恰好一個 id 才算；「稍後」、多個 id、其他工具一律不動作。選單答案是使用者在 UI 上點的（或在「其他」自己打的），不是模型產生的文字，所以不違反 R14；Claude 在回覆或工具參數裡寫「核可 p-…」不會觸發任何事件，`learn-pending.js` 的 `CLAUDECODE` 拒絕不變。
-- 結束碼：0 成功；1 找不到 id／狀態不允許／hash 不符／在 Claude 工具裡呼叫 approve；2 用法錯。每個動作都寫 ledger。
+- **核可只認使用者原話（審查 R14）**：`learn-pending.js approve|reject|revert` 偵測到 `CLAUDECODE` 環境變數（Claude Code 的工具執行的；已實測 Bash 子程序帶 `CLAUDECODE=1`）時，沒附得到核對的使用者原話就拒絕執行（怎麼附見下一條）。`learn-approve.js`（UserPromptSubmit hook）讀使用者這一則訊息的原文，比對「核可|同意|approve <id>」「駁回|拒絕|reject <id>」「還原|revert <id>」，命中才執行同一套動作，並用 `additionalContext` 告訴 Claude 結果（紅區核可時附上要執行的建議內容）。`list` 不受限。
+- **代登記（2027-01-02 使用者裁定；之前是一律拒絕）**：使用者用一般的話同意後，Claude 跑 `learn-pending.js approve|reject|revert <id> [<id> …] --quote '<使用者原話>'`（單引號：雙引號裡的 `$` 會被 shell 展開）。程式以 `CLAUDE_CODE_SESSION_ID` 找到這個對話的紀錄檔，核對那句話是使用者送出的訊息、做事途中插的話，或 AskUserQuestion 的答案（點選的答案或另外打的附註，要整段相同）；背景通知、排程、別的對話或小秘書代傳、其他工具結果、引用、有標籤的貼上文字都不算；手寫的引用或程式碼（行首 `>`、縮排四格、三個反引號或 `~~~`）不解析到哪裡結束，第一個記號之後整段都不算（寧可誤拒），訊息的來源欄位缺了也不算（插話例外：使用者插的話本來就沒有 `origin`，別的代理或通知插的會帶 `origin` 或 `isMeta`，有帶就不算），而且說在該筆 `createdAt` 之後；引文少於 6 字時要等於整則訊息。通過才執行，ledger 的 `reason` 記 `claude-proxy`、原話與出處。沒附原話或對不上照舊拒絕；背景反思（`HARNESS_LEARN_CHILD`）一律拒絕。引文或它所在的那則訊息（選單是整次回覆；含引用與貼上的部分）有像帳密的內容就拒絕、不寫進帳本；只引了訊息的一部分時帳本標「節錄」。限制：看板與 `claude -p` 啟動的對話來源都是 `sdk`，分不出是不是別的程式替使用者送的；沒標籤的貼上文字分不出來；也核對不了「這句話是不是在同意這幾筆」，由 Claude 負責，沒明講就先問。
+- **選單路徑也算使用者本人動作（2026-10-17）**：實際上沒有人照開場那一行去提示列打「核可 <編號>」，黃區擱著沒人審。改成開場回報在待你看／待核不為 0 時，叫 Claude 本回合用 AskUserQuestion 逐項問（每項一題，選項「核可 <編號>」「駁回 <編號>」「稍後」）；`learn-approve.js` 另接 PostToolUse matcher `AskUserQuestion`，讀 `tool_response.answers`（題目原文 → 答案原文）執行同一套動作。答案是「核可|駁回|還原 <id>」照答案裡的 id；答案只有動作詞時題目裡恰好一個 id 才算；「稍後」、多個 id、其他工具一律不動作。選單答案是使用者在 UI 上點的（或在「其他」自己打的），不是模型產生的文字，所以不違反 R14；Claude 在回覆或工具參數裡寫「核可 p-…」不會觸發任何事件，`learn-pending.js` 在 Claude 的工具裡沒附原話照舊拒絕。
+- 結束碼：0 成功；1 找不到 id／狀態不允許／hash 不符／在 Claude 工具裡沒附原話或原話核對不到（多筆時有一筆失敗就是 1，其餘照做）；2 用法錯。每個動作都寫 ledger。
 
 ## 5. 開場回報、用量與淘汰（C5、C8、C9）
 
 - **一行回報**（SessionStart 純文字 stdout 會進 context）：
-  `[learn] 上次反思（10/09 14:20）寫入 2 筆（db-login-lockout：連庫前先確認帳號；…）、待你看 1 筆、待核 3 筆（含升格提案 1 筆）、被拒 1 筆（格式 1）、淘汰候選 2 筆——清單：node .claude/hooks/learn-pending.js list；核可或駁回請直接在提示列輸入「核可 <編號>」「駁回 <編號>」`
+  `[learn] 上次反思（10/09 14:20）寫入 2 筆（db-login-lockout：連庫前先確認帳號；…）、待你看 1 筆、待核 3 筆（含升格提案 1 筆）、被拒 1 筆（格式 1）、淘汰候選 2 筆——清單：node .claude/hooks/learn-pending.js list；核可或駁回直接講就好，Claude 會代登記（也可以輸入「核可 <編號>」「駁回 <編號>」）`
   - 待你看／待核不為 0 時（2026-10-17 起），破折號後改成叫 Claude「本回合先用 AskUserQuestion 把下列項目逐項問使用者」，下面每項一行「編號｜類型｜主題｜摘要」，最後一行保留提示列輸入的替代寫法（見 4.5 選單路徑）。
   - 上次 run 失敗（子程序錯、解析失敗）也印：`上次反思失敗：解析失敗（詳見 learning/runs/<run>.json）`；暫停中印一次「反思暫停到 <日期>」——反沉默。
   - 全部為 0 且上次 run 已回報過 → 不印任何東西。
@@ -450,8 +451,8 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 
 1. 反思子程序：只有 Read／Grep／Glob；cwd 是只放複本的沙箱（讀不到沙箱外的檔，已實測）；`--setting-sources local`＋`--system-prompt` 不載任何專案或使用者層設定；不留 session；環境變數標記子程序；`--max-budget-usd` 封頂；逾時強制結束。
 2. 寫入只由確定性腳本做；只寫四類目標（memory 目錄、三份知識筆記與它們的變更紀錄、MEMORY.md）；memory 檔名有白名單樣式、不可是 MEMORY.md，realpath 後必須在 memory 目錄內；知識筆記路徑由程式固定。
-3. 紅區永不自動寫；approve 只改 pending.json 的狀態並印給 Claude 的指示；核可只認使用者本人的動作——提示列打的原話（UserPromptSubmit）或 AskUserQuestion 選單上點選的答案（PostToolUse，2026-10-17 加），Claude 的工具裡跑 approve 會被拒。
-4. 不存原文：ledger、run 帳本只存出處與線索；pending.json 的 content 與寫進 memory 的內容是摘要，不是原文——落地前 content、summary、clue 都和正規化後的片段比對，不得有 24 字以上連續相同（反引號包住的識別字與路徑除外）。
+3. 紅區永不自動寫；approve 只改 pending.json 的狀態並印給 Claude 的指示；核可只認使用者本人的動作——提示列打的原話（UserPromptSubmit）或 AskUserQuestion 選單上點選的答案（PostToolUse，2026-10-17 加），或 Claude 附上核對得到的使用者原話代登記（2027-01-02 加，見 4.5）；沒附原話時 Claude 的工具裡跑 approve 會被拒。
+4. 不存原文：ledger、run 帳本只存出處與線索；pending.json 的 content 與寫進 memory 的內容是摘要，不是原文——落地前 content、summary、clue 都和正規化後的片段比對，不得有 24 字以上連續相同（反引號包住的識別字與路徑除外）。例外：代登記會把使用者決定時說的那一句記進 ledger 與 pending.json 當憑據（有帳密樣式就拒收）。
 5. 帳密 0 命中、注入／外洩 0 命中才寫；破壞性指令樣式改走紅區待核。
 6. 所有 hook fail-open：任何例外 exit 0，stderr 印 `[learn-*] ERROR: …`；SessionStart 的回報 hook 故障時印一行 ERROR（純文字會進 context，讓人知道壞了）。
 7. 可還原：每次寫入前備份，`learn-pending revert` 依 hash 確認後還原。
@@ -471,7 +472,7 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 8. **init-flow**：start → answer → advance 依序、跳號被拒、缺必答被拒、abort／done。
 9. **stop-gate**：跑 `hooks/cases/init-stop-gate.json`。
 10. **schema**：小驗證器正反向。
-11. **learn-offline**：假 claude（node 腳本）＋假 transcript，跑 trigger（Stop 達門檻真的起背景反思並等它完成；SessionEnd 剩餘門檻；`EVERY_N=0` 關閉）、reflect（水位線只到最後一個換行、失敗不前進、預篩、暫停、每日上限、補跑）、promote 分級（綠寫入、黃寫入並待看、紅只待核、破壞性升紅、帳密／注入／外洩／抄原文／超量／路徑逃逸被拒）、第 2 次升格提案（不同出處才算）、pending approve／reject 還原與 CLAUDECODE 下拒絕、learn-approve 讀使用者原話、usage 計數與鎖、淘汰候選（⭐⭐ 以上排除）、開場回報一行、health-check 天數與 request 兩門檻、`learn-reflect.js --self-test`。
+11. **learn-offline**：假 claude（node 腳本）＋假 transcript，跑 trigger（Stop 達門檻真的起背景反思並等它完成；SessionEnd 剩餘門檻；`EVERY_N=0` 關閉）、reflect（水位線只到最後一個換行、失敗不前進、預篩、暫停、每日上限、補跑）、promote 分級（綠寫入、黃寫入並待看、紅只待核、破壞性升紅、帳密／注入／外洩／抄原文／超量／路徑逃逸被拒）、第 2 次升格提案（不同出處才算）、pending approve／reject 還原與 CLAUDECODE 下拒絕、代登記（原話來源、時間、帳密、節錄）、learn-approve 讀使用者原話、usage 計數與鎖、淘汰候選（⭐⭐ 以上排除）、開場回報一行、health-check 天數與 request 兩門檻、`learn-reflect.js --self-test`。
 12. **probe-hooks**：在 `hooks/templates` 跑 `probe-hooks.js` 與 `--parser=off`，FAIL＝0、缺 cases＝0（可用 `--skip-probe` 跳過，供快速迭代；完成驗收一律不跳）。
 
 真實端到端（一次，不進 run.js；2026-10-09 已執行，結果見 §11.1）：把 fixture「單一 repo＋網頁前端」複製到系統暫存目錄，`claude -p "/harness:init"`＋`--plugin-dir`、`--permission-mode bypassPermissions`、`--max-budget-usd` 上限，清 `CLAUDECODE`、設 `MSYS_NO_PATHCONV=1`；prompt 寫明「所有外部 plugin（含 git-commit）一律不裝，訪談選不裝」，跑完比對 `~/.claude/plugins/installed_plugins.json` 前後沒有新增紀錄；跑完 `init-verify` exit 0；結論與預期不符處記在本檔 §11（逐次的原始紀錄不放進 plugin，因為會隨 plugin 發給安裝者）。
@@ -550,7 +551,7 @@ Claude Code 2.1.296。在專案根 `.claude/` 放一支 PreToolUse(Bash) 探針 
 | R11 | 中｜成本、失敗語義 | 未登入、quota 用完時每 80 次呼叫重送一次、一直失敗；失敗段落只有同 session 才會補跑；團隊模式全員預設開啟 | 部分採納 | 採納：連續 2 次失敗暫停到隔天、每日上限 6 次、`--max-budget-usd`、確定性預篩、別的 session 的失敗尾段補跑（3 節）。不採納「團隊模式改成每人自選開啟」：任務書 C 把學習迴路列為必裝、使用者決定以環境變數 `HARNESS_REFLECT_EVERY_N=0` 關閉；成本與關法寫進 Phase 3 Q5 清單與收尾回報讓使用者取消 |
 | R12 | 中｜成本、重疊 | 每次工具呼叫多起一支 PreToolUse 計數 hook；並行工具呼叫同時寫計數檔會 lost update；依賴 agent_id 的 HYPOTHESIS；建議改成 Stop 時數 transcript 的 tool_use | 部分採納 | 不採納拿掉 PreToolUse 計數：任務書 C1 指定「PreToolUse 每次主 session 工具呼叫累加計數」。採納計數檔上鎖（3 節）；agent_id 在 e2e-learn 實測 |
 | R13 | 中｜學習品質 | 「第 2 次」用模型自由命名的 topic＋不同 run 計數：換個名字永遠數不到 2、命名太泛亂升格、重讀同一段被算成第 2 次 | 採納 | 4.4：以「主題或目標 memory 檔名相同」為同一件事、以不同出處計次；反思輸入附既有主題清單要求沿用（6 節輸入第 6 點） |
-| R14 | 中｜安全 | 模型能自己用 Bash 跑 `learn-pending approve`，ledger 的核可紀錄不可信 | 採納 | 4.5：Claude 工具裡（`CLAUDECODE` 存在）跑 approve 會被拒；新增 `learn-approve.js`（UserPromptSubmit）只認使用者打的「核可 <id>」；2026-10-17 加 PostToolUse(AskUserQuestion) 選單路徑，答案是使用者在 UI 點選的、不是模型文字，同樣算使用者本人動作 |
+| R14 | 中｜安全 | 模型能自己用 Bash 跑 `learn-pending approve`，ledger 的核可紀錄不可信 | 採納 | 4.5：Claude 工具裡（`CLAUDECODE` 存在）跑 approve 會被拒（2027-01-02 起附得到使用者原話可代登記，見 4.5）；新增 `learn-approve.js`（UserPromptSubmit）只認使用者打的「核可 <id>」；2026-10-17 加 PostToolUse(AskUserQuestion) 選單路徑，答案是使用者在 UI 點選的、不是模型文字，同樣算使用者本人動作 |
 | R15 | 中｜路徑逃逸 | 只看「含 `..`／絕對路徑」：`MEMORY.md`、`memory.MD` 會被當 update 覆寫索引；Windows ADS、junction、結尾點能繞過 | 採納 | 4.1：memory 檔名白名單樣式、排除 MEMORY.md（不分大小寫）、realpath 後比對；知識筆記路徑由程式固定 |
 | R16 | 中｜資料格式 | memory 目錄若填安裝者機器的絕對路徑，團隊模式到隊友機器上寫錯地方 | 採納 | 4.1：執行時由專案根推算 slug，目錄不存在就拒收；填空區不放 memory 目錄 |
 | R17 | 中｜格式契約 | 自動寫的索引行沒有星等（會被當冷知識先刪）；type 多了 `user`；schema 漏 `section`、`type: write`、`skipped`；詞彙表檔名判斷順序與 sediment 閘相反 | 採納 | 4.3 星等規則；4.2 type 對齊 05 §2；2.3／2.5／2.6 補欄位；4.1 詞彙表先讀 `init-answers.json` 的 `glossaryFile`，沒有才照 Phase 4 規則（init 之後只會有一個檔，兩個 hook 的順序差異不影響結果） |
@@ -582,7 +583,7 @@ Claude Code 2.1.296。在專案根 `.claude/` 放一支 PreToolUse(Bash) 探針 
 |---|---|---|
 | `hooks/init-state-guard.js`（plugin 層 PreToolUse `Write|Edit|MultiEdit`，擋直接改 `.init-state.json`、`init-answers.json`） | R6（部分採納的那一半） | `hooks/cases/init-state-guard.json` 8 案例，由 `tests/run.js` 的 plugin-hooks 段實跑 |
 | `hooks/templates/learn-approve.js`（UserPromptSubmit＋PostToolUse(AskUserQuestion)，只認使用者在提示列打的「核可／駁回 <編號>」或在選單上點選的答案） | R14 | `hooks/templates/cases/learn-approve.json`＋learn-offline 段 |
-| `learn-pending.js` 在 `CLAUDECODE` 存在時拒絕 approve／reject／revert | R14 | learn-offline 段 |
+| `learn-pending.js` 在 `CLAUDECODE` 存在時，沒附得到核對的使用者原話就拒絕 approve／reject／revert | R14 | learn-offline 段 |
 | `HARNESS_LEARN_DRYRUN=1`（觸發只寫標記檔、不起子程序，供 probe 案例用） | R21 | `cases/learn-trigger.json` |
 | 反思連續 2 次失敗暫停到隔天、每日上限 | R11（部分採納） | learn-offline 段 |
 | `init-flow.js waive`（init-verify 個別項目豁免，V09／V10／V12／V19 不可豁免） | R8 | `tests/run.js` 的 init-flow 段 |

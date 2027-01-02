@@ -8,7 +8,7 @@
 //
 // 輸出（SessionStart 的純文字 stdout 會進 context）：有東西才印一行，例如
 //   [learn] 上次反思（10/09 14:20）寫入 2 筆（db-login-lockout：連庫前先確認帳號；…）、待你看 1 筆、待核 3 筆（含升格提案 1 筆）、
-//   被拒 1 筆（格式 1）、淘汰候選 2 筆——清單：node .claude/hooks/learn-pending.js list；核可或駁回請直接在提示列輸入「核可 <編號>」「駁回 <編號>」
+//   被拒 1 筆（格式 1）、淘汰候選 2 筆——清單：node .claude/hooks/learn-pending.js list；核可或駁回直接講就好，Claude 會代登記（也可以輸入「核可 <編號>」「駁回 <編號>」）
 // 待你看／待核不為 0 時改印「本回合先用 AskUserQuestion 逐項問使用者」的指示，後面每項一行「編號｜類型｜主題｜摘要」，
 // 最後一行保留提示列輸入的替代寫法；使用者點選的答案由 learn-approve.js（PostToolUse matcher AskUserQuestion）執行。
 // - 上次 run 失敗（子程序錯、解析失敗）也印；反思暫停中印一次「反思暫停到 <日期>」——反沉默。
@@ -106,11 +106,11 @@ try {
   if (parts.length && open.length) {
     console.log('[learn] ' + parts.join('、') + '——本回合先用 AskUserQuestion 把下列項目逐項問使用者（一項一題，題目寫「編號｜類型｜主題｜摘要」，'
       + '選項三個：「核可 <編號>」「駁回 <編號>」「稍後」；一次最多 4 題，超過分批問）。使用者選完由 learn-approve.js 照 learn-pending.js 的規則執行，'
-      + '不要自己跑 learn-pending.js approve／reject（核可只認使用者本人，在 Claude 的工具裡跑會被拒）：');
+      + '使用者若用一般的話決定，由你代登記：node .claude/hooks/learn-pending.js approve|reject <編號> … --quote \'<他的原話>\'（沒明講同意哪些就先問）：');
     for (const x of open) console.log('  ' + x.id + '｜' + TYPE_TEXT[x.type] + '｜' + (x.topic || '-') + '｜' + x.summary);
     console.log('（替代：使用者也可以直接在提示列輸入「核可 <編號>」「駁回 <編號>」；詳細內容：node .claude/hooks/learn-pending.js list）');
   } else if (parts.length) {
-    console.log('[learn] ' + parts.join('、') + '——清單：node .claude/hooks/learn-pending.js list；核可或駁回請直接在提示列輸入「核可 <編號>」「駁回 <編號>」');
+    console.log('[learn] ' + parts.join('、') + '——清單：node .claude/hooks/learn-pending.js list；核可或駁回直接講就好，Claude 會代登記（也可以輸入「核可 <編號>」「駁回 <編號>」）');
   }
   if (last && last.run && !last.reported) {
     try {

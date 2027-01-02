@@ -24,7 +24,7 @@
 | `.claude/agents/` | 開發流程各角色的 agent 定義（{{本專案用到的 agent 名單，名稱加中文職稱}}） | 派工時由 Agent tool 載入；改職責前先讀 |
 | `.claude/hooks/` ＋ `{{settings 檔：單人＝.claude/settings.local.json、團隊＝.claude/settings.json，照 Phase 3 Q4 只寫實際那一個}}` | 自動檢查：Claude 每次執行指令或派工前自動跑，命中就擋下（{{已安裝的每項檢查，各一句講它擋什麼}}） | 被擋時看擋下訊息；健檢時拿來試跑 |
 | workspace 根 `GLOSSARY.md`（沒有就讀 `CONTEXT.md`） | 本專案特有詞彙表（詞是什麼，不是怎麼做） | 每個角色開工前必讀（派工檢查會擋漏列的）；詞義不清、詞義衝突時當場查與補 |
-{{有裝學習迴路（形狀目錄第 31～35 列）時加這一列，否則刪本行：| `.claude/harness/learning/`（不進版控，第一次背景整理時才建立） | 學習迴路的紀錄：每次背景整理的帳本、待你看與待核清單、用量計數。整理是背景另開一個只能讀檔的 Claude 讀這段對話提建議，由 `.claude/hooks/learn-promote.js` 照 05 §1 分級寫入 | 開對話第一行的回報讀它；`node .claude/hooks/learn-pending.js list` 看清單；核可或駁回要你在提示列打「核可 <編號>」「駁回 <編號>」 |}}
+{{有裝學習迴路（形狀目錄第 31～35 列）時加這一列，否則刪本行：| `.claude/harness/learning/`（不進版控，第一次背景整理時才建立） | 學習迴路的紀錄：每次背景整理的帳本、待你看與待核清單、用量計數。整理是背景另開一個只能讀檔的 Claude 讀這段對話提建議，由 `.claude/hooks/learn-promote.js` 照 05 §1 分級寫入 | 開對話第一行的回報讀它；`node .claude/hooks/learn-pending.js list` 看清單；核可或駁回直接跟 Claude 說，它附上你的原話代登記 |}}
 {{有產生 `.claude/rules/` 時加這一列，否則刪本行：| `.claude/rules/`（{{逐份列：檔名＋paths}}） | 只跟特定程式區域有關的規範：Claude 讀、寫、改到 paths 相符的檔時才整份載入（沒寫 paths 的每個 session 都載入）；目錄裡只放規則檔 | 自動載入，不必先讀；改規範直接改對應的檔，新增或刪掉一份時同步 CLAUDE.md 路由表與本表 |}}
 {{有 skill 宣告 `paths:` 時加這一列，否則刪本行：| 宣告 `paths:` 的專案 skill（{{逐支列：名稱＋paths}}） | 改到 paths 涵蓋的檔之前要先載入的規範；{{裝了 guard-required-skill 時寫：沒載入就改會被擋下，擋下訊息會說先讀哪個檔、再載入哪支；沒裝時寫：只會把名稱列進可用清單，不保證被讀}} | 改相符的檔之前；要讓某支 agent 啟動就帶著，寫進它定義檔的 `skills:`（只在這個 session 已讀過相符的檔時生效） |}}
 | `.claude/harness/init-answers.json` | init 時每一題的答案（問了什麼、答了什麼、哪天、是不是我先替你決定的） | 重裝 harness 時當每一題的預設答案；想知道當初某個設定為什麼這樣選時查 |

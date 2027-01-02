@@ -14,7 +14,7 @@
 
 {{Q4 選單人時加這一段，選團隊時刪本行：**備份**：本表的制度檔、hook 與知識容器在 workspace 根，不進專案 repo 的版控；memory 在家目錄底下的 Claude 專案資料夾。硬碟壞掉就全部沒了，所以在 workspace 根建私人 git（`.gitignore` 排除各個專案 repo 的目錄），只推私人 remote、絕不推客戶的 remote；memory 另外定期複製到別台機器。}}
 
-{{有裝學習迴路（形狀目錄第 31～35 列）時加：**學習迴路的自動寫入也照本表分級**（`.claude/hooks/learn-promote.js`，確定性腳本、不經模型）：綠區（memory 新檔、知識筆記新條目）驗證過格式、沒有帳密與注入樣式、出處對得上才寫，下次開對話第一行逐筆列出；黃區（改既有條目、使用者糾正推出來的規矩{{團隊模式時加：、團隊模式下的知識筆記新條目}}）寫入並列進「待你看」，使用者在提示列打「駁回 <編號>」會還原；紅區只進「待核」，不寫入——使用者打「核可 <編號>」只是標記同意，實際修改仍照上表紅區流程由 Claude 說明原因＋位置＋建議內容再動。每筆結果記在 `.claude/harness/learning/ledger.jsonl`。}}
+{{有裝學習迴路（形狀目錄第 31～35 列）時加：**學習迴路的自動寫入也照本表分級**（`.claude/hooks/learn-promote.js`，確定性腳本、不經模型）：綠區（memory 新檔、知識筆記新條目）驗證過格式、沒有帳密與注入樣式、出處對得上才寫，下次開對話第一行逐筆列出；黃區（改既有條目、使用者糾正推出來的規矩{{團隊模式時加：、團隊模式下的知識筆記新條目}}）寫入並列進「待你看」，使用者說要駁回就會還原（Claude 附原話代登記，或使用者自己打「駁回 <編號>」）；紅區只進「待核」，不寫入——使用者核可只是標記同意，實際修改仍照上表紅區流程由 Claude 說明原因＋位置＋建議內容再動。每筆結果記在 `.claude/harness/learning/ledger.jsonl`。}}
 
 制度檔不記名引用 memory 條目：memory 會重整、條目名會變，記名引用必斷鏈。教訓要入制度檔就直接內聯事故事實（日期＋一句話後果）；需要查 memory 時寫「憑描述搜 memory」。反向不受限（memory 可指向制度檔）。
 
@@ -176,7 +176,7 @@ review 會把修正分兩批：可逆的（重建索引、memory 退場、更新
 □ 系統提示的工具來源有沒有新出現的大宗？新裝的 plugin、MCP、claude.ai 帳號層的連接器、skill 清單暴增——對照軌二 `/doctor` 的使用次數，沒在用又沒被制度點名的提案關掉
 □ 指令檔有沒有長回 changelog 節？`grep -n "^## Changelog" .claude/harness/*.md .claude/agents/*.md .claude/skills/*/SKILL.md CLAUDE.md GLOSSARY.md CONTEXT.md FLOWS.md tests/Project_Detail/PROJECT.md` 要 0 筆（紀錄檔本身不在這個範圍；還沒有專案 skill 時 grep 會報那個樣式找不到檔，詞彙表 GLOSSARY.md／CONTEXT.md 通常只有一個、另一個報找不到檔，都不算異常）；有就把那幾行搬進 §4 規定的紀錄檔。專案 skill 另查兩件：`SKILL.md` 最後一行指向同目錄 `CHANGELOG.md`、description 有寫排除條件（§4.1）
 {{有裝學習迴路時加：□ 學習迴路有在跑嗎？`node .claude/hooks/learn-pending.js list --all` 與 `.claude/harness/learning/runs/` 最近幾份：子程序失敗、解析失敗、一直被「暫停」或「每天上限」跳過的就查原因（找不到 claude、沒登入、額度用完）；`node .claude/hooks/learn-reflect.js --self-test` 要全部 PASS（假模型實跑一輪，不花用量）}}
-{{有裝學習迴路時加：□ 待核清單有沒有積壓？`learn-pending.js list` 裡超過 30 天沒處理的待你看與待核逐筆攤給使用者決定（核可或駁回要使用者在提示列打）；淘汰候選（開場那一行會列）也逐筆問要不要歸檔——只列不動，沒經使用者同意不搬不刪}}
+{{有裝學習迴路時加：□ 待核清單有沒有積壓？`learn-pending.js list` 裡超過 30 天沒處理的待你看與待核逐筆攤給使用者決定（使用者回覆後由 Claude 附原話代登記：`learn-pending.js approve|reject <編號> … --quote '<原話>'`）；淘汰候選（開場那一行會列）也逐筆問要不要歸檔——只列不動，沒經使用者同意不搬不刪}}
 □ 本清單的描述還對嗎？（review 會自動做：寫了預期結果的項目照描述實跑一次；對不上時查證是哪一邊錯——有「行為是刻意改的」證據（changelog、commit、檔頭說明）才更新描述，沒有就當自動檢查故障處理；兩種都不用放寬檢查來消除不符）
 {{若有既有治理層加：□ {{治理層入口檔}}是否改版？（其載入規則／門檻流程變動時，04 的必讀清單規則與流程編排節要重對齊）}}
 ```

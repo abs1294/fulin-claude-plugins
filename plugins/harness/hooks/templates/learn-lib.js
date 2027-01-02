@@ -466,13 +466,121 @@ function promoteStarOnApprove(P, it) {
     return '（星等調整失敗：' + ((e && e.message) || e) + '）';
   }
 }
+// ── 代登記：Claude 附上使用者原話，核對那句話真的是使用者在這個對話說過的 ──
+// 只認三種列：使用者送出的訊息、做事途中插的話（queued_command）、AskUserQuestion 的答案（要等於整個答案）。
+// 背景通知、排程、別的對話或小秘書代傳、工具結果、引用與有標籤的貼上文字都不算；訊息的來源欄位缺了也不算（失敗即拒）；
+// 插話例外：使用者插的話本來就沒有 origin 欄位，別的代理或通知插的會帶 origin 或 isMeta，有帶就不算。
+// 分不出來的（防手滑、不是沙箱）：程式啟動的對話（看板、claude -p）來源都是 sdk，別的程式替使用者送的字也會算；
+// 直接貼上、沒有標籤的文字會算；引文可能截掉前後文，所以帳本標「節錄」。
+const QUOTE_MIN = 6; // 引文至少幾個字；更短的（「可以」「好」）要等於整則訊息
+const CUT = '\u0000'; // 拿掉引用、貼上的地方留一個斷點，免得前後文接成使用者沒說過的句子
+const squash = (s) => String(s || '').replace(/\s+/g, '');
+const textOf = (c) => (typeof c === 'string' ? c : (Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n') : ''));
+// 拿掉成對標籤連同內容（同名有多對時拿到最後一個關閉標籤）；不像標籤（i<b 的）或沒有關閉標籤的留著
+function dropTagged(s) {
+  const last = new Map();
+  for (const m of s.matchAll(/<\/([a-z][\w-]*)>/g)) last.set(m[1], m.index);
+  const open = /<([a-z][\w-]*)(?![\w-])(?=\s*>|\s+[a-z][\w-]*\s*[=>])/g;
+  let out = '', from = 0;
+  for (let m; (m = open.exec(s));) {
+    const end = last.has(m[1]) ? last.get(m[1]) : -1;
+    if (end < open.lastIndex) continue;
+    out += s.slice(from, m.index) + CUT;
+    from = open.lastIndex = end + m[1].length + 3;
+  }
+  return out + s.slice(from);
+}
+// 手寫的引用或程式碼：行首的 >、縮排四格以上、任何位置的三個反引號或 ~~~。不解析它到哪裡結束（續行、縮排、巢狀清單的規則補不完），
+// 第一個記號之後整段都不算：寧可誤拒，被拒就請使用者再說一次或在提示列輸入
+const QUOTE_MARK = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*>|^(?: {4}| {0,3}\t)[ \t]*\S|`{3}|~{3}/m;
+// 一段文字裡使用者自己寫的部分：{ text 去空白後的文字, part 是不是只剩一部分, secret 整段（含被拿掉的）有沒有帳密樣式 }
+function ownWords(raw) {
+  const s = String(raw || '');
+  if (/<(?:cross-session-message|task-notification|teammate-message)\b|（小秘書代傳/.test(s)) return { text: '' };
+  let own = dropTagged(s).replace(/⟦引用 [\s\S]*?(?:⟦引用結束⟧|$)/g, CUT);
+  const m = QUOTE_MARK.exec(own);
+  if (m) own = own.slice(0, m.index); // 後面全部不算
+  const text = squash(own).replace(/^\u0000+|\u0000+$/g, '');
+  return { text, part: text !== squash(s), secret: scanSecrets(s).length > 0 };
+}
+// 回傳這一列裡使用者說的話（ownWords 的結果）；whole＝引文要等於整段才算
+function userWords(o, sid) {
+  if (!o || o.isMeta || o.isSidechain || o.sessionId !== sid) return [];
+  if (o.type === 'attachment') {
+    const a = o.attachment || {};
+    if (a.type !== 'queued_command' || a.commandMode !== 'prompt' || a.isMeta || (a.origin && a.origin.kind !== 'human')) return [];
+    return [ownWords(textOf(a.prompt))];
+  }
+  if (o.type !== 'user') return [];
+  const r = o.toolUseResult;
+  if (r) {
+    if (!Array.isArray(r.questions) || !r.answers || typeof r.answers !== 'object') return [];
+    // 選單：點選的答案與使用者另外打的附註各算一段，要整段相同、而且不含引用或貼上；只填附註時答案是系統填的「(notes only)」，不算
+    // 帳密與節錄以整次回覆判定：任一段有帳密就都不算；答了不只一段時，引其中一段就是節錄
+    const said = r.questions.flatMap((q) => {
+      const a = q && r.answers[q.question], note = q && r.annotations && r.annotations[q.question] && r.annotations[q.question].notes;
+      return [a === '(notes only)' ? '' : textOf(a), textOf(note)];
+    }).filter((x) => x.trim());
+    const secret = scanSecrets(said.join('\n')).length > 0;
+    return said.map(ownWords).filter((w) => !w.part).map((w) => ({ text: w.text, whole: true, part: said.length > 1, secret }));
+  }
+  if (!['typed', 'sdk', 'queued', 'suggestion_accepted'].includes(o.promptSource) || !['human', 'sdk'].includes(o.turnOrigin)) return [];
+  if (o.origin && o.origin.kind !== 'human') return [];
+  return [ownWords(textOf(o.message && o.message.content))];
+}
+function transcriptOf(sid) {
+  if (!/^[\w-]{8,}$/.test(String(sid || ''))) return null;
+  const base = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  let dirs = []; try { dirs = fs.readdirSync(base); } catch { return null; }
+  for (const d of dirs) { const f = path.join(base, d, sid + '.jsonl'); if (fs.existsSync(f)) return f; }
+  return null;
+}
+// 回傳 { at, line, sid, part }（最近一次說這句話的位置；part＝只引了訊息的一部分）或 { error }
+function findUserQuote(sid, quote) {
+  const q = squash(quote);
+  if (!q) return { error: '沒有附上使用者原話' };
+  if (scanSecrets(quote).length) return { error: '原話裡有像帳密的內容，不寫進帳本；請使用者另外說一次' };
+  const f = transcriptOf(sid);
+  if (!f) return { error: '找不到這個對話的紀錄檔（CLAUDE_CODE_SESSION_ID=' + (sid || '無') + '）' };
+  const fd = fs.openSync(f, 'r');
+  let rest = [], n = 0, hit = null, noTime = false, secret = false;
+  const take = (buf) => {
+    n++;
+    if (!buf.includes('"promptSource"') && !buf.includes('"queued_command"') && !buf.includes('"answers"')) return;
+    let o; try { o = JSON.parse(buf.toString('utf8')); } catch { return; }
+    for (const w of userWords(o, sid)) {
+      if (!w.text || !((w.text === q && (w.whole || !w.part || q.length >= QUOTE_MIN)) || (!w.whole && q.length >= QUOTE_MIN && w.text.includes(q)))) continue;
+      if (w.secret) secret = true;
+      else if (Number.isNaN(Date.parse(o.timestamp))) noTime = true;
+      else hit = { at: o.timestamp, line: n, sid, part: w.part || w.text !== q };
+    }
+  };
+  try {
+    const chunk = Buffer.alloc(4 << 20);
+    for (let got; (got = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
+      const buf = chunk.subarray(0, got);
+      let i = 0, j;
+      while ((j = buf.indexOf(0x0a, i)) >= 0) { take(Buffer.concat([...rest, buf.subarray(i, j)])); rest = []; i = j + 1; }
+      if (i < got) rest.push(Buffer.from(buf.subarray(i)));
+    }
+    if (rest.length) take(Buffer.concat(rest));
+  } finally { fs.closeSync(fd); }
+  if (hit) return hit;
+  if (secret) return { error: '說這句話的那則訊息裡有像帳密的內容，整則都不拿來登記（只引一段也可能帶到密碼）；請使用者另外說一次' };
+  if (noTime) return { error: '找到這句話但紀錄沒有時間，無法確認是在提案之後說的' };
+  return { error: '這個對話裡找不到使用者說過「' + quote + '」（要照抄原話；少於 ' + QUOTE_MIN + ' 字、或是選單答案時，要等於整則；同一則有引用或貼上時，短句不算；引用、程式碼與它後面的文字不算）' };
+}
+
 const LEVEL_TEXT = { green: '綠區', yellow: '黃區', red: '紅區' };
 // action: approve | reject | revert；回傳 { code, text, item }。code 0 成功、1 找不到／狀態不允許／hash 不符
-function pendingAction(root, action, id, by) {
+// proof（代登記才有）：findUserQuote 的結果；使用者說那句話時這一筆還不存在，就不能拿來當同意
+function pendingAction(root, action, id, by, proof) {
   const P = paths(root);
   const res = updateJson(P.learn, 'pending.json', emptyPending(), (pd) => {
     const it = (pd.items || []).find((x) => x.id === id);
     if (!it) return { code: 1, text: '找不到待處理項目 ' + id + '（用 node .claude/hooks/learn-pending.js list --all 看全部）。' };
+    if (proof && Number.isNaN(Date.parse(it.createdAt))) return { code: 1, text: id + ' 沒有記錄提出時間，無法確認使用者那句話是在它之後說的，不能代登記；請使用者在提示列輸入。' };
+    if (proof && !(Date.parse(proof.at) > Date.parse(it.createdAt))) return { code: 1, text: id + ' 是在使用者說那句話之後才提出的，不能用那句話代登記。' };
     const isWrite = it.type === 'write' || it.type === 'write-review';
     const isRed = it.type === 'proposal' || it.type === 'promotion';
     let out;
@@ -600,6 +708,6 @@ module.exports = {
   readAnswers, knowledgeRel, changelogOf, isTeam,
   scanSecrets, scanInjection, scanExfil, scanDestructive,
   extractEntries, KIND_LABEL, normalizeText, shingles, hasVerbatim,
-  emptyPending, nextPendingId, removeLine, revertItem, promoteStarOnApprove, pendingAction, LEVEL_TEXT,
+  emptyPending, nextPendingId, removeLine, revertItem, promoteStarOnApprove, pendingAction, findUserQuote, LEVEL_TEXT,
   ruleIdsOf, registerAll, computeCandidates, memoryStars, cleanup, isChildEnv,
 };

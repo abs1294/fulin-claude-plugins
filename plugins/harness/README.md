@@ -52,10 +52,10 @@ init 產出的是**一套基本架構，加上讓它越用越完整的方法**�
 | 建議的種類 | 怎麼處理 |
 |---|---|
 | 新的 memory、知識筆記的新條目 | 格式、帳密、注入樣式、出處都檢查過才直接寫；下次開對話第一行逐筆告訴你 |
-| 改既有內容、從你一句糾正推出來的規矩 | 寫入，但列進「待你看」；你在提示列打「駁回 <編號>」就還原 |
-| 改規則、自動檢查、agent、CLAUDE.md、settings，或內容提到危險指令 | 不寫，只列進「待核」；你打「核可 <編號>」只是表示同意，實際修改仍照規則由 Claude 說明原因、位置、內容後再動 |
+| 改既有內容、從你一句糾正推出來的規矩 | 寫入，但列進「待你看」；你說要駁回，Claude 就替你還原並登記（也可以自己打「駁回 <編號>」） |
+| 改規則、自動檢查、agent、CLAUDE.md、settings，或內容提到危險指令 | 不寫，只列進「待核」；你說同意（Claude 附上你的原話代登記，或自己打「核可 <編號>」）只是表示同意，實際修改仍照規則由 Claude 說明原因、位置、內容後再動 |
 
-同一類問題第 2 次出現（不同對話位置），會自動多一筆「升格成正式規則」的待核提案。反思只存出處（對話紀錄檔名:行號）與抽出的線索，不存對話原文。每次整理的帳本、待核清單、用量計數在 `.claude/harness/learning/`（不進版控）；`node .claude/hooks/learn-pending.js list` 看清單。用量計數會列出試用期（200 個 request）過了還沒被讀過或用過的 memory 與專案 skill 當淘汰候選——**只列不動**。不想要就在 settings 的 `env` 設 `HARNESS_REFLECT_EVERY_N=0`。
+同一類問題第 2 次出現（不同對話位置），會自動多一筆「升格成正式規則」的待核提案。反思只存出處（對話紀錄檔名:行號）與抽出的線索，不存對話原文；唯一的例外是你核可或駁回時說的那一句，代登記會把它記進帳本當憑據（像帳密的內容不收）。每次整理的帳本、待核清單、用量計數在 `.claude/harness/learning/`（不進版控）；`node .claude/hooks/learn-pending.js list` 看清單。用量計數會列出試用期（200 個 request）過了還沒被讀過或用過的 memory 與專案 skill 當淘汰候選——**只列不動**。不想要就在 settings 的 `env` 設 `HARNESS_REFLECT_EVERY_N=0`。
 
 定期健檢的提醒改成「距上次健檢 30 天或 300 個 request，先到者」。
 
@@ -169,7 +169,7 @@ hooks/
     learn-trigger.js                      學習迴路：數主對話的工具呼叫，到 80 次（或對話結束時還剩 10 次以上）在背景啟動整理
     learn-usage.js                        學習迴路：記哪些 memory、知識筆記、規則檔、專案 skill 被讀過或用過，與 request 數
     learn-session-report.js               學習迴路：開對話第一行回報上次整理的結果、待你看與待核、淘汰候選（沒東西就不印）
-    learn-approve.js                      學習迴路：你在提示列打「核可／駁回 <編號>」或在開場的選單上點選，才改待核清單（核可只認你本人的動作，選單點選也算）
+    learn-approve.js                      學習迴路：你在提示列打「核可／駁回 <編號>」或在開場的選單上點選，才改待核清單（選單點選也算）；你用一般的話同意時，Claude 附上你的原話用 learn-pending.js 代登記，程式核對得到才算數
     learn-reflect.js＋learn-reflector-prompt.md＋learn-promote.js＋learn-pending.js＋learn-lib.js
                                           學習迴路的腳本（不接線）：另開只能讀檔的 sonnet 提建議、確定性分級寫入、待核清單；
                                           learn-reflect.js --self-test 用假模型跑一輪（第 5 步驗收用，不花用量）

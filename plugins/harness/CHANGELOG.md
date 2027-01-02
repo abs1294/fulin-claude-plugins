@@ -2,6 +2,12 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [0.23.0] - 2027-01-02
+### Changed
+- 學習迴路的待核項目可以由 Claude 代使用者登記核可／駁回／還原：使用者用一般的話同意後，Claude 跑 `learn-pending.js approve|reject|revert <編號> … --quote '<使用者原話>'`（一次可多筆）。程式到這個對話的紀錄檔核對那句話是使用者在對話裡送出的（含做事途中插的話與選單答案）、而且說在提案之後才執行，帳本記下代登記、原話與出處；背景通知、排程、別的對話或小秘書代傳、引用、程式碼與有標籤的貼上文字都不算（手寫的引用或程式碼之後的文字也不算），訊息裡有像帳密的內容就不收。防手滑用，分不出沒標籤的貼上文字，也分不出那句話是不是在同意這幾筆。沒附原話照舊拒絕，背景整理一律拒絕
+- 開場回報、健檢說明與 init 骨架同步改寫，不再要求使用者自己打「核可 <編號>」（仍可用）
+- 已經裝好的專案不會自動拿到：`learn-lib.js`、`learn-pending.js`、`learn-approve.js`、`learn-session-report.js` 要從範本合併進專案的 `.claude/hooks/`
+
 ## [0.22.9] - 2026-12-25
 ### Fixed
 - `/harness:review` 的 auto-mode-setup 流程補上套用前備份 `~/.claude/settings.json`（含還原方式）、決策單逐字列出既有 `autoMode` 與 `remove_from_permissions_allow` 將刪的每一項；posture 不再寫死 `mixed`，照這台電腦的專案組成選並說明；暫存檔名改不可預測、只給本人讀寫，套用指令的路徑加引號

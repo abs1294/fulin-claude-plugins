@@ -10,7 +10,7 @@
 //
 // 為什麼加選單路徑（2026-10-17）：開場只印一行「請在提示列輸入核可 <編號>」，實際從沒有人照打，黃區待你看擱著沒人審。
 // 開場回報改叫 Claude 用 AskUserQuestion 逐項問，使用者點選後由這裡執行。選單答案是使用者在 UI 上點的（或在「其他」自己打的），
-// 不是模型產生的文字，所以仍守住 R14；Claude 自己在回覆裡寫「核可 p-…」不會觸發任何事件，learn-pending.js 的 CLAUDECODE 拒絕維持不動。
+// 不是模型產生的文字，所以仍守住 R14；Claude 自己在回覆裡寫「核可 p-…」不會觸發任何事件，learn-pending.js 在 Claude 的工具裡要附使用者原話（--quote）、核對得到才執行。
 // AskUserQuestion 的回應形狀：tool_response.answers 是 { 題目原文: 答案原文 }（多選以「, 」串接）。這個形狀還沒在真的 session 裡點過選單驗證
 // （HYPOTHESIS，2026-10-18；之前檔頭引 compact-snapshot.js 作依據是空引用，該檔沒碰 answers），所以也接受 [{question, answer}] 陣列形狀。
 // 選單答案這樣認（整個答案比對，去掉結尾的「 (Recommended)」）：
@@ -28,7 +28,7 @@
 // 沒命中 → 不輸出任何東西。動作與 learn-pending.js 共用 learn-lib.pendingAction（同一套鎖與 ledger）。
 //
 // 為什麼要整行比對：「不要核可 p-…」「核可 p-… 之前先讓我看」這類句子不能被當成核可；
-// 只有使用者單獨打一行指令才算數。Claude 在工具裡跑 learn-pending.js approve 會被拒（CLAUDECODE），
+// 只有使用者單獨打一行指令才算數。Claude 在工具裡跑 learn-pending.js approve 要附得到使用者原話才會執行（2027-01-02 起可代登記），
 // 所以核可紀錄只會來自使用者原話（設計稿 4.5、審查 R14）。本 hook 不擋使用者的訊息（不回 decision）。
 //
 // 遞迴防護：HARNESS_LEARN_CHILD 或 COMPACT_HANDOFF_CHILD 存在時直接 exit 0，不印。

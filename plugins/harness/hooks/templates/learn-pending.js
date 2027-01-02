@@ -10,11 +10,14 @@
  *   node .claude/hooks/learn-pending.js approve <id>    黃區：保留寫入；紅區：標 approved 並印給 Claude 的執行指示（不改任何規則檔）
  *   node .claude/hooks/learn-pending.js reject <id>     黃／綠區：目標檔 hash 與寫入後相同才還原備份（新建的刪掉）；紅區：標 rejected
  *   node .claude/hooks/learn-pending.js revert <id>     黃／綠區：同 reject 的還原
- * 結束碼：0 成功；1 找不到 id／狀態不允許／hash 不符／取不到鎖／在 Claude 的工具裡呼叫 approve|reject|revert；2 用法錯。
+ *   node .claude/hooks/learn-pending.js <approve|reject|revert> <id> [<id> …] --quote '<使用者原話>'  Claude 代使用者登記（單引號：雙引號裡的 $ 會被 shell 展開）
+ * 結束碼：0 成功；1 找不到 id／狀態不允許／hash 不符／取不到鎖／在 Claude 的工具裡沒附原話或原話對不上；2 用法錯。
  *
  * 核可只認使用者原話（設計稿 4.5、審查 R14）：偵測到 CLAUDECODE 環境變數（Claude Code 的工具執行的子程序會帶）時，
- * approve／reject／revert 一律拒絕，請使用者在提示列輸入「核可 <id>」「駁回 <id>」「還原 <id>」——由 learn-approve.js
- * （UserPromptSubmit hook）讀使用者這則訊息的原文執行同一套動作。list 不受限。
+ * approve／reject／revert 要附 --quote '<使用者原話>'（2027-01-02 使用者裁定可以代登記）：到這個對話的紀錄檔核對那句話
+ * 真的是使用者本人說的、而且說在該筆提出之後，才執行；ledger 記「claude-proxy」與原話、出處。沒附或對不上就拒絕。
+ * 這是防手滑、不是沙箱：核對得了「使用者說過這句話」，核對不了「這句話是不是在同意這幾筆」——後者由 Claude 負責，
+ * 使用者沒有明講同意哪些項目時要先問。使用者自己在提示列輸入「核可 <id>」仍可用（learn-approve.js）。list 不受限。
  *
  * 自行決定的細節：
  * - 「淘汰候選」從 learning/candidates.json 讀（由開場回報 hook 算好寫入；這支不重算，免得兩處試用期設定漂移）。
@@ -57,26 +60,40 @@ function list(all) {
     for (const k of cand.items || []) out.push('  - ' + k + '（零使用）');
     for (const k of cand.rules || []) out.push('  - ' + k + '（候選降級：試用期內一次都沒擋過）');
   }
-  out.push('', '核可或駁回請使用者直接在提示列輸入「核可 <編號>」「駁回 <編號>」「還原 <編號>」。');
+  out.push('', '核可或駁回：使用者用一般的話同意即可，Claude 附原話代登記（approve|reject <id> … --quote \'<原話>\'）；使用者也可以直接在提示列輸入「核可 <編號>」「駁回 <編號>」「還原 <編號>」。');
   console.log(out.join('\n'));
   return 0;
 }
 
 function main(argv) {
-  const [cmd, arg] = argv;
+  const [cmd] = argv;
+  const qi = argv.indexOf('--quote');
+  const quote = qi >= 0 ? argv.slice(qi + 1).join(' ').trim() : '';
+  const ids = argv.slice(1, qi >= 0 ? qi : undefined);
   if (cmd === 'list') return list(argv.includes('--all'));
-  if (!['approve', 'reject', 'revert'].includes(cmd) || !arg || !/^p-[\w-]+$/.test(arg)) {
-    console.error('用法：node learn-pending.js list [--all] ｜ approve <id> ｜ reject <id> ｜ revert <id>（id 形如 p-20261009-01）');
+  if (!['approve', 'reject', 'revert'].includes(cmd) || !ids.length || !ids.every((x) => /^p-[\w-]+$/.test(x))) {
+    console.error('用法：node learn-pending.js list [--all] ｜ approve|reject|revert <id> [<id> …] [--quote \'<使用者原話>\']（id 形如 p-20261009-01）');
     return 2;
   }
-  if (process.env.CLAUDECODE) {
+  let by = 'cli', proof = null;
+  if (process.env.HARNESS_LEARN_CHILD) { console.error('[learn-pending] 拒絕：背景反思不能核可、駁回或還原。'); return 1; }
+  if (process.env.CLAUDECODE || qi >= 0) {
     const word = cmd === 'approve' ? '核可' : (cmd === 'reject' ? '駁回' : '還原');
-    console.error('[learn-pending] 拒絕：' + cmd + ' 要由使用者本人決定，不能在 Claude 的工具裡執行。請使用者在提示列輸入「' + word + ' ' + arg + '」（例：「核可 ' + arg + '」或「駁回 ' + arg + '」）。');
-    return 1;
+    if (!quote) {
+      console.error('[learn-pending] 拒絕：' + cmd + ' 要由使用者本人決定。使用者在這個對話同意過，就附上他的原話代登記：--quote \'<原話>\'；還沒同意就先問，或請使用者在提示列輸入「' + word + ' ' + ids.join(' ') + '」。');
+      return 1;
+    }
+    proof = lib.findUserQuote(process.env.CLAUDE_CODE_SESSION_ID, quote);
+    if (proof.error) { console.error('[learn-pending] 拒絕：' + proof.error + '。'); return 1; }
+    by = 'claude-proxy「' + quote + '」' + (proof.part ? '（節錄）' : '') + '@' + proof.sid + '.jsonl:' + proof.line;
   }
-  const r = lib.pendingAction(lib.rootOf(__dirname), cmd, arg, 'cli');
-  (r.code === 0 ? console.log : console.error)(r.text);
-  return r.code;
+  let code = 0;
+  for (const id of ids) {
+    const r = lib.pendingAction(lib.rootOf(__dirname), cmd, id, by, proof);
+    (r.code === 0 ? console.log : console.error)(r.text);
+    if (r.code) code = r.code;
+  }
+  return code;
 }
 
 try { process.exit(main(process.argv.slice(2))); } catch (e) {
