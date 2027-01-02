@@ -51,8 +51,8 @@ test('no cc-statusline with it, or no answer: said so', async () => {
 });
 
 test('readProviderQuota: Codex windows read like Claude, unknown reason carried (2026-12-19)', () => {
-  const fs = require('fs'), os = require('os'), path = require('path');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-quota-')), f = path.join(d, 'codex-limits.json'), now = Date.now();
+  const fs = require('fs'), path = require('path');
+  const d = tmpDir('provider-quota-'), f = path.join(d, 'codex-limits.json'), now = Date.now();
   const sec = Math.floor(now / 1000);
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [
     { used_percentage: 42.4, resets_at: sec + 3600, window_minutes: 300 },

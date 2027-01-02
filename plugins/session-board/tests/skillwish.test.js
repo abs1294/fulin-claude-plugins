@@ -94,7 +94,9 @@ test('the search: no settings, only what skill-fetch does, the key where it cann
   // a key folder a search left behind is swept
   const left = tmpDir('sb-wishk-'), fresh = tmpDir('sb-wishk-');
   const long = (Date.now() - 60 * 60 * 1000) / 1000; fs.utimesSync(left, long, long);
-  assert.ok(W.sweep() >= 1); assert.ok(!fs.existsSync(left));
+  const keys = ['TEMP', 'TMP', 'TMPDIR'], was = keys.map((k) => process.env[k]); for (const k of keys) process.env[k] = path.dirname(left);   // (it looks right in the temporary folder)
+  try { assert.strictEqual(W.sweep(), 1); } finally { keys.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; }); }
+  assert.ok(!fs.existsSync(left));
   assert.ok(fs.existsSync(fresh), 'one that a search may still be using is left alone'); fs.rmSync(fresh, { recursive: true, force: true });
   // no SkillsMP key: run without SkillsMP
   W.saveKeys({ SKILLSMP_API_KEY: '' });

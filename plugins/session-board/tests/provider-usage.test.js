@@ -154,7 +154,7 @@ test('Codex: every run on this computer when cc-statusline has them, the board\'
 });
 
 test('codexMonth: no collector is null; one that fails leaves the figures there were; a file that cannot be read is null; asked once a minute', () => {
-  const fs = require('fs'), os = require('os'), path = require('path'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-cxm-'));
+  const fs = require('fs'), path = require('path'), H = require('./_tmp').tmpDir('sb-cxm-');
   try {
     const D = path.join(H, '.claude', 'usage-data', 'codex'), tool = path.join(H, 'tool.js'), ran = path.join(H, 'ran');
     fs.mkdirSync(D, { recursive: true });
@@ -193,7 +193,7 @@ test('aggregate: every Copilot conversation on this computer when there is such 
 });
 
 test('claudeCheck: the month as it was compared; none yet, another shape or another month is null', () => {
-  const fs = require('fs'), os = require('os'), path = require('path'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-chk-'));
+  const fs = require('fs'), path = require('path'), H = require('./_tmp').tmpDir('sb-chk-');
   try {
     const D = path.join(H, '.claude', 'usage-data'), f = path.join(D, 'check.json'); fs.mkdirSync(D, { recursive: true });
     const ask = (ym) => JSON.parse(require('child_process').spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + ').claudeCheck(' + JSON.stringify(ym) + ')))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H }) }).stdout);

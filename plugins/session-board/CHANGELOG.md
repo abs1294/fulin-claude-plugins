@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.126.1] - 2027-01-02
+### Fixed
+- 跑看板測試不再在暫存資料夾留下一堆資料夾，中途停掉的那次由下一次清掉
+
 ## [0.126.0] - 2027-01-02
 ### Added
 - **戰情室裡 Codex、Copilot、Gemini、Antigravity 的頁，跟 Claude 的一樣完整**：以前只有 token 和回合數，現在一樣有 API 等值費用、每天平均、到月底推估、跟上個月比、四種 token 的拆分、每天的長條圖（可以選起訖日、看當天摘要）、各模型、各專案、各角色、各 session、帳號額度、匯出 CSV。要 cc-statusline 1.23.0 以上。

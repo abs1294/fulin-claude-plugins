@@ -1,5 +1,6 @@
 'use strict';
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // Red/blue team over the asset stack PR #29-#35 (0.77-0.83), fixes
 // accumulated at the 0.84 top. One test per finding, grouped by phase.
 const test = require('node:test');
@@ -7,7 +8,6 @@ const { linkOrSkip } = require('./_link');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const cp = require('child_process');
 const P = require('../lib/portability');
 const A = require('../lib/assets');
@@ -16,7 +16,7 @@ const T = require('../lib/transcript');
 const H = require('../lib/hookhandlers');
 const BH = require('../lib/boardhooks');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-red-'));
+const mk = () => tmpDir('sb-red-');
 const w = (f, c) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); };
 const gitInit = (cwd) => cp.execSync('git init -q', { cwd });
 

@@ -1,12 +1,12 @@
 'use strict';
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // Review fixes for asset stack PR #29-#36 + source-direction registry.
 // One test per review item, grouped by PR.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const cp = require('child_process');
 const P = require('../lib/portability');
 const A = require('../lib/assets');
@@ -16,7 +16,7 @@ const BH = require('../lib/boardhooks');
 const MP = require('../lib/mcpproxy');
 const PP = require('../lib/pluginparts');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-review-'));
+const mk = () => tmpDir('sb-review-');
 const w = (f, c) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); };
 const read = (f) => fs.readFileSync(f, 'utf8');
 const gitInit = (cwd) => cp.execSync('git init -q', { cwd });

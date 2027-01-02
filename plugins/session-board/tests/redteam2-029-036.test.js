@@ -1,5 +1,6 @@
 'use strict';
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // Red-team round 2 over the asset stack #29-36 (2026-12-20): Windows
 // BOM/CRLF/device names, home-as-project, tracked-file pollution,
 // private leaks (@import, MCP secrets, env injection), cross-version
@@ -8,7 +9,6 @@ const test = require('node:test');
 const { linkOrSkip } = require('./_link');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const P = require('../lib/portability');
@@ -16,7 +16,7 @@ const A = require('../lib/assets');
 const M = require('../lib/memory');
 const T = require('../lib/transcript');
 
-const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rt2-'));
+const mk = () => tmpDir('sb-rt2-');
 const w = (f, c) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); };
 const git = (cwd, args) => execFileSync('git', ['-C', cwd].concat(args), { encoding: 'utf8' });
 function repo() {

@@ -14,9 +14,7 @@ const P = require('../lib/portability');
 const M = require('../lib/memory');
 const A = require('../lib/assets');
 
-const made = [];
-const tmp = () => { const d = tmpDir('session-board-memory-'); made.push(d); return d; };
-test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+const tmp = () => tmpDir('session-board-memory-');
 const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
 const read = (p) => fs.readFileSync(p, 'utf8');
 
@@ -1457,7 +1455,7 @@ test('the home folder under its other spelling: the records of another project k
 test('a project folder renamed or copied, then made a repo: what the board wrote is known by what it is (mark, block, recorded hashes), not by a record under the old path', () => {
   const moved = (how, withMemory) => {
     const { home, proj: old } = r9Written();
-    const proj = old + '-' + how; made.push(proj);
+    const proj = old + '-' + how;
     if (how === 'moved') fs.renameSync(old, proj); else fs.cpSync(old, proj, { recursive: true });
     if (withMemory) {
       // (Claude keys the memory by the path: the folder under its new name has another memory)
@@ -1737,7 +1735,7 @@ test('a hand-written config file the board wrote nothing into is not said to hol
   // The same in a copy (the first folder still there) is two projects with a server of one name: not a word.
   for (const how of ['moved', 'copied']) {
     const { home, proj: old } = r9Written();
-    const proj = old + '-' + how; made.push(proj);
+    const proj = old + '-' + how;
     if (how === 'moved') fs.renameSync(old, proj); else fs.cpSync(old, proj, { recursive: true });
     const ct = path.join(proj, '.codex', 'config.toml');
     fs.writeFileSync(ct, read(ct).replace('"x.js"', '"y.js"'));
@@ -1824,7 +1822,7 @@ test('the backup the board leaves beside a config file it rewrote (<file>.bak, a
     let { home, proj } = setup();
     const old = proj;
     assert.ok(Object.keys(JSON.parse(read(P.statePaths(home).manifestFile)).private || {}).some((k) => samePathT(k, path.join(proj, '.codex', 'config.toml.bak'))), tag + ': the backup is on record before there is a repo');
-    if (how === 'moved') { proj = old + '-moved'; made.push(proj); fs.renameSync(old, proj); }
+    if (how === 'moved') { proj = old + '-moved'; fs.renameSync(old, proj); }
     const ct = path.join(proj, '.codex', 'config.toml');
     execFileSync('git', ['init', '-q'], { cwd: proj });
     assert.strictEqual(seen(proj).length, 2, tag + ': git init makes the file and its backup show: ' + seen(proj).join(' | '));
@@ -1845,7 +1843,7 @@ test('the backup the board leaves beside a config file it rewrote (<file>.bak, a
   // (round 11: a backup is known by its fingerprint on record, not by the file it lies beside)
   {
     let { home, proj } = setup();
-    const old = proj; proj = old + '-moved'; made.push(proj); fs.renameSync(old, proj);
+    const old = proj; proj = old + '-moved'; fs.renameSync(old, proj);
     const ct = path.join(proj, '.codex', 'config.toml');
     fs.writeFileSync(ct, read(ct).replace('"x.js"', '"y.js"'));
     execFileSync('git', ['init', '-q'], { cwd: proj });
@@ -1859,7 +1857,7 @@ test('the backup the board leaves beside a config file it rewrote (<file>.bak, a
   // ... and a backup that is not the one on record any more (a line added to it): said, with the file - never taken
   {
     let { home, proj } = setup();
-    const old = proj; proj = old + '-moved'; made.push(proj); fs.renameSync(old, proj);
+    const old = proj; proj = old + '-moved'; fs.renameSync(old, proj);
     const ct = path.join(proj, '.codex', 'config.toml');
     fs.writeFileSync(ct, read(ct).replace('"x.js"', '"y.js"'));
     fs.appendFileSync(ct + '.bak', '# a note of mine\n');
@@ -1930,7 +1928,7 @@ test('a folder renamed, then a repo: every product with a key in it is out of gi
     const gs = JSON.parse(read(path.join(old, '.gemini', 'settings.json')));
     assert.ok(gs.hooks && gs.mcpServers && gs.mcpServers.localsrv, tag + ': the settings.json the board made for the hooks got the local server too (it is not hand-written)');
     assert.ok(!/mcp env begin/.test(read(path.join(old, '.gemini', '.env'))) || /settings env begin/.test(read(path.join(old, '.gemini', '.env'))), tag + ': the .env holds the settings block');
-    const proj = old + '-renamed'; made.push(proj); fs.renameSync(old, proj);
+    const proj = old + '-renamed'; fs.renameSync(old, proj);
     if (between) { const other = tmp(); mk(path.join(other, 'CLAUDE.md'), '# other\n'); for (const p of ['gemini', 'codex', 'copilot']) P.syncPortability(home, other, { provider: p }); }
     execFileSync('git', ['init', '-q'], { cwd: proj });
     assert.ok(r10KeyFilesSeen(proj).length >= 5, tag + ': git init shows them: ' + r10KeyFilesSeen(proj).join(' | '));
@@ -1972,7 +1970,7 @@ test('the record of a config file that is gone: kept while its project folder is
   mk(path.join(h2, '.claude.json'), R10_LOCAL(b));
   P.syncPortability(h2, b, { provider: 'codex' });
   const cb = path.join(b, '.codex', 'config.toml');
-  const moved = b + '-renamed'; made.push(moved); fs.renameSync(b, moved);
+  const moved = b + '-renamed'; fs.renameSync(b, moved);
   const o2 = tmp(); mk(path.join(o2, 'CLAUDE.md'), '# other\n');
   for (let i = 0; i < 2; i++) P.syncPortability(h2, o2, { provider: 'codex' });
   assert.ok(Object.keys(JSON.parse(read(P.statePaths(h2).manifestFile)).private || {}).some((k) => path.resolve(k).toLowerCase() === path.resolve(cb).toLowerCase()), 'the folder renamed: the record is kept, sync after sync');
@@ -2056,7 +2054,7 @@ test('a .gemini/settings.json of the user\'s own that gets the project\'s privat
   mk(path.join(old, '.claude', 'settings.local.json'), R10_HOOK());
   mk(path.join(old, '.gemini', 'settings.json'), JSON.stringify({ theme: 'mine' }, null, 2) + '\n');
   P.syncPortability(h3, old, { provider: 'gemini' });
-  const p3 = old + '-renamed'; made.push(p3); fs.renameSync(old, p3);
+  const p3 = old + '-renamed'; fs.renameSync(old, p3);
   execFileSync('git', ['init', '-q'], { cwd: p3 });
   const f3 = path.join(p3, '.gemini', 'settings.json');
   r = P.syncPortability(h3, p3, { provider: 'codex' });
@@ -2325,7 +2323,7 @@ test('the board\'s own env block in a folder renamed (no record under the new pa
     const before = files(proj).map(read);
     assert.ok(before.every((t) => blocks(t) === 1 && tokenLines(t).length === 1), 'one block, one line for the key, in each');
     for (const n of ['-2', '-3']) {
-      const d = proj + n; made.push(d); fs.renameSync(proj, d); proj = d;
+      const d = proj + n; fs.renameSync(proj, d); proj = d;
       for (const p of ['codex', 'gemini']) {
         const r = P.syncPortability(home, proj, { provider: p });
         assert.ok(![...r.degraded, ...r.skipped].some((x) => UNREC.test(x) || /已有手寫的同名變數/.test(x)), n + ' ' + p + ': the block is not taken for somebody else\'s');
@@ -2345,7 +2343,7 @@ test('the board\'s own env block in a folder renamed (no record under the new pa
   // renamed, then the value changed in Claude: the block is known by its hash on record, and rewritten
   {
     let { home, proj } = setup(false);
-    const d = proj + '-2'; made.push(d); fs.renameSync(proj, d); proj = d;
+    const d = proj + '-2'; fs.renameSync(proj, d); proj = d;
     execFileSync('git', ['init', '-q'], { cwd: proj });
     fs.writeFileSync(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ env: { MY_API_TOKEN: 'changed-value', OTHER_VAR: 'plain' } }));
     for (const p of ['codex', 'gemini']) {
@@ -2361,7 +2359,7 @@ test('the board\'s own env block in a folder renamed (no record under the new pa
   // renamed, then the env taken out of Claude altogether: the block goes; a file with nothing else in it goes too
   {
     let { home, proj } = setup(false);
-    const d = proj + '-2'; made.push(d); fs.renameSync(proj, d); proj = d;
+    const d = proj + '-2'; fs.renameSync(proj, d); proj = d;
     execFileSync('git', ['init', '-q'], { cwd: proj });
     fs.writeFileSync(path.join(proj, '.claude', 'settings.local.json'), '{}');
     for (const p of ['codex', 'gemini']) P.syncPortability(home, proj, { provider: p });
@@ -2450,7 +2448,7 @@ test('many products known by their bytes in a folder renamed: one sentence, by f
   const { home, proj: old } = fixture();
   for (let i = 1; i <= 12; i++) mk(path.join(old, '.claude', 'commands', 'cmd-number-' + i + '.md'), '---\ndescription: command ' + i + '\n---\nDo thing ' + i + '\n');
   for (const p of ['gemini', 'codex', 'copilot']) P.syncPortability(home, old, { provider: p });
-  const proj = old + '-renamed'; made.push(proj); fs.renameSync(old, proj);
+  const proj = old + '-renamed'; fs.renameSync(old, proj);
   execFileSync('git', ['init', '-q'], { cwd: proj });
   const r = P.syncPortability(home, proj, { provider: 'copilot' });
   const SAME = /完全相同（專案資料夾改過名、搬過或複製過的話會這樣），當成看板的產物/;
@@ -3106,7 +3104,7 @@ test('review round 14: the hooks go from a file the board holds no record of hav
   // the folder renamed: the local server stays set for the old path, nothing names it here
   {
     const { home, proj } = r14Made();
-    const proj2 = proj + '-2'; fs.renameSync(proj, proj2); made.push(proj2);
+    const proj2 = proj + '-2'; fs.renameSync(proj, proj2);
     const f = r14HooksGo(home, proj2, 'renamed');
     // way out: the entries taken out of the file by hand - any sync then takes the rule out, as said
     fs.writeFileSync(f, R11_OWN_JSON);

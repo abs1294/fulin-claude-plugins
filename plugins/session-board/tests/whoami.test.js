@@ -543,9 +543,9 @@ test('Codex is asked in the environment handed in (server.js cliEnv: what its co
 });
 
 test('the board asks each CLI, and signs it in, in what its conversations start with: the env of the personal Claude settings rides along (review 2026-12-27)', () => {
-  const fs = require('fs'), os = require('os'), path = require('path');
+  const fs = require('fs'), path = require('path');
   const P = require('../lib/portability');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-clienv-'));
+  const home = require('./_tmp').tmpDir('sb-clienv-');
   try {
     fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
     const base = { PATH: 'board-path', KEPT: '1' };

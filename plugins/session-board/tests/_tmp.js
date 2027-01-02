@@ -7,23 +7,57 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const made = [];
-// -> a new empty folder in the temporary folder, its name starting with prefix (fs.mkdtempSync)
+// All of them lie in one folder of this process, right in the temporary folder, by its number and when it began: no other
+// process, earlier or later, has the same. (Not in one folder for all: on a shared machine that is the first user's only.)
+// So one renamed or copied beside itself goes too, and what a process that was stopped half way left (its end never ran -
+// measured 2027-01-02: 326 from one run, 60,993 in the temporary folder) is the whole folder of a process that is gone:
+// the next test process takes it away.
+const TMP = path.resolve(os.tmpdir()), HOME = path.join(TMP, 'sb-t-' + process.pid + '-' + Date.now().toString(36));
+const MARK = '.session-board-test';   // (a file in it with its own name: says it is ours)
+// Those of processes that are gone
+function stopped(tmp) {
+  const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
+  return require('fs').readdirSync(tmp).filter((n) => { const m = /^sb-t-(\d+)-[0-9a-z]+$/.exec(n); return m && gone(Number(m[1])); });
+}
+// One taken away, only if it is ours: its mark looked at, and what is in it deleted, from inside it - another put in its
+// place meanwhile is not the one we are in. What was looked at and what was gone into, or opened, is the same one (ino).
+// The mark after all else, so one with something still held keeps it and goes at a later run. The folder itself only when
+// empty: one left so (itself held) goes at a later run too, mark or no mark. -> false when something of it is left
+function away(d, mark, tries) {
+  const fs = require('fs'), path = require('path'), big = { bigint: true };
+  const same = (a, b) => a.ino === b.ino && (a.dev === b.dev || !a.dev || !b.dev);   // (on Windows a path's dev is 0, an open file's is not: node 22.16)
+  let all = true, was; try { was = process.cwd(); } catch (e) {}
+  const ours = () => {
+    let f; try {
+      const at = fs.lstatSync(mark, big); if (!at.isFile()) return false;
+      f = fs.openSync(mark, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+      return same(at, fs.fstatSync(f, big)) && fs.readFileSync(f, 'utf8') === path.basename(d);
+    } catch (e) { return false; } finally { if (f !== undefined) fs.closeSync(f); }
+  };
+  try {
+    const at = fs.lstatSync(d, big); if (!at.isDirectory()) return true;
+    process.chdir(d);
+    if (same(at, fs.statSync('.', big)) && ours()) {
+      for (const n of fs.readdirSync('.')) if (n !== mark) { try { fs.rmSync(n, { recursive: true, force: true, maxRetries: tries, retryDelay: 200 }); } catch (e) { all = false; } }
+      if (all) fs.unlinkSync(mark);
+    }
+  } catch (e) { all = false; } finally { process.chdir(path.dirname(d)); try { process.chdir(was); } catch (e) {} }
+  if (all) try { fs.rmdirSync(d); } catch (e) { all = false; }
+  return all;
+}
+// In a process of its own, a moment later: nobody waits, and this process is gone by then
+const LATER = stopped + ';' + away + ";const [tmp,mark]=process.argv.slice(1);setTimeout(()=>{process.chdir(tmp);for(const n of stopped(tmp))try{away(require('path').join(tmp,n),mark,5)}catch(e){}},1000)";
+const later = () => { try { require('child_process').spawn(process.execPath, ['-e', LATER, TMP, MARK], { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch (e) {} };
+try { if (stopped(TMP).length) later(); } catch (e) {}
+// -> a new empty folder in the one of this process, its name starting with prefix (fs.mkdtempSync)
+let made = false;
 function tmpDir(prefix) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  made.push(d);
-  return d;
+  if (!made) { fs.mkdirSync(HOME); made = true; fs.writeFileSync(path.join(HOME, MARK), path.basename(HOME)); }
+  return fs.mkdtempSync(path.join(HOME, prefix));
 }
 // One still held by this process as it ends (a database it did not close: Windows will not delete it - seen 2026-12-06,
-// 19 of a whole run's folders) is taken away a moment later by a small detached process, once this one is gone. Only
-// the folders made here are named to it.
-const LATER = "const fs=require('fs');setTimeout(()=>{for(const d of process.argv.slice(1)){try{fs.rmSync(d,{recursive:true,force:true,maxRetries:5,retryDelay:200})}catch(e){}}},500)";
-process.on('exit', () => {
-  const left = [];
-  for (const d of made.splice(0)) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) { left.push(d); } }
-  if (!left.length) return;
-  try { require('child_process').spawn(process.execPath, ['-e', LATER, ...left], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) {}
-});
+// 19 of a whole run's folders) is taken away a moment later, once this one is gone.
+process.on('exit', () => { let all = true; try { all = !made || away(HOME, MARK, 0); } catch (e) { all = false; } if (!all) later(); });
 
 // fn run with the temporary folder pointed at a new folder of ours, so what it makes there goes with it, then pointed
 // back. For a browser started by Playwright: its profile and artifacts folders (playwright_chromiumdev_profile-*,
@@ -54,4 +88,4 @@ const { BAD_PORTS, freePort, listenUsable } = require('../lib/ports');   // the 
 // Waits until it is so, up to 5 s: on a busy machine a fixed 50 ms was over before what was waited for had its turn (2026-12-25)
 async function until(so) { const end = Date.now() + 5000; while (!so() && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
 
-module.exports = { until, tmpDir, inTmpDir, freePort, listenUsable, BAD_PORTS };
+module.exports = { until, away, tmpDir, inTmpDir, freePort, listenUsable, BAD_PORTS };

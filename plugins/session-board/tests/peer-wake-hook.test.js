@@ -1,17 +1,17 @@
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // scripts/peer-wake-hook.js: a board conversation that is asleep is woken before a message is sent to it, and the hook
 // waits for it to register (asked 2026-12-11: 我訊息都送出了，關掉的 session 還沒起來).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const H = require('../scripts/peer-wake-hook');
 
 const NAME = 'fulin-claude-plugins-59794583';
 
 test('an entry left behind, its number another program\'s now, is nobody: the send is held until the one woken is there (2026-12-24)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-')), at = process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-left-' + process.pid : path.join(dir, 's');
+  const dir = tmpDir('left-'), at = process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-left-' + process.pid : path.join(dir, 's');
   const send = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', session_id: 'me', tool_input: { to, message: 'hi' } });
   const o = { liveNames: () => H.liveNames(dir), leftBehind: (ids) => H.leftBehind(ids, dir), liveAddrs: () => H.liveAddrs(dir), waitMs: 80, stepMs: 10, board: async () => ({ found: [{ name: NAME, sessionId: 's', state: 'waking' }] }) };
   const inbox = require('net').createServer((s) => { s.on('error', () => {}); s.end(); });
@@ -25,7 +25,7 @@ test('an entry left behind, its number another program\'s now, is nobody: the se
 });
 
 test('an old name of one that runs under another now is not one to send to (review 2026-12-31)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-')), pipe = (n) => process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-two-' + n + process.pid : path.join(dir, n);
+  const dir = tmpDir('left-'), pipe = (n) => process.platform === 'win32' ? '\\\\.\\pipe\\LOCAL\\sb-two-' + n + process.pid : path.join(dir, n);
   const inbox = require('net').createServer((s) => { s.on('error', () => {}); s.end(); }), OLD = 'old-59794583';
   // (the old one is read last: its name is not taken for the session's)
   fs.writeFileSync(path.join(dir, '1.json'), JSON.stringify({ pid: process.pid, sessionId: 's', name: NAME, messagingSocketPath: pipe('n') }));
@@ -50,7 +50,7 @@ test('partsOf: only what is around "-" and 8 of an id is sent to the board (whic
 });
 
 test('liveNames: the names of the sessions registered with a live pid', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-'));
+  const d = tmpDir('pw-');
   fs.writeFileSync(path.join(d, '1.json'), JSON.stringify({ pid: 1, sessionId: 'a', name: 'up-11111111' }));
   fs.writeFileSync(path.join(d, '2.json'), JSON.stringify({ pid: 2, sessionId: 'b', name: 'gone-22222222' }));
   fs.writeFileSync(path.join(d, '3.json'), '{ not json');
@@ -162,7 +162,7 @@ test('run: after ListAgents, the board\'s conversations that are asleep are told
 
 test('the script itself: bad input, or no board, lets everything through with nothing printed', () => {
   const { spawnSync } = require('child_process');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pwh-'));
+  const home = tmpDir('pwh-');
   const env = Object.assign({}, process.env, { USERPROFILE: home, HOME: home });
   for (const input of ['not json', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to: NAME } })]) {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'peer-wake-hook.js')], { input, env, encoding: 'utf8', timeout: 10000 });

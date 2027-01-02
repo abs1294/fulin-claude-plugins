@@ -3,7 +3,7 @@
 const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs'), os = require('os'), path = require('path');
+const fs = require('fs'), path = require('path');
 const { EventEmitter } = require('events');
 const A = require('../lib/authrules');
 const { Channels } = require('../lib/chat');
@@ -123,7 +123,7 @@ test('a board conversation is started with them (--settings), and started again 
 // Measured 2026-12-29: in the settings alone a kept authorization hardly counts with the classifier; among your words it does.
 test('kept authorizations: said beside a message, once a process, taken back when deleted, never shown', () => {
   const { EventEmitter } = require('events'), { Channels } = require('../lib/chat'), H = require('../lib/history'), Past = require('../lib/past');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-kept-')), log = [];
+  const d = tmpDir('sb-kept-'), log = [];
   try {
     const spawn = () => { const p = new EventEmitter(); p.sent = []; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = Object.assign(new EventEmitter(), { write(s) { const j = JSON.parse(s); if (j.type === 'user') p.sent.push(j.message.content); return true; }, end() { p.emit('exit', 0); } }); p.kill = () => p.emit('exit', null); log.push(p); return p; };
     const A1 = '把 demo 的提交推送到 origin 的 dev 分支', A2 = '清空本機測試庫 DemoDb', OLD = '使用者已經授權、不用再擋：Bash 提交並推送到 main';

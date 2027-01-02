@@ -1,5 +1,6 @@
 'use strict';
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/provider-steps.test.js
 // Provider steps as Claude's are drawn (2026-12-22): a tool appears when it
 // starts, the same step carries its outcome, a skill is a Skill step.
@@ -129,11 +130,10 @@ test('background commands: each provider own signal, listed like Claude', () => 
 // review 2026-12-22: the Channels side of the steps - background rows end
 // with the process, an interrupted turn's open command is not "launched",
 // a skill used twice is two steps, a subagent's Task step keeps its result
-const os = require('os');
 const { Channels } = require('../lib/chat');
 const F = require('./_fake');
 const tick = () => new Promise((r) => setImmediate(r));
-const chTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-steps-'));
+const chTmp = () => tmpDir('sb-steps-');
 
 test('codex: a background command row ends when the turn process ends, the conversation is not stuck in background', async () => {
   const d = chTmp();

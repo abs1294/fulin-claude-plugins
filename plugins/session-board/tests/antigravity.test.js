@@ -1,16 +1,16 @@
 'use strict';
 require('./_nocli');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/antigravity.test.js
 // Antigravity's CLI (lib/antigravity.js, 2026-12-27): where `agy` is found, and what `agy login --status` says.
 // What the fake output reads is what agy 1.6.4 printed on Windows.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const A = require('../lib/antigravity');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-agy-'));
+const tmp = () => tmpDir('sb-agy-');
 const put = (dir, name) => { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, name); fs.writeFileSync(f, ''); fs.chmodSync(f, 0o755); return f; };
 
 test('agy is found in the installer\'s own folder on Windows, which is not on PATH', () => {
