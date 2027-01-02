@@ -851,7 +851,7 @@
       },
       "expect": "NOTE",
       "visible": true,
-      "output_match": "已刪除新建的 memory/db-login\\.md.*MEMORY\\.md 索引行未移除.*找不到指向 db-login\\.md 的連結",
+      "output_match": "已刪除新建的 memory/db-login\\.md.*MEMORY\\.md 索引行未移除.*沒有連到 db-login\\.md 的行",
       "output_not_match": "並移除"
     }
   ]

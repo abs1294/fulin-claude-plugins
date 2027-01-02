@@ -3,7 +3,7 @@
 ## 你可以用的工具與資料
 
 - 工具只有 Read、Grep、Glob，作用範圍只有目前的工作資料夾（沙箱）。沙箱裡是既有內容的複本：
-  - `memory/`：專案 memory 目錄的 `.md`（含 `MEMORY.md` 索引）
+  - `memory/`：專案 memory 目錄的 `.md`（含 `MEMORY.md` 索引；有 `MEMORY-tier2.md` 的話是第二層索引，列在那裡的也算已經記過）
   - 知識筆記：詞彙表（`GLOSSARY.md` 或 `CONTEXT.md`）、`FLOWS.md`、`PROJECT.md`（QA 知識）
   - `harness/`：03（判斷矩陣）、05（知識協議）
 - 輸入裡另附：transcript 片段（每筆前綴 `L<行號>`）、`MEMORY.md` 索引全文、沙箱檔案清單、03 的條款標題、知識筆記的標題、05 §2 的踩坑紀錄格式原文、既有主題標籤清單。
@@ -36,7 +36,7 @@
 {
   "kind": "memory | glossary | flows | qa-knowledge | rule | hook | agent | claude-md | settings",
   "action": "create | append | update",
-  "target": "memory：檔名（小寫英數與連字號，.md 結尾，不可是 MEMORY.md）；知識筆記：可省略（路徑由程式固定）；rule/hook/agent/claude-md/settings：建議改的檔路徑",
+  "target": "memory：檔名（小寫英數與連字號，.md 結尾，不可是 MEMORY.md 或 MEMORY-tier2.md）；知識筆記：可省略（路徑由程式固定）；rule/hook/agent/claude-md/settings：建議改的檔路徑",
   "section": "只有 qa-knowledge 要填：操作規則｜測試坑｜設計知識",
   "topic": "kebab-case 主題標籤，例 db-login-lockout；同一件事沿用既有標籤",
   "category": "correction（使用者糾正）| workaround（繞法）| tool-pitfall（工具坑）| fact（事實）；使用者指出的工具或環境事實歸 tool-pitfall 或 fact，correction 只用在使用者對助理做法的偏好或規範",
@@ -54,7 +54,7 @@
 - **glossary**：第一行 `**<詞>**`（可帶子域括號）、說明 ≤2 句、一行 `_避免_：<混淆詞>——混了會誤判成什麼`。
 - **flows**：以 `## 鏈 <一句話>` 開頭，有一行箭頭流向（`A → B → C`）與一張層表（`| 層 | 檔案 | 關鍵點 |` 加分隔列）。
 - **qa-knowledge**：一行列點，以 `- **…**` 開頭，並在 `section` 指定節。
-- **rule／hook／agent／claude-md／settings**：這些是規則與設定，程式**永遠不會自動寫入**，只會交給使用者核可；`content` 寫建議內容即可。
+- **rule／hook／agent／claude-md／settings**：這些是規則與設定，程式**永遠不會自動寫入**，會先經過一輪篩選，留下的才問使用者；`content` 寫要加進去的完整文字（不是「建議加一條…」的摘要）。同一件事沿用既有主題標籤，使用者駁回過的主題不會再收。
 
 ## 硬規則
 

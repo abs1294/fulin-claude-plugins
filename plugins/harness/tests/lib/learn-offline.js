@@ -52,6 +52,7 @@ const FAKE_SRC = [
   "const fs = require('fs');",
   "let input = ''; try { input = fs.readFileSync(0, 'utf8'); } catch {}",
   'if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), child: process.env.HARNESS_LEARN_CHILD || null, cc: process.env.CLAUDECODE || null, len: input.length, files: fs.readdirSync(process.cwd(), { recursive: true }).map(String), hasSeg: /L\\d+ \\[/.test(input) }) + "\\n");',
+  "if (input.includes('=== 要篩的項目 ===')) { if (process.env.FAKE_SCREEN_LOG) fs.appendFileSync(process.env.FAKE_SCREEN_LOG, JSON.stringify({ input, files: fs.readdirSync(process.cwd(), { recursive: true }).map(String), evidence: (() => { try { return fs.readdirSync('evidence').map((f) => fs.readFileSync('evidence/' + f, 'utf8')).join('\\n'); } catch { return ''; } })() }) + '\\n'); if (process.env.FAKE_VERDICTS === 'fail') { process.stderr.write(process.env.FAKE_STDERR || 'screen boom'); process.exit(1); } process.stdout.write(JSON.stringify({ result: process.env.FAKE_VERDICTS ? fs.readFileSync(process.env.FAKE_VERDICTS, 'utf8') : '[]', is_error: false, total_cost_usd: 0.01 })); process.exit(0); }",
   "const mode = process.env.FAKE_MODE || 'proposals';",
   "if (mode === 'fail') { process.stderr.write('boom'); process.exit(1); }",
   "if (mode === 'garbage') { process.stdout.write(JSON.stringify({ result: '這次沒有任何陣列可以給你', is_error: false, total_cost_usd: 0.001 })); process.exit(0); }",
@@ -90,7 +91,7 @@ module.exports = function run() {
     return p;
   }
   const CLEAR = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'HARNESS_LEARN_CHILD', 'COMPACT_HANDOFF_CHILD', 'HARNESS_REFLECT_EVERY_N', 'HARNESS_LEARN_DRYRUN',
-    'HARNESS_TODAY', 'HARNESS_LEARN_DEBUG', 'HARNESS_CLAUDE_BIN', 'HARNESS_MEMORY_DIR', 'FAKE_MODE', 'FAKE_PROPOSALS', 'FAKE_LOG', 'CLAUDE_PROJECT_DIR'];
+    'HARNESS_TODAY', 'HARNESS_LEARN_DEBUG', 'HARNESS_CLAUDE_BIN', 'HARNESS_MEMORY_DIR', 'FAKE_MODE', 'FAKE_PROPOSALS', 'FAKE_LOG', 'FAKE_VERDICTS', 'FAKE_SCREEN_LOG', 'FAKE_STDERR', 'CLAUDE_PROJECT_DIR'];
   function envFor(p, extra) {
     const e = Object.assign({}, process.env);
     for (const k of CLEAR) delete e[k];
@@ -276,7 +277,7 @@ module.exports = function run() {
       ok('promote：綠區 memory 新檔寫入＋MEMORY.md 索引行（⭐⭐）', r.status === 0 && out.written === 1 && fs.existsSync(path.join(p.mem, 'green-pit.md')) && /^- ⭐⭐ \[.*\]\(green-pit\.md\) — 摘要 green-pit$/m.test(idx), idx.trim().split('\n').pop());
       ({ out } = promote(p, [memP('fix-rule', { over: { category: 'correction' } })]));
       const yi = pending(p).find((x) => x.target === 'memory/fix-rule.md');
-      ok('promote：使用者糾正（correction）→ 黃區：寫入並進待你看、索引只給 ⭐⭐（⭐⭐⭐ 等使用者核可才升）', out.pendingReview === 1 && yi && yi.type === 'write-review' && yi.status === 'pending' && /^- ⭐⭐ \[.*\]\(fix-rule\.md\)/m.test(rd(path.join(p.mem, 'MEMORY.md'))), yi && yi.id);
+      ok('promote：使用者糾正（correction）→ 黃區：寫入直接生效、標成自動（健檢複審）、索引只給 ⭐⭐（⭐⭐⭐ 等使用者核可才升）', out.pendingReview === 1 && yi && yi.type === 'write-review' && yi.status === 'accepted' && /^auto:/.test(yi.decisionNote) && /^- ⭐⭐ \[.*\]\(fix-rule\.md\)/m.test(rd(path.join(p.mem, 'MEMORY.md'))), yi && yi.id);
       fs.writeFileSync(path.join(p.mem, 'old-note.md'), memDoc('old-note', '舊的本體一行。'));
       ({ out } = promote(p, [memP('old-note', { over: { action: 'update', replaces: '舊的本體一行。', content: '新的本體一行。' } })]));
       const ui = pending(p).find((x) => x.target === 'memory/old-note.md');
@@ -299,25 +300,63 @@ module.exports = function run() {
         const LINE_B = B('- ⭐⭐ [full-pit 的說明](full-pit.md) — ' + memP('full-pit').summary + '\n');
         // 塞到剛好 n 位元組：少量長中文行（字元數遠低於 20,000、行數遠低於 200）
         const fillBytes = (n) => { let s = '# Memory Index\n'; const row = '- ⭐ [row](row.md) — ' + '中'.repeat(300) + '\n'; while (B(s) + B(row) <= n) s += row;
-          let t = '- '; while (B(s) + B(t) + 1 < n) t += B(s) + B(t) + 1 + 3 <= n ? '中' : 'x'; s += t + '\n'; if (B(s) !== n) throw new Error('fillBytes ' + B(s)); fs.writeFileSync(mp, s); return s; };
+          let t = '- [t](t.md) '; while (B(s) + B(t) + 1 < n) t += B(s) + B(t) + 1 + 3 <= n ? '中' : 'x'; s += t + '\n'; if (B(s) !== n) throw new Error('fillBytes ' + B(s)); fs.writeFileSync(mp, s); return s; };
         // 塞到剛好 n 行：短行（位元組很少）
-        const fillLines = (n) => { const s = '# Memory Index\n' + '- r\n'.repeat(n - 1); fs.writeFileSync(mp, s); return s; };
+        const fillLines = (n) => { const s = '# Memory Index\n' + '- [r](r.md)\n'.repeat(n - 1); fs.writeFileSync(mp, s); return s; };
         const usage = () => llib.indexUsage(rd(mp));
         ok('learn-lib：上限常數是 25*1024 位元組與 200 行、有 indexUsage、舊的 MEMORY_INDEX_LIMIT 已拿掉', llib.MEMORY_INDEX_BYTES === 25600 && llib.MEMORY_INDEX_LINES === 200 && typeof llib.indexUsage === 'function' && llib.MEMORY_INDEX_LIMIT === undefined, JSON.stringify([llib.MEMORY_INDEX_BYTES, llib.MEMORY_INDEX_LINES]));
         ok('learn-lib.indexUsage：位元組算 UTF-8、結尾換行不另算一行', JSON.stringify(llib.indexUsage('中\n')) === JSON.stringify({ bytes: 4, lines: 1, pctBytes: 0, pctLines: 1 }) && llib.indexUsage('').lines === 0 && llib.indexUsage('a\r\nb\r\n').lines === 2, JSON.stringify(llib.indexUsage('中\n')));
         const before = fillBytes(25600 - LINE_B + 1);
-        const u0 = usage();
+        const second = path.join(pl.mem, 'MEMORY-tier2.md');
         let { out: o } = promote(pl, [memP('full-pit')]);
         const fi = pending(pl).find((x) => x.target === 'memory/full-pit.md');
-        ok('promote：加本筆索引行會到 25,601 位元組（字元只有 ' + before.length + '）→ memory 檔與索引行都不寫、留待核（flags index-full）、notes 記位元組與行',
-          o.written === 0 && o.pendingApproval === 1 && fi && fi.type === 'proposal' && fi.status === 'pending' && (fi.flags || []).includes('index-full') && before.length < 20000
-          && fi.content === memP('full-pit').content && !fs.existsSync(path.join(pl.mem, 'full-pit.md')) && rd(mp) === before
-          && o.notes.some((n) => new RegExp('已達上限 ' + u0.bytes + '/25600 位元組、' + u0.lines + '/200 行（加本筆索引行會到 25601 位元組、' + (u0.lines + 1) + ' 行）').test(n) && /暫不寫入/.test(n)),
-          JSON.stringify({ o, u0, fi: fi && { type: fi.type, status: fi.status, flags: fi.flags } }));
-        r = nodeRun(pl, 'learn-pending.js', ['list']);
-        ok('promote：被上限擋下的那筆 list 列為待核並說明 index-full', r.status === 0 && !!fi && r.stdout.includes(fi.id) && /index-full（MEMORY\.md 已達上限/.test(r.stdout), r.stdout.split('\n').slice(0, 4).join(' / '));
-        r = nodeRun(pl, 'learn-pending.js', ['approve', fi ? fi.id : 'p-00000000-00']);
-        ok('promote：被上限擋下的那筆核可 → approved、印建議內容給 Claude 落檔', r.status === 0 && /請 Claude 依 05 §1 執行/.test(r.stdout) && /name: full-pit/.test(r.stdout), (r.stdout || r.stderr).split('\n')[0]);
+        ok('promote：加本筆索引行會到 25,601 位元組（字元只有 ' + before.length + '）→ 筆記照寫、索引行改到 MEMORY-tier2.md、MEMORY.md 只多一行指過去而且沒超過上限',
+          o.written === 1 && o.pendingApproval === 0 && fi && fi.status === 'accepted' && fs.existsSync(path.join(pl.mem, 'full-pit.md')) && before.length < 20000
+          && rd(second).includes('](full-pit.md)') && !rd(mp).includes('](full-pit.md)') && rd(mp).split('\n')[1].includes('](MEMORY-tier2.md)') && usage().bytes <= 25600
+          && o.notes.some((n) => /放滿了.*MEMORY-tier2\.md/.test(n)), JSON.stringify({ o, u: usage() }));
+        ok('promote：補指過去那一行會超過上限 → 最後面的條目移到第二層，一條都沒少', before.split('\n').filter((l) => /^- /.test(l)).every((l) => (rd(mp) + rd(second)).split('\n').includes(l)), '');
+        {
+          const keepS = rd(second), keepM = rd(mp);
+          fs.unlinkSync(second);
+          const tail = '\n以上由人工整理，不要自動重排。\n';
+          let s = '# Memory Index\n'; const row = (i) => '- ⭐ [row' + i + '](row' + i + '.md) — ' + '中'.repeat(300) + '\n';
+          let i = 0; while (B(s) + B(row(i)) + B(tail) <= 25600) s += row(i++);
+          s += '- [pad](pad.md) ' + 'x'.repeat(Math.max(0, 25600 - B(s) - B(tail) - B('- [pad](pad.md) ') - 1)) + tail; fs.writeFileSync(mp, s);
+          const plan = require(path.join(pl.hooks || path.join(pl.dir, '.claude', 'hooks'), 'learn-promote.js')).planIndex(pl.mem, '- [z](z.md) — z');
+          const nm = plan.find((x) => x.path === mp).next, ns = plan.find((x) => x.path === second).next;
+          fs.writeFileSync(mp, s.replace('# Memory Index\n', '# Memory Index\n- [說明](note.md) — 提過 MEMORY-tier2.md 這個檔\n'));
+          ok('promote：只是提到第二層檔名、沒有連結 → 仍會補指過去那一行', require(path.join(pl.dir, '.claude', 'hooks', 'learn-promote.js')).planIndex(pl.mem, '- [z](z.md) — z').some((x) => x.path === mp && x.next.includes('](MEMORY-tier2.md)')), '');
+          ok('promote：MEMORY.md 尾端是一般文字時，照樣從後面找條目搬走、不超過上限、文字不動', B(nm) <= 25600 && nm.includes(tail.trim()) && s.split('\n').filter((l) => /^- /.test(l)).every((l) => nm.includes(l) || ns.includes(l)), B(s) + '→' + B(nm));
+          const lib200 = (x) => x.replace(/\n$/, '').split('\n').length;
+          const planIndex = require(path.join(pl.dir, '.claude', 'hooks', 'learn-promote.js')).planIndex;
+          fs.writeFileSync(mp, s.replace('# Memory Index\n', '# Memory Index\n- [第二層](./MEMORY-tier2.md)\n'));
+          ok('promote：指過去的連結寫成 ./ 開頭也認得 → 不重複插', planIndex(pl.mem, '- [z](z.md) — z').every((x) => x.path !== mp), '');
+          const demo = '\n```\n- [範例](demo.md) — 格式示範\n```\n<!--\n- [註解](note.md)\n-->\n';
+          const sd = s.slice(0, s.indexOf('- [pad]')) + '- [pad](pad.md) ' + 'x'.repeat(Math.max(0, 25600 - B(s.slice(0, s.indexOf('- [pad]'))) - B(demo) - 17)) + '\n' + demo; fs.writeFileSync(mp, sd);
+          const pd2 = planIndex(pl.mem, '- [z](z.md) — z'), dm = (pd2.find((x) => x.path === mp) || { next: '' }).next, ds = pd2.find((x) => x.path === second).next;
+          ok('promote：程式碼區塊與註解裡的範例不是條目 → 不搬，改搬真正的最後一個條目', B(dm) <= 25600 && dm.includes(demo.trim()) && !ds.includes('demo.md') && !ds.includes('note.md') && ds.includes('](pad.md)'), B(sd) + '→' + B(dm));
+          const at = (txt) => { fs.writeFileSync(mp, txt); const q = planIndex(pl.mem, '- [z](z.md) — z'); return { m: (q.find((x) => x.path === mp) || {}).next, s: q.find((x) => x.path === second).next, no: q[0].noPointer }; };
+          const c1 = at(s.replace('# Memory Index\n', '# Memory Index\n- [說明](note.md) <!-- 看 [二](./MEMORY-tier2.md) -->\n'));
+          ok('promote：行尾註解裡的第二層連結不算已指過去 → 照樣補', !!c1.m && c1.m.split('\n')[1].includes('](MEMORY-tier2.md)'), '');
+          const nested = '# Memory Index\n' + '- [r](r.md)\n'.repeat(194) + '- [大](big.md#x) — 主\n\n  補充一\n  - 補充二\n';
+          const c2 = at(nested + '最後一行\n');
+          ok('promote：條目底下隔空行的縮排補充跟著一起搬、上下順序不變', c2.s.includes('- [大](big.md#x) — 主\n\n  補充一\n  - 補充二') && !/補充|big\.md/.test(c2.m) && c2.m.includes('最後一行') && lib200(c2.m) <= 200, '');
+          const c4 = at('# Memory Index\n' + '- [r](r.md)\n'.repeat(195) + '- [碼](code.md)\n  ```\n範例\n  ```\n');
+          ok('promote：補充裡有程式碼區塊的條目整塊留在原地，改搬別條', c4.m.includes('- [碼](code.md)\n  ```\n範例\n  ```') && !/code\.md|```/.test(c4.s) && lib200(c4.m) <= 200, '');
+          const plain = '# Memory Index\n' + '一般文字\n'.repeat(199), c3 = at(plain);
+          ok('promote：滿了又沒有條目可搬 → 主索引不動、標出沒有指過去', c3.m === undefined && c3.no === true && c3.s.includes('](z.md)') && rd(mp) === plain, '');
+          fs.writeFileSync(second, keepS); fs.writeFileSync(mp, keepM);
+        }
+        fs.writeFileSync(mp, '# Memory Index\n- [第二層](MEMORY-tier2.md)\n' + '- [r](r.md)\n'.repeat(198));
+        const mid = rd(mp);
+        ({ out: o } = promote(pl, [memP('full-pit-2')]));
+        ok('promote：已經指過去之後再寫 → 只動第二層、不再提醒', o.written === 1 && rd(mp) === mid && /\]\(full-pit\.md\)[\s\S]*\]\(full-pit-2\.md\)/.test(rd(second)) && o.notes.length === 0, JSON.stringify(o.notes));
+        r = nodeRun(pl, 'learn-pending.js', ['revert', fi ? fi.id : 'p-00000000-00']);
+        ok('promote：還原寫在第二層的那筆 → 刪筆記、刪第二層的索引行、別筆不動', r.status === 0 && !fs.existsSync(path.join(pl.mem, 'full-pit.md')) && !rd(second).includes('](full-pit.md)') && rd(second).includes('](full-pit-2.md)'), (r.stdout || r.stderr).trim());
+        ({ out: o } = promote(pl, [memP('full-pit')]));
+        ok('promote：使用者還原過的同一份筆記 → 不再寫', o.written === 0 && o.rejectReasons.declined === 1 && !fs.existsSync(path.join(pl.mem, 'full-pit.md')), JSON.stringify(o.rejectReasons));
+        ({ out: o } = promote(pl, [memP('memory-tier2')]));
+        ok('promote：筆記檔名不可以是第二層索引', o.rejectReasons.target === 1, JSON.stringify(o.rejectReasons));
         fillBytes(25600 - B('- ⭐⭐ [edge-pit 的說明](edge-pit.md) — ' + memP('edge-pit').summary + '\n'));
         ({ out: o } = promote(pl, [memP('edge-pit')]));
         ok('promote：寫完剛好 25,600 位元組 → 照寫（判準是超過）、notes 報 100%', o.written === 1 && usage().bytes === 25600 && o.notes.length === 1 && /已到上限的 100%（25600\/25600 位元組/.test(o.notes[0]), JSON.stringify(o.notes) + ' ' + JSON.stringify(usage()));
@@ -328,9 +367,9 @@ module.exports = function run() {
         // 行數：199→200 照寫（100%）、200→201 擋
         fillLines(199);
         ({ out: o } = promote(pl, [memP('line-pit')]));
-        ok('promote：199 行再寫一筆＝200 行 → 照寫、notes 報 100%（行）', o.written === 1 && usage().lines === 200 && usage().bytes < 2000 && o.notes.length === 1 && /已到上限的 100%（\d+\/25600 位元組、200\/200 行）/.test(o.notes[0]), JSON.stringify(o.notes) + ' ' + JSON.stringify(usage()));
+        ok('promote：199 行再寫一筆＝200 行 → 照寫、notes 報 100%（行）', o.written === 1 && usage().lines === 200 && usage().bytes < 3000 && o.notes.length === 1 && /已到上限的 100%（\d+\/25600 位元組、200\/200 行）/.test(o.notes[0]), JSON.stringify(o.notes) + ' ' + JSON.stringify(usage()));
         ({ out: o } = promote(pl, [memP('line-pit-2')]));
-        ok('promote：200 行再寫一筆（會到 201 行、位元組很少）→ 擋下、notes 報「會到 … 201 行」', o.written === 0 && o.pendingApproval === 1 && usage().lines === 200 && o.notes.some((n) => /已達上限 \d+\/25600 位元組、200\/200 行（加本筆索引行會到 \d+ 位元組、201 行）/.test(n)), JSON.stringify(o.notes));
+        ok('promote：200 行再寫一筆（會到 201 行、位元組很少）→ 索引行寫到第二層、MEMORY.md 仍是 200 行', o.written === 1 && usage().lines === 200 && rd(second).includes('](line-pit-2.md)') && rd(mp).includes('](MEMORY-tier2.md)'), JSON.stringify(o.notes) + ' ' + JSON.stringify(usage()));
         // 80%：行 160（位元組少）記；位元組 20,480（行少）記；都低不記
         fillLines(159);
         ({ out: o } = promote(pl, [memP('warn-line')]));
@@ -509,16 +548,273 @@ module.exports = function run() {
       ok('promotion：一筆提案同時引兩行也不算第 2 次', pending(p).filter((x) => x.type === 'promotion').length === 0, '');
       promote(p, [pr('lockout-c', 't2.jsonl')], 't2.jsonl');
       const promos = pending(p).filter((x) => x.type === 'promotion');
-      ok('promotion：不同出處第 2 次 → 產生紅區升格提案（evidence＝前兩次出處）', promos.length === 1 && promos[0].level === 'red' && promos[0].status === 'pending'
+      ok('promotion：不同出處第 2 次 → 產生紅區升格提案（evidence＝前兩次出處）', promos.length === 1 && promos[0].level === 'red' && promos[0].status === 'unscreened'
         && JSON.stringify(promos[0].evidence) === JSON.stringify(['t1.jsonl:3', 't2.jsonl:3']) && /主題 db-lockout 已出現 2 次/.test(promos[0].summary), promos[0] && promos[0].summary);
       ok('promotion：ledger 記 promotion-proposal', ledger(p).filter((x) => x.action === 'promotion-proposal').length === 1, '');
       promote(p, [pr('lockout-d', 't3.jsonl')], 't3.jsonl');
-      ok('promotion：已有 pending 的同主題升格提案就不重複產生', pending(p).filter((x) => x.type === 'promotion').length === 1, '');
+      ok('promotion：已在排隊的同主題升格提案就不重複產生', pending(p).filter((x) => x.type === 'promotion').length === 1, '');
       const p2 = mkProject();
       writeT(path.join(p2.tdir, 't2.jsonl'), STD);
       promote(p2, [memP('same-file', { over: { topic: 'topic-a' } })]);
       promote(p2, [memP('same-file', { t: 't2.jsonl', over: { topic: 'topic-b', action: 'update' } })], 't2.jsonl');
       ok('promotion：主題不同但目標 memory 檔相同也算同一件事', pending(p2).filter((x) => x.type === 'promotion').length === 1, '');
+    });
+
+    // ═══ 問使用者之前先篩 ═══
+    section('screen', () => {
+      const p = mkProject();
+      const slog = path.join(p.dir, 'screen-log.jsonl');
+      const red = (topic, o) => Object.assign({ kind: 'rule', action: 'create', target: '.claude/rules/x.md', topic, summary: '建議 ' + topic, content: '建議內容 ' + topic, evidence: [{ source: 't1.jsonl:1', clue: 'x' }] }, o || {});
+      const it = (topic) => pending(p).find((x) => x.topic === topic) || {};
+      const run = (args, v, over) => { const f = path.join(p.dir, 'v-' + (++seq) + '.json'); if (v !== 'fail') fs.writeFileSync(f, JSON.stringify(v)); return nodeRun(p, 'learn-screen.js', args, { env: Object.assign({ FAKE_VERDICTS: v === 'fail' ? v : f, FAKE_SCREEN_LOG: slog, HARNESS_MEMORY_DIR: p.mem }, over || {}) }); };
+      const shots = () => (rd(slog) || '').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      const report = () => hook(p, 'learn-session-report.js', { hook_event_name: 'SessionStart' }).stdout;
+      const ask = (id, text, o) => Object.assign({ id, verdict: 'ask', reason: '兩個不同的工作都發生', what_happened: '兩次都連錯機器', rule: { file: '.claude/rules/x.md', where: '檔尾', text } }, o || {});
+      fs.mkdirSync(p.learn, { recursive: true });
+      let r = run([], []);
+      ok('screen：沒有要篩的 → 不叫模型、exit 0', r.status === 0 && shots().length === 0, r.stdout.trim());
+      fs.writeFileSync(path.join(p.dir, 'CLAUDE.md'), '# 規則\n\n- 連資料庫之前先印出實際主機\n');
+      fs.mkdirSync(path.join(p.dir, '.claude', 'rules'), { recursive: true });
+      fs.writeFileSync(path.join(p.dir, '.claude', 'rules', 'x.md'), '# X\n\n- 既有的這一條規則寫在這裡\n');
+      fs.writeFileSync(path.join(p.learn, 'watermarks.json'), JSON.stringify({ [path.join(p.tdir, 't1.jsonl')]: { byte: 1, line: 4 } }));
+      promote(p, [red('a'), red('b'), red('c'), red('d'), red('e')]);
+      promote(p, [red('f'), red('g')]);
+      ok('screen：還沒篩的不拿去問、開場不列出來', pending(p).every((x) => x.status === 'unscreened') && !/建議 a/.test(report()), report());
+      const ids = Object.fromEntries('abcdefg'.split('').map((k) => [k, it(k).id]));
+      const good = [ask(ids.a, '- 換機器前先核對主機名稱'),
+        { id: ids.b, verdict: 'drop', code: 'covered', reason: '規則已經有了', cite: { file: 'CLAUDE.md', quote: '連資料庫之前先印出實際主機' } },
+        { id: ids.c, verdict: 'drop', code: 'covered', reason: '說有但其實沒有', cite: { file: 'CLAUDE.md', quote: '這一句根本不在檔案裡面' } },
+        { id: ids.d, verdict: 'drop', code: 'declined', reason: '亂指一筆', declined_id: ids.a },
+        ask(ids.e, '- 既有的這一條規則寫在這裡'),
+        ask(ids.f, '- 往外寫', { rule: { file: '../x.md', where: '檔尾', text: '- 往外寫' } })];
+      r = run(['--dry-run'], good);
+      ok('screen：--dry-run 只印判定、不改任何檔', r.status === 0 && /要問使用者 1 筆、淘汰 1 筆/.test(r.stdout) && pending(p).every((x) => x.status === 'unscreened' && !x.screenTries), r.stdout.trim().split('\n').pop());
+      r = run([], good);
+      const s0 = shots()[0] || { files: [], input: '' };
+      ok('screen：沙箱有現有規則、筆記與出處前後的對話', ['CLAUDE.md', 'MEMORY.md', 'x.md', ids.a + '.md'].every((n) => s0.files.some((f) => path.basename(f) === n)) && s0.evidence.includes('ECONNREFUSED'), s0.files.slice(0, 12).join(','));
+      ok('screen：留下的 → 換成規則全文與要改的檔、等使用者回答，原本的提案留底', it('a').status === 'pending' && it('a').content === '- 換機器前先核對主機名稱' && it('a').target === '.claude/rules/x.md' && it('a').original.content === '建議內容 a', JSON.stringify(it('a').screen));
+      ok('screen：引得到原文的「已經有規則」→ 淘汰並留理由與依據', it('b').status === 'screened-out' && it('b').screen.cite.file === 'CLAUDE.md', JSON.stringify(it('b').screen));
+      for (const [k, why] of [['c', '引的那一句不在檔案裡'], ['d', '指的那筆沒被駁回'], ['e', '規則全文已經在檔案裡'], ['f', '要改的檔在專案外']]) ok('screen：' + why + ' → 判定不算、留著再篩', it(k).status === 'unscreened' && it(k).screenTries === 1, it(k).screenError);
+      let out = report();
+      ok('screen：開場把要問的連同規則全文交給 Claude、說明最後再問、篩掉的只報筆數', /有 1 個建議要問使用者/.test(out) && out.includes('- 換機器前先核對主機名稱') && /先把使用者這次交代的事做完/.test(out) && /篩掉 1 筆/.test(out) && !/建議 c/.test(out), out);
+      out = report();
+      ok('screen：同一筆剛問過 → 下次開場不再問', !/建議要問使用者/.test(out) && !/篩掉/.test(out), out);
+      r = nodeRun(p, 'learn-pending.js', ['list', '--screened']);
+      ok('screen：list --screened 看得到篩掉的與依據', r.stdout.includes(ids.b) && r.stdout.includes('連資料庫之前先印出實際主機') && !r.stdout.includes(ids.a), '');
+      r = nodeRun(p, 'learn-pending.js', ['reject', ids.a]);
+      promote(p, [red('a')]);
+      ok('screen：使用者駁回過的主題 → 之後的提案直接不收', pending(p).filter((x) => x.topic === 'a').length === 1 && ledger(p).pop().reasonClass === 'declined', JSON.stringify(ledger(p).pop()));
+      r = nodeRun(p, 'learn-pending.js', ['approve', ids.b]);
+      ok('screen：使用者可以把篩掉的翻案核可', r.status === 0 && it('b').status === 'approved', (r.stdout || r.stderr).split('\n')[0]);
+      // 背景每日上限：已叫 1 次，再兩次就到頂；判定不合格滿 3 次停下來並告訴使用者
+      const n0 = shots().length;
+      for (let i = 0; i < 4; i++) run([], good.slice(0, 1));
+      ok('screen：背景一天最多叫 3 次、到頂就不叫（7 筆分兩批已用掉 2 次）', n0 === 4 && shots().length === 5, n0 + '→' + shots().length);
+      for (const day of ['2030-01-01', '2030-01-02']) run([], [], { HARNESS_TODAY: day });
+      ok('screen：滿 3 次仍沒有合格判定 → 不再自動篩、開場講有幾筆篩不出來', it('c').screenTries === 3 && /5 筆建議篩了幾次都篩不出結果/.test(report()), JSON.stringify(pending(p).map((x) => [x.topic, x.status, x.screenTries])));
+      promote(p, [red('h')]);
+      r = run(['--all'], 'fail');
+      ok('screen：模型整批失敗 → exit 1、項目不動也不算次數、開場講出原因', r.status === 1 && it('h').status === 'unscreened' && !it('h').screenTries && /上次篩選失敗：exit 1 screen boom/.test(report()), r.stdout.trim());
+      // 升格被篩掉後，多出現兩次才再提
+      const q = mkProject();
+      for (let i = 2; i <= 6; i++) writeT(path.join(q.tdir, 't' + i + '.jsonl'), STD);
+      const more = (i) => promote(q, [memP('again-' + i, { t: 't' + i + '.jsonl', over: { topic: 'again' } })], 't' + i + '.jsonl');
+      const promos = () => pending(q).filter((x) => x.type === 'promotion');
+      more(1); more(2);
+      const setSt = (st) => { const f = path.join(q.learn, 'pending.json'), pd = J(f); pd.items.filter((x) => x.type === 'promotion').forEach((x) => { x.status = st; }); fs.writeFileSync(f, JSON.stringify(pd)); };
+      setSt('screened-out'); more(3);
+      const c3 = promos().length; more(4);
+      ok('screen：升格被篩掉 → 再發生 1 次不提、再發生 2 次才重新提', c3 === 1 && promos().length === 2 && promos()[1].occurrences === 4, JSON.stringify(promos().map((x) => [x.status, x.occurrences])));
+      setSt('rejected'); more(5); more(6);
+      ok('screen：升格被使用者駁回 → 再多次都不提', promos().length === 2, '');
+      {
+        const n = mkProject();
+        for (let i = 2; i <= 5; i++) writeT(path.join(n.tdir, 't' + i + '.jsonl'), STD);
+        const put = (name, i, over) => promote(n, [memP(name, { t: 't' + i + '.jsonl', over })], 't' + i + '.jsonl').out;
+        const edit = (fn) => { const f = path.join(n.learn, 'pending.json'), pd = J(f); fn(pd.items); fs.writeFileSync(f, JSON.stringify(pd)); };
+        const np = () => pending(n).filter((x) => x.type === 'promotion').length;
+        put('same-note', 1, { topic: 'n-a' }); put('same-note', 2, { topic: 'n-b', action: 'update' });
+        // 篩選把目標換成規則檔之後才被駁回
+        edit((items) => items.filter((x) => x.type === 'promotion').forEach((x) => { x.original = { target: x.target }; x.target = 'CLAUDE.md'; x.status = 'rejected'; }));
+        put('same-note', 3, { topic: 'n-c', action: 'update' });
+        ok('screen：改寫過目標的升格被駁回 → 同一份筆記換個主題再來也不提', np() === 1, String(np()));
+        promote(n, [red('n-rule')]);
+        edit((items) => items.filter((x) => x.topic === 'n-rule').forEach((x) => { x.status = 'rejected'; }));
+        put('rule-1', 4, { topic: 'n-rule' }); put('rule-2', 5, { topic: 'n-rule' });
+        ok('screen：規則提案被駁回 → 同主題累積多次也不升格', np() === 1 && pending(n).filter((x) => x.topic === 'n-rule' && x.type === 'write').length === 2, String(np()));
+        const risky = (i) => put('risky', i, { topic: 'n-risky', content: memP('risky').content + '\n收尾跑 rm -rf / 清掉\n' });
+        risky(4); const lv = (pending(n).find((x) => x.topic === 'n-risky') || {}).level;
+        edit((items) => items.filter((x) => x.topic === 'n-risky').forEach((x) => { x.status = 'rejected'; }));
+        const o2 = risky(5);
+        ok('screen：含破壞性指令的筆記被駁回 → 同一份不再收', lv === 'red' && o2.rejectReasons.declined === 1, lv + JSON.stringify(o2.rejectReasons));
+      }
+      // 舊版因索引放滿擱置的筆記
+      const s = mkProject();
+      const stuck = (name) => ({ id: 'p-20261201-' + name.slice(-2), run: 'r-old', level: 'yellow', type: 'proposal', status: 'pending', kind: 'memory', action: 'create', target: 'memory/' + name + '.md', topic: name,
+        category: 'correction', summary: '摘要 ' + name, content: memDoc(name), evidence: ['t1.jsonl:1'], flags: ['index-full'], createdAt: '2026-12-01T00:00:00.000Z' });
+      fs.mkdirSync(s.learn, { recursive: true });
+      fs.writeFileSync(path.join(s.mem, 'stuck-03.md'), memDoc('stuck-03'));
+      fs.writeFileSync(path.join(s.learn, 'pending.json'), JSON.stringify({ version: 1, items: ['stuck-01', 'stuck-02', 'stuck-03'].map(stuck) }));
+      const vf = path.join(s.dir, 'v.json');
+      fs.writeFileSync(vf, JSON.stringify([{ id: 'p-20261201-01', verdict: 'write', reason: '還用得到' }, { id: 'p-20261201-02', verdict: 'drop', code: 'one-off', reason: '只在那次有用' }, { id: 'p-20261201-03', verdict: 'write', reason: '還用得到' }]));
+      r = nodeRun(s, 'learn-screen.js', ['--all'], { env: { FAKE_VERDICTS: vf } });
+      const si = pending(s);
+      ok('screen：以前擱置的筆記 → 要留的補寫並加索引、不要的淘汰、同名已存在的不覆蓋', si[0].status === 'accepted' && rd(path.join(s.mem, 'stuck-01.md')) === memDoc('stuck-01') && rd(path.join(s.mem, 'MEMORY.md')).includes('](stuck-01.md)')
+        && si[1].status === 'screened-out' && !fs.existsSync(path.join(s.mem, 'stuck-02.md')) && si[2].status === 'screened-out' && !rd(path.join(s.mem, 'MEMORY.md')).includes('stuck-03'), r.stdout.trim());
+      r = nodeRun(s, 'learn-pending.js', ['revert', 'p-20261201-01']);
+      ok('screen：補寫的筆記可以還原', r.status === 0 && !fs.existsSync(path.join(s.mem, 'stuck-01.md')) && !rd(path.join(s.mem, 'MEMORY.md')).includes('stuck-01'), (r.stdout || r.stderr).trim());
+      {
+        const pf = path.join(s.learn, 'pending.json'), idx = path.join(s.mem, 'MEMORY.md'), t2 = path.join(s.mem, 'MEMORY-tier2.md');
+        const set = (items) => fs.writeFileSync(pf, JSON.stringify({ version: 1, items }));
+        const again = (args) => nodeRun(s, 'learn-screen.js', args, { env: { FAKE_VERDICTS: vf } });
+        // 還原過的同一件事不補寫
+        set([Object.assign(stuck('stuck-01'), { id: 'p-20261201-09', status: 'reverted' }), stuck('stuck-01')]);
+        again(['--all']);
+        const w = pending(s)[1];
+        ok('screen：使用者還原過的筆記，舊的擱置提案不會把它寫回來，留下還原那筆的編號', w.status === 'screened-out' && w.screen.declinedId === 'p-20261201-09' && !fs.existsSync(path.join(s.mem, 'stuck-01.md')), JSON.stringify(w.screen));
+        // 試跑跟正式跑同一套檢查
+        set([stuck('stuck-03')]); fs.writeFileSync(vf, JSON.stringify([{ id: 'p-20261201-03', verdict: 'write', reason: '還用得到' }]));
+        r = again(['--all', '--dry-run']);
+        ok('screen：--dry-run 也檢查同名筆記，不會把要淘汰的報成補寫', /淘汰 1 筆、補寫 0 筆/.test(r.stdout), r.stdout.trim().split('\n').pop());
+        // 兩筆擱置指向同一份：試跑與正式跑結果一樣
+        {
+          const two = ['p-20261201-06', 'p-20261201-07'].map((id) => Object.assign(stuck('stuck-06'), { id, topic: id.slice(-2) + '-t' }));
+          set(two); fs.writeFileSync(vf, JSON.stringify(two.map((x) => ({ id: x.id, verdict: 'write', reason: '還用得到' }))));
+          const sum = (x) => (x.stdout.trim().split('\n').pop().match(/淘汰 \d+ 筆、補寫 \d+ 筆/) || [''])[0];
+          const a1 = sum(again(['--all', '--dry-run'])), none = !fs.existsSync(path.join(s.mem, 'stuck-06.md')), a2 = sum(again(['--all']));
+          ok('screen：兩筆擱置指向同一份筆記 → 試跑報的筆數跟正式跑一樣', none && a1 === '淘汰 1 筆、補寫 1 筆' && a1 === a2, a1 + '｜' + a2);
+          nodeRun(s, 'learn-pending.js', ['revert', two[0].id]);
+          // 擱置時就被駁回的，另一筆同名的不補寫、之後也不再收
+          set([Object.assign(stuck('stuck-06'), { id: two[0].id, status: 'rejected' }), two[1]]); again(['--all']);
+          const w6 = pending(s)[1], o6 = promote(s, [memP('stuck-06')]).out;
+          ok('screen：擱置的筆記被駁回 → 同名的另一筆不補寫、之後的反思也不再寫', w6.status === 'screened-out' && w6.screen.declinedId === two[0].id && o6.rejectReasons.declined === 1 && !fs.existsSync(path.join(s.mem, 'stuck-06.md')), JSON.stringify([w6.status, o6.rejectReasons]));
+        }
+        // 主索引全是一般文字、放滿了：補寫照做，但開場要請使用者整理
+        {
+          const keepI = rd(idx), had2 = fs.existsSync(t2) ? rd(t2) : null;
+          fs.writeFileSync(idx, '# Memory Index\n' + '一般文字\n'.repeat(199));
+          set([stuck('stuck-08')]); fs.writeFileSync(vf, JSON.stringify([{ id: 'p-20261201-08', verdict: 'write', reason: '還用得到' }])); again(['--all']);
+          const rep = nodeRun(s, 'learn-session-report.js', [], { stdin: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'x8' }) }).stdout;
+          ok('screen：補寫時主索引沒地方放指路那行 → 開場請使用者整理', pending(s)[0].status === 'accepted' && rd(t2).includes('](stuck-08.md)') && /請整理 MEMORY\.md/.test(rep), rep);
+          fs.writeFileSync(idx, keepI); if (had2 === null) fs.unlinkSync(t2); else fs.writeFileSync(t2, had2);
+        }
+        // 清單存不進去：補寫的收回來
+        set([stuck('stuck-02')]); fs.writeFileSync(vf, JSON.stringify([{ id: 'p-20261201-02', verdict: 'write', reason: '還用得到' }]));
+        const idx0 = rd(idx), pd0 = rd(pf);
+        // 存檔那一刻失敗；順便記下收回時鎖還在不在
+        fs.writeFileSync(path.join(s.hooks, 'savefail.js'), "const fs = require('fs'), path = require('path'); const lib = require('./learn-lib.js'); const P = lib.paths(lib.rootOf(__dirname)); let locked = null;\n"
+          + "const rn = fs.renameSync; fs.renameSync = (a, b) => { if (path.basename(b) === 'pending.json') throw new Error('disk full'); return rn(a, b); };\n"
+          + "const ul = fs.unlinkSync; fs.unlinkSync = (f) => { if (/^stuck-/.test(path.basename(f))) locked = fs.existsSync(path.join(P.learn, 'pending.json.lock')); return ul(f); };\n"
+          + "let r; if (process.argv[2]) { try { r = lib.pendingAction(P.root, 'revert', process.argv[2], 'cli'); } catch (e) { r = { error: e.message }; } } else r = require('./learn-screen.js').screen(P.root, { all: true });\nconsole.log(JSON.stringify(Object.assign(r, { locked })));\n");
+        r = nodeRun(s, 'savefail.js', [], { env: { FAKE_VERDICTS: vf } });
+        let o3 = {}; try { o3 = JSON.parse(r.stdout); } catch {}
+        ok('screen：清單存不進去 → 補寫的筆記與索引都收回、不報成已補寫、鎖有放掉', o3.error === 'disk full' && o3.written === 0 && !fs.existsSync(path.join(s.mem, 'stuck-02.md')) && rd(idx) === idx0 && rd(pf) === pd0
+          && !fs.existsSync(path.join(s.learn, 'screen.lock')) && ledger(s).pop().action === 'rollback' && o3.locked === true, r.stdout + r.stderr);
+        // 提示詞讀不到：不留鎖、有紀錄
+        const pm = path.join(s.hooks, 'learn-screener-prompt.md'), keep = rd(pm);
+        fs.unlinkSync(pm); fs.mkdirSync(pm);
+        r = again(['--all']);
+        ok('screen：提示詞讀不到 → 鎖有放掉、失敗有記下來', r.status === 1 && !fs.existsSync(path.join(s.learn, 'screen.lock')) && !!J(path.join(s.learn, 'last-screen.json')).error, r.stdout.trim());
+        fs.rmdirSync(pm); fs.writeFileSync(pm, keep);
+        // 還原到一半讀不到索引：檔案還在
+        again(['--all']);
+        {
+          const L = require(path.join(s.hooks, 'learn-lib.js')), ixd = path.join(s.dir, 'links'), ix = path.join(ixd, 'MEMORY.md'), ix2 = path.join(ixd, 'MEMORY-tier2.md'); fs.mkdirSync(ixd);
+          const find = (n) => L.findIndexLine(ix, '原句', n + '.md');
+          const rows = ['- ⭐⭐⭐ [甲](a.md) — 也看 [乙](./b.md)', '- ⭐⭐ [跑 `node x/che](./c.md) — 用 `check.js` 查', '- [丙](d.md) <!-- [丁](e.md) -->', '- ⭐⭐併成一行`x`[·](f.md)[·](g.md#z)', '- ⭐ [庚](h.md) — 評分 ⭐'];
+          fs.writeFileSync(ix, rows.join('\n'));
+          const t = rows.join('\n');
+          const got = [...'abcdefgh'].map((n) => L.mentionLines(t, n + '.md').length + '' + (find(n) ? 1 : 0)).join(' ');
+          ok('索引：提到的都認得；整行只有它一個連結才算它專屬的行', got === '10 10 11 10 10 10 10 11', got);
+          const sd2 = path.join(s.dir, 'stars'); fs.mkdirSync(sd2); fs.writeFileSync(path.join(sd2, 'MEMORY.md'), t);
+          const st = ['c', 'f', 'g', 'h'].map((n) => L.memoryStars(sd2, n + '.md')).join();
+          ok('索引：一行併多份筆記時每份都算到星等；摘要裡另外的星不加總', st === '2,2,2,1', st);
+          const two = '- 格式像 `[x](f.md)` 這樣\n- ⭐⭐併成一行[·](f.md)[·](g.md)\n'; fs.writeFileSync(ix, two);
+          const same = find('f') === null;
+          fs.writeFileSync(ix2, '- ⭐⭐ [己](f.md) — 第二層只有這一行\n');
+          ok('索引：別處也提到同一份（同一層或另一層）→ 不猜哪一行', same && find('f') === null, JSON.stringify(find('f')));
+          fs.writeFileSync(ix, '# 沒有提到\n');
+          const hit = find('f'); fs.writeFileSync(ix, '- 說明[·](f.md)[·](g.md)\n原句\n');
+          ok('索引：兩層合起來只有一處 → 認得在哪一層；有原句就用原句', !!hit && hit.path === ix2 && hit.i === 0 && find('f').how === 'exact' && find('f').i === 1, '');
+        }
+        {
+          const before = [rd(path.join(s.mem, 'stuck-02.md')), rd(idx), rd(pf)];
+          r = nodeRun(s, 'savefail.js', ['p-20261201-02']);
+          ok('還原：清單存不進去 → 筆記、索引都放回，跟清單一致', /disk full.*已放回原狀/.test(r.stdout) && JSON.stringify([rd(path.join(s.mem, 'stuck-02.md')), rd(idx), rd(pf)]) === JSON.stringify(before), r.stdout + r.stderr);
+          const L = require(path.join(s.hooks, 'learn-lib.js')), nt = path.join(s.dir, 'rs-note.md'), bad = path.join(s.dir, 'rs-idx.md');
+          fs.writeFileSync(nt, 'x'); fs.mkdirSync(bad);
+          const msg = L.restoreFiles([{ path: nt, old: null }, { path: bad, old: '索引' }]);
+          ok('收回：索引放不回去 → 不刪筆記、講出哪些檔沒放回', /rs-note\.md、rs-idx\.md/.test(msg) && fs.existsSync(nt), msg);
+        }
+        const keepIdx = rd(idx); fs.unlinkSync(idx); fs.mkdirSync(idx);
+        r = nodeRun(s, 'learn-pending.js', ['revert', 'p-20261201-02']);
+        ok('還原：索引讀不到 → 不動檔、狀態不變', r.status === 1 && fs.existsSync(path.join(s.mem, 'stuck-02.md')) && pending(s)[0].status === 'accepted', (r.stdout || r.stderr).trim());
+        fs.rmdirSync(idx);
+        // 索引行被搬到另一層之後才核可：照樣升星，之後也還原得掉
+        const line = keepIdx.split('\n').find((l) => l.includes('](stuck-02.md)'));
+        fs.writeFileSync(idx, keepIdx.replace(line + '\n', '')); fs.writeFileSync(t2, '# 第二層\n' + line + '\n');
+        r = nodeRun(s, 'learn-pending.js', ['approve', 'p-20261201-02']);
+        ok('核可：索引行已搬到第二層 → 在那一層升星', r.status === 0 && /^- ⭐⭐⭐ .*stuck-02/m.test(rd(t2)), (r.stdout || r.stderr).trim());
+        r = nodeRun(s, 'learn-pending.js', ['revert', 'p-20261201-02']);
+        ok('還原：升星後的第二層索引行也移除', r.status === 0 && !rd(t2).includes('stuck-02'), (r.stdout || r.stderr).trim());
+        // 回報要跟實際動到的那一份一致
+        {
+          const note = path.join(s.mem, 'two-layer.md'), rowT = '- ⭐⭐ [兩層](two-layer.md) — 摘要';
+          const put = (a, b, rec) => { fs.writeFileSync(note, 'x'); for (const [f, v] of [[idx, a], [t2, b]]) if (v === null) { if (fs.existsSync(f)) fs.unlinkSync(f); } else fs.writeFileSync(f, v);
+            set([{ id: 'p-20261203-01', level: 'yellow', type: 'write-review', status: 'accepted', decisionNote: 'auto:x', kind: 'memory', category: 'correction', target: 'memory/two-layer.md', targetPath: note, backup: null, summary: 's',
+              afterHash: require(path.join(s.hooks, 'learn-lib.js')).sha1('x'), addedLines: [{ path: rec || t2, line: rowT }] }]); };
+          const go = (cmd) => { const x = nodeRun(s, 'learn-pending.js', [cmd, 'p-20261203-01']); return x.stdout + x.stderr; };
+          const merged = '# Memory Index\n- ⭐⭐併成一行[·](two-layer.md)[·](other.md)\n';
+          put('# Memory Index\n' + rowT + '\n', null);
+          const a1 = go('approve'); ok('核可：索引行搬回主索引、第二層檔已拿掉 → 照樣升星', rd(idx).includes('- ⭐⭐⭐ [兩層]') && /MEMORY\.md 索引行由/.test(a1), a1);
+          put(merged, '# 二\n' + rowT + '\n');
+          const a2 = go('revert'); ok('還原：刪的是第二層那一行就講第二層，並點名主索引還留著的那一行', /移除 MEMORY-tier2\.md 裡/.test(a2) && /還有 1 行提到 two-layer\.md（MEMORY\.md 第 2 行）.*別整行刪/.test(a2) && rd(idx) === merged && !rd(t2).includes('two-layer'), a2);
+          const loose = '- ⭐⭐ [改過](two-layer.md) — 改寫\n';
+          put(merged, loose);
+          const a3 = go('approve'); ok('核可：兩層都提到、分不出哪一行 → 列出位置請人工改', /有 2 行提到它：MEMORY-tier2\.md 第 1 行、MEMORY\.md 第 2 行/.test(a3) && rd(t2) === loose, a3);
+          const a4 = go('revert'); ok('還原：兩層都留著 → 兩處都點名', /索引行未移除.*有 2 行提到 two-layer\.md（MEMORY-tier2\.md 第 1 行、MEMORY\.md 第 2 行）/.test(a4) && rd(idx) === merged && rd(t2) === loose, a4);
+          // 第二層是指到外面的捷徑：不讀不寫（檔案捷徑要權限，建不起來就用目錄捷徑）
+          const outD = path.join(s.dir, 'outside'), outF = path.join(outD, 'x.md'); fs.mkdirSync(outD); fs.writeFileSync(outF, rowT + '\n');
+          put('# Memory Index\n- [別的](other.md)\n', null, idx);
+          let kind = 'file'; try { fs.symlinkSync(outF, t2, 'file'); } catch { kind = 'junction'; fs.symlinkSync(outD, t2, 'junction'); }
+          const a5 = go('approve');
+          ok('核可：第二層是指到外面的捷徑 → 不碰外面的檔、捷徑也沒被換掉（' + kind + '）', /找不到這筆的索引行；有一份索引檔是捷徑/.test(a5) && rd(outF) === rowT + '\n' && fs.lstatSync(t2).isSymbolicLink(), a5);
+          const a6 = go('revert');
+          ok('還原：第二層是指到外面的捷徑 → 一樣不碰，筆記照還原', /已刪除新建的/.test(a6) && /有一份索引檔是捷徑、沒有看/.test(a6) && rd(outF) === rowT + '\n' && fs.lstatSync(t2).isSymbolicLink(), a6);
+          put('# Memory Index\n' + loose, null, idx); fs.symlinkSync(outD, t2, 'junction');
+          const a7 = go('approve'), a8 = go('revert');
+          ok('核可、還原：有一層看不到 → 另一層只有一行也不當成唯一', /有 1 行提到它：MEMORY\.md 第 2 行；有一份索引檔是捷徑、沒有看，無法確定.*星等未調整/.test(a7) && /有 1 行提到 two-layer\.md（MEMORY\.md 第 2 行）.*有一份索引檔是捷徑/.test(a8) && rd(idx) === '# Memory Index\n' + loose, a7 + a8);
+          let err = ''; try { require(path.join(s.hooks, 'learn-promote.js')).planIndex(s.mem, '- [z](z.md)'); } catch (e) { err = e.message; }
+          ok('寫入：索引檔是指到外面的捷徑 → 不寫', /捷徑，不寫/.test(err), err);
+          const LB = require(path.join(s.hooks, 'learn-lib.js'));
+          fs.unlinkSync(t2); fs.symlinkSync(path.join(s.dir, 'gone'), t2, 'junction');
+          err = ''; try { require(path.join(s.hooks, 'learn-promote.js')).planIndex(s.mem, '- [z](z.md)'); } catch (e) { err = e.message; }
+          ok('索引檔是斷掉的捷徑 → 一樣不寫；星等看不全就當成有星', /捷徑，不寫/.test(err) && LB.memoryStars(s.mem, 'two-layer.md') >= 2 && LB.indexFiles(idx).length === 1, err);
+          fs.unlinkSync(t2);
+        }
+        // 判定的邊界
+        const { judge } = require(path.join(s.hooks, 'learn-screen.js'));
+        const sbx = path.join(s.dir, 'sbx'); fs.mkdirSync(path.join(sbx, 'evidence'), { recursive: true }); fs.mkdirSync(path.join(sbx, 'rules'));
+        fs.writeFileSync(path.join(sbx, 'evidence', 'a.md'), '這是一句很長的對話原文內容'); fs.writeFileSync(path.join(sbx, 'CLAUDE.md'), '這是一句很長的規則原文內容');
+        const cov = (file, quote) => judge({ id: 'x', verdict: 'drop', code: 'covered', reason: 'r', cite: { file, quote } }, {}, sbx, [], s.dir);
+        ok('judge：引用指到目錄、或用 ./evidence 指到對話摘錄 → 不合格而不是當掉；./ 開頭的規則檔照認', !!cov('rules', '這是一句很長的規則原文內容').bad && !!cov('./evidence/a.md', '這是一句很長的對話原文內容').bad && !!cov('x/../evidence/a.md', '這是一句很長的對話原文內容').bad && !!cov('./CLAUDE.md', '這是一句很長的規則原文內容').drop, '');
+        fs.writeFileSync(path.join(s.dir, '.claude', 'settings.json'), '{"env":{"ABC_DEF":"1"}}');
+        ok('judge：沙箱沒放的檔（settings）→ 用專案裡那一份比對是不是已經有了', !!judge({ id: 'x', verdict: 'ask', reason: 'r', what_happened: 'w', rule: { file: '.claude/settings.json', where: 'env', text: '"ABC_DEF": "1"' } }, { level: 'red', type: 'proposal' }, sbx, [], s.dir).bad, '');
+        // 對話摘錄與錯誤輸出裡的帳密
+        const cred = 'pass' + 'word=Zx9kQ72mLp4w';
+        fs.writeFileSync(path.join(s.tdir, 't9.jsonl'), [JSON.stringify({ type: 'user', message: { role: 'user', content: '連線用 ' + cred } }), JSON.stringify({ type: 'user', message: { role: 'user', content: '下一句沒有問題' } })].join('\n') + '\n');
+        fs.writeFileSync(path.join(s.learn, 'watermarks.json'), JSON.stringify({ [path.join(s.tdir, 't9.jsonl')]: { byte: 1, line: 2 } }));
+        const sl = path.join(s.dir, 'sl.jsonl');
+        set([Object.assign(stuck('stuck-04'), { evidence: ['t9.jsonl:1'] })]);
+        r = nodeRun(s, 'learn-screen.js', ['--all'], { env: { FAKE_VERDICTS: 'fail', FAKE_SCREEN_LOG: sl, FAKE_STDERR: 'boom ' + cred } });
+        const ev = JSON.parse(rd(sl).trim().split('\n').pop()).evidence;
+        ok('screen：對話摘錄與錯誤輸出含帳密 → 都不帶出去也不存', !ev.includes('Zx9kQ72mLp4w') && ev.includes('下一句沒有問題') && !rd(path.join(s.learn, 'last-screen.json')).includes('Zx9kQ72mLp4w') && !r.stdout.includes('Zx9kQ72mLp4w'), ev.slice(0, 200));
+        // 開場輪替
+        const old = (n) => new Date(Date.now() - n * 86400000).toISOString();
+        set([1, 2, 3, 4, 5].map((n) => ({ id: 'p-20261202-0' + n, level: 'red', type: 'proposal', status: 'pending', target: 'CLAUDE.md', summary: '建議' + n, content: '- 規則' + n, askedAt: n <= 3 ? old(10 - n) : undefined, screen: { verdict: 'ask', reason: 'r', where: '檔尾', at: old(20) } })));
+        r = hook(s, 'learn-session-report.js', { hook_event_name: 'SessionStart' });
+        ok('開場：沒問過的先問，再來是最久以前問的', ['建議4', '建議5', '建議1'].every((x) => r.stdout.includes(x)) && !/建議[23]/.test(r.stdout), r.stdout.slice(0, 300));
+      }
     });
 
     // ═══ 代登記：learn-pending --quote（獨立專案，不影響下一節數 ledger）═══
@@ -530,7 +826,7 @@ module.exports = function run() {
       promote(p, [red('red-a')]);
       const RA = id((x) => x.topic === 'red-a');
       let r;
-      // 代登記：附使用者原話，核對得到才執行（先全部測拒絕，狀態都要維持 pending）
+      // 代登記：附使用者原話，核對得到才執行（先全部測拒絕，狀態都要維持原樣）
       {
         const cfg = path.join(p.dir, 'cfg'), sid = 'sess-0001-proxy', later = new Date(Date.now() + 60000).toISOString();
         const msg = (text, over) => JSON.stringify(Object.assign({ type: 'user', sessionId: sid, promptSource: 'typed', turnOrigin: 'human', timestamp: later, message: { role: 'user', content: [{ type: 'text', text }] } }, over || {}));
@@ -592,10 +888,10 @@ module.exports = function run() {
           ['區塊後面的話（寧可誤拒）', '區塊後面這句是我說的'], ['清單裡的程式碼區塊', '清單裡的區塊說可以核可了'], ['區塊裡有帶清單符號的圍欄', '區塊中段說可以核可了'], ['標籤屬性含角括號', '屬性有角括號說可以核可了'], ['沒關的程式碼區塊', '沒關的區塊說可以核可了'], ['拿掉標籤後前後文不可接起來', '這幾筆先不要動它'], ['原話含帳密', '照建議核可，password=Abcd1234xyz'], ['紀錄沒有時間', '沒有時間說可以核可了'],
           ['選單答案只引一部分', '等我看完再說'], ['別的代理插話', '代理插話說可以核可了'], ['空的原話', ''], ['空的原話（不在 Claude 工具裡）', '', { CLAUDECODE: null }], ['說在提出之前', '這幾筆早就看過了都可以'], ['背景反思', '可以', { HARNESS_LEARN_CHILD: '1' }], ['沒有對話編號', '可以', { CLAUDE_CODE_SESSION_ID: null }]]) {
           r = px(['approve', RA, '--quote', q], env);
-          ok('代登記：' + name + '→ 拒絕', r.status === 1 && st(RA) === 'pending', r.stderr.trim());
+          ok('代登記：' + name + '→ 拒絕', r.status === 1 && st(RA) === 'unscreened', r.stderr.trim());
         }
         r = nodeRun(p, 'learn-pending.js', ['approve', RA], { env: { HARNESS_LEARN_CHILD: '1' } });
-        ok('代登記：背景反思不帶 CLAUDECODE、沒附原話 → 一樣拒絕', r.status === 1 && st(RA) === 'pending', r.stderr.trim());
+        ok('代登記：背景反思不帶 CLAUDECODE、沒附原話 → 一樣拒絕', r.status === 1 && st(RA) === 'unscreened', r.stderr.trim());
         ok('代登記：帳密不落帳本與待核清單', !/Abcd1234xyz/.test(rd(path.join(p.learn, 'pending.json')) + JSON.stringify(ledger(p))), '');
         promote(p, [red('red-p1'), red('red-p2'), red('red-p3')]);
         const [P1, P2, P3] = ['red-p1', 'red-p2', 'red-p3'].map((t) => id((x) => x.topic === t));
@@ -617,7 +913,7 @@ module.exports = function run() {
           delete pd.items.find((x) => x.id === i).createdAt;
           fs.writeFileSync(pf, JSON.stringify(pd));
           r = px(['reject', i, '--quote', '插話說紅區都不要']);
-          ok('代登記：項目沒有提出時間 → 拒絕並說明原因', r.status === 1 && st(i) === 'pending' && /沒有記錄提出時間/.test(r.stderr), r.stderr.trim());
+          ok('代登記：項目沒有提出時間 → 拒絕並說明原因', r.status === 1 && st(i) === 'unscreened' && /沒有記錄提出時間/.test(r.stderr), r.stderr.trim());
         }
         r = px(['approve', P3, '--quote', '可以']);
         ok('代登記：短句等於整則訊息 → 執行', r.status === 0 && st(P3) === 'approved', r.stderr.trim());
@@ -637,15 +933,15 @@ module.exports = function run() {
         U1 = id((x) => x.target === 'memory/u1.md'), RA = id((x) => x.topic === 'red-a'), RB = id((x) => x.topic === 'red-b'), RC = id((x) => x.topic === 'red-c');
       const st = (i) => (pending(p).find((x) => x.id === i) || {}).status;
       let r = nodeRun(p, 'learn-pending.js', ['list']);
-      ok('pending：list 列出待處理（含紅區建議內容），不列綠區', r.status === 0 && r.stdout.includes(RA) && r.stdout.includes('建議內容 red-a') && r.stdout.includes(Y1) && !r.stdout.includes(G1), r.stdout.split('\n')[0]);
+      ok('pending：list 列出待處理（含紅區建議內容），不列綠區與自動生效的黃區', r.status === 0 && r.stdout.includes(RA) && r.stdout.includes('建議內容 red-a') && !r.stdout.includes(Y1) && !r.stdout.includes(G1), r.stdout.split('\n')[0]);
       r = nodeRun(p, 'learn-pending.js', ['list', '--all']);
       ok('pending：list --all 連綠區寫入也列', r.status === 0 && r.stdout.includes(G1), '');
       r = nodeRun(p, 'learn-pending.js', ['approve', Y1], { env: { CLAUDECODE: '1' } });
-      ok('pending：CLAUDECODE 下 approve 拒絕（exit 1、請使用者在提示列輸入）', r.status === 1 && /提示列/.test(r.stderr) && st(Y1) === 'pending', r.stderr.trim());
+      ok('pending：CLAUDECODE 下 approve 拒絕（exit 1、請使用者在提示列輸入）', r.status === 1 && /提示列/.test(r.stderr) && /^auto:/.test((pending(p).find((x) => x.id === Y1) || {}).decisionNote), r.stderr.trim());
       r = nodeRun(p, 'learn-pending.js', ['reject', RA], { env: { CLAUDECODE: '1' } });
-      ok('pending：CLAUDECODE 下 reject 也拒絕', r.status === 1 && st(RA) === 'pending', r.stderr.trim());
+      ok('pending：CLAUDECODE 下 reject 也拒絕', r.status === 1 && st(RA) === 'unscreened', r.stderr.trim());
       r = nodeRun(p, 'learn-pending.js', ['approve', Y1]);
-      ok('pending：approve 黃區 → accepted、保留寫入', r.status === 0 && st(Y1) === 'accepted' && fs.existsSync(path.join(p.mem, 'y1.md')), r.stdout.trim());
+      ok('pending：approve 黃區 → 確認保留、索引升 ⭐⭐⭐', r.status === 0 && st(Y1) === 'accepted' && /^- ⭐⭐⭐ .*\(y1\.md\)/m.test(rd(path.join(p.mem, 'MEMORY.md'))) && fs.existsSync(path.join(p.mem, 'y1.md')), r.stdout.trim());
       r = nodeRun(p, 'learn-pending.js', ['reject', Y2]);
       ok('pending：reject 黃區新建檔 → 刪檔、移除索引行、標 reverted', r.status === 0 && st(Y2) === 'reverted' && !fs.existsSync(path.join(p.mem, 'y2.md')) && !rd(path.join(p.mem, 'MEMORY.md')).includes('(y2.md)') && rd(path.join(p.mem, 'MEMORY.md')).includes('(y1.md)'), r.stdout.trim());
       r = nodeRun(p, 'learn-pending.js', ['revert', U1]);

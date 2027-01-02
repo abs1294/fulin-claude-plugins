@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // harness-kind: cli（學習迴路的待處理清單工具，手動執行，不是 hook、不接線）
 /**
- * 待你看（黃區）與待核（紅區、升格提案）清單的查看與處理。
+ * 學習迴路清單的查看與處理：等使用者回答的建議（紅區，已篩過）、篩掉的、自動寫入的。
  *
  * 【範本】由 /harness:init 複製到目標專案 `.claude/hooks/`，之後歸該專案自治（可自改；plugin 更新不會自動同步）。
  * 用法：
  *   node .claude/hooks/learn-pending.js list            列 pending（紅區含建議內容與出處）＋淘汰候選
  *   node .claude/hooks/learn-pending.js list --all      連已處理與綠區寫入也列
+ *   node .claude/hooks/learn-pending.js list --screened 列篩掉的與理由（覺得篩錯了可以 approve 翻案）
+ *   node .claude/hooks/learn-pending.js list --auto     列黃區自動生效的寫入（健檢複審；不對的用 reject 還原）
  *   node .claude/hooks/learn-pending.js approve <id>    黃區：保留寫入；紅區：標 approved 並印給 Claude 的執行指示（不改任何規則檔）
  *   node .claude/hooks/learn-pending.js reject <id>     黃／綠區：目標檔 hash 與寫入後相同才還原備份（新建的刪掉）；紅區：標 rejected
  *   node .claude/hooks/learn-pending.js revert <id>     黃／綠區：同 reject 的還原
@@ -31,21 +33,26 @@ const lib = require('./learn-lib.js');
 const LIST_CONTENT_MAX = 1200;
 // ────────────────────────────────────────────────────────────────────────────
 
-const TYPE_TEXT = { write: '已寫入', 'write-review': '待你看', proposal: '待核', promotion: '升格提案' };
+const TYPE_TEXT = { write: '已寫入', 'write-review': '自動生效（黃區）', proposal: '建議', promotion: '升格提案' };
 
-function list(all) {
+const STATUS_TEXT = { unscreened: '還沒篩', pending: '等使用者回答', 'screened-out': '篩掉了' };
+function list(all, only) {
   const P = lib.paths(lib.rootOf(__dirname));
   const pd = lib.readJson(P.pending, lib.emptyPending());
-  const items = (pd.items || []).filter((x) => all || x.status === 'pending');
+  const items = (pd.items || []).filter((x) => (only === 'screened' ? x.status === 'screened-out'
+    : only === 'auto' ? x.type === 'write-review' && x.status === 'accepted' && /^auto:/.test(String(x.decisionNote || ''))
+      : all || x.status === 'pending' || x.status === 'unscreened'));
   const out = [];
-  if (!items.length) out.push(all ? '（沒有任何項目）' : '（沒有待處理項目；加 --all 看已處理與綠區寫入）');
+  if (!items.length) out.push(all || only ? '（沒有任何項目）' : '（沒有待處理項目；--all 看全部、--screened 看篩掉的、--auto 看黃區自動生效的）');
   for (const it of items) {
-    out.push(it.id + ' | ' + (lib.LEVEL_TEXT[it.level] || it.level) + ' | ' + (TYPE_TEXT[it.type] || it.type) + ' | ' + it.status
+    out.push(it.id + ' | ' + (lib.LEVEL_TEXT[it.level] || it.level) + ' | ' + (TYPE_TEXT[it.type] || it.type) + ' | ' + (STATUS_TEXT[it.status] || it.status)
       + ' | ' + (it.topic || '-') + ' | ' + it.target);
     out.push('    摘要：' + it.summary);
+    if (it.screen) out.push('    篩選：' + it.screen.reason + (it.screen.where ? '；加在：' + it.screen.where : '') + (it.screen.cite ? '；依據 ' + it.screen.cite.file + '：「' + it.screen.cite.quote + '」' : '') + (it.screen.declinedId ? '；之前駁回或還原的是 ' + it.screen.declinedId : ''));
+    else if (it.screenError) out.push('    篩選：' + it.screenTries + ' 次沒有合格的判定（' + it.screenError + '）');
     if (it.evidence && it.evidence.length) out.push('    出處：' + it.evidence.join('、'));
     if (it.flags && it.flags.length) out.push('    標記：' + it.flags.join('、') + (it.flags.includes('destructive') ? '（內容含破壞性指令樣式）' : '')
-      + (it.flags.includes('index-full') ? '（MEMORY.md 已達上限，本筆未寫入；整併索引後再核可，核可後由 Claude 依 05 §1 落檔）' : ''));
+      + (it.flags.includes('index-full') ? '（舊版因 MEMORY.md 放滿而沒寫；篩選時不重複就會補寫）' : ''));
     if (it.checks && it.checks.length) out.push('    格式檢查：' + it.checks.join('；'));
     if (it.content && (it.type === 'proposal' || it.type === 'promotion')) {
       const c = [...it.content].length > LIST_CONTENT_MAX ? [...it.content].slice(0, LIST_CONTENT_MAX).join('') + '…（完整內容見 pending.json）' : it.content;
@@ -70,9 +77,9 @@ function main(argv) {
   const qi = argv.indexOf('--quote');
   const quote = qi >= 0 ? argv.slice(qi + 1).join(' ').trim() : '';
   const ids = argv.slice(1, qi >= 0 ? qi : undefined);
-  if (cmd === 'list') return list(argv.includes('--all'));
+  if (cmd === 'list') return list(argv.includes('--all'), argv.includes('--screened') ? 'screened' : (argv.includes('--auto') ? 'auto' : null));
   if (!['approve', 'reject', 'revert'].includes(cmd) || !ids.length || !ids.every((x) => /^p-[\w-]+$/.test(x))) {
-    console.error('用法：node learn-pending.js list [--all] ｜ approve|reject|revert <id> [<id> …] [--quote \'<使用者原話>\']（id 形如 p-20261009-01）');
+    console.error('用法：node learn-pending.js list [--all|--screened|--auto] ｜ approve|reject|revert <id> [<id> …] [--quote \'<使用者原話>\']（id 形如 p-20261009-01）');
     return 2;
   }
   let by = 'cli', proof = null;

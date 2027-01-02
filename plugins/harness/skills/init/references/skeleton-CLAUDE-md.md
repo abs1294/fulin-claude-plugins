@@ -93,7 +93,7 @@
 {{有產生 `.claude/rules/` 時加：| 只跟特定程式區域有關的規範（改到對應的檔時自動載入，不必先讀） | `.claude/rules/`（{{逐份列：`.claude/rules/<檔名>`（paths：<glob>）；處置表標成啟動載入的寫「（每個 session 都載入）」}}） |；沒有就刪本行}}
 {{選裝 skill 那一題有選、或有產生本機覆寫導向 skill 時加：| 專案 skill（碰到什麼情況自動叫用）{{有工作流地圖時加：；不確定該走哪條路時看工作流地圖}} | `.claude/skills/`（{{這次建的 skill 逐一列出}}） |；都沒有就刪本行}}
 {{有 skill 宣告 `paths:`、且裝了 guard-required-skill 時加：| 改某些檔之前一定要先載入的 skill（沒載入就改會被擋） | {{逐支列：`.claude/skills/<名稱>/SKILL.md`（paths：<glob>）}} |；沒有就刪本行}}
-{{有裝學習迴路（形狀目錄第 31～35 列）時加：| 背景整理學到的東西、等你核可的提案 | `.claude/harness/learning/`（清單：`node .claude/hooks/learn-pending.js list`；使用者同意或駁回後由 Claude 代登記：同一支 `approve <編號> … --quote '<使用者原話>'`，駁回把 `approve` 換成 `reject`；整理怎麼分級見 05 §1） |；沒裝就刪本行}}
+{{有裝學習迴路（形狀目錄第 31～35 列）時加：| 背景整理學到的東西、要問使用者的建議（已篩過） | `.claude/harness/learning/`（清單：`node .claude/hooks/learn-pending.js list`；使用者同意或駁回後由 Claude 代登記：同一支 `approve <編號> … --quote '<使用者原話>'`，駁回把 `approve` 換成 `reject`；整理怎麼分級見 05 §1） |；沒裝就刪本行}}
 | 本專案特有詞彙（這個詞是什麼意思） | `GLOSSARY.md`（workspace 根；沒有就讀 `CONTEXT.md`） |
 | 跨模組鏈路（動 A 層要不要同步 B 層） | `FLOWS.md`（workspace 根） |
 | QA 操作坑與測試設計知識 | `tests/Project_Detail/PROJECT.md` |

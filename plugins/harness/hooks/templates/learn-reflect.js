@@ -24,6 +24,7 @@
  * 失敗語義：子程序失敗、解析失敗、落地失敗、或提案全數因出處被拒（rejectReasons.evidence＝提案數；clue 品質問題記 clue，不算）→ 水位線不前進並標 failed；
  * 連續 2 次 → learning/pause.json 暫停到隔天（失敗計數在落地成功後才歸零）；部分被拒或因其他原因被拒照常前進；
  * 每天最多 MAX_RUNS_PER_DAY 次叫模型；片段裡沒有使用者文字也沒有工具錯誤 → 不叫模型（prefilter），水位線照樣前進。
+ * 反思做完、放掉鎖之後接著跑 learn-screen.js：把還沒篩過的紅區提案篩一遍（沒有就不叫模型；自己的鎖與每日上限）。
  * 每次先處理一份別的 transcript 留下的 failed 尾段（最舊的一份，trigger＝catch-up），再處理本次的。
  *
  * 自行決定的細節（設計稿沒寫到，選風險最小的做法）：
@@ -213,29 +214,38 @@ function readSegment(tp, wm) {
     sourceText: entries.map((e) => e.text).join('\n'), entryLines: entries.slice(keepFrom).map((e) => e.line), name: path.basename(tp) };
 }
 
+// 在沙箱目錄 dir 裡叫一次 claude -p（反思與篩選共用）；回傳 { ok, ms, costUsd, result | error }
+function callClaude(o) {
+  const t0 = Date.now();
+  const bin = findClaude();
+  let args = ['-p', '--model', o.model || MODEL, '--tools', 'Read,Grep,Glob', '--permission-mode', 'default', '--setting-sources', 'local', '--strict-mcp-config',
+    '--disable-slash-commands', '--no-session-persistence', '--output-format', 'json',
+    '--max-budget-usd', String(o.budget || MAX_BUDGET_USD), '--system-prompt', o.sys];
+  if (bin.shell) args = args.map((a) => '"' + a.replace(/\r?\n/g, ' ').replace(/"/g, "'") + '"');
+  const env = Object.assign({}, process.env, { HARNESS_LEARN_CHILD: '1' });
+  delete env.CLAUDECODE; delete env.CLAUDE_CODE_ENTRYPOINT;
+  const r = spawnSync(bin.cmd, bin.pre.concat(args), { input: o.prompt, cwd: o.dir, encoding: 'utf8', timeout: o.timeout || CHILD_TIMEOUT,
+    maxBuffer: 32 * 1024 * 1024, env, windowsHide: true, shell: bin.shell });
+  const ms = Date.now() - t0;
+  if (r.error) return { ok: false, ms, error: (r.error.code === 'ETIMEDOUT' ? '逾時' : '啟動失敗') + '：' + r.error.message };
+  if (r.status !== 0) {
+    // 錯誤輸出會存進紀錄、開場時帶進對話：先查帳密
+    const raw = String(r.stderr || r.stdout || '');
+    return { ok: false, ms, error: 'exit ' + r.status + ' ' + (lib.scanSecrets(raw).length ? '（錯誤輸出含像帳密的內容，不保存）' : raw.slice(0, 300)) };
+  }
+  let j;
+  try { j = JSON.parse(r.stdout); } catch { return { ok: false, ms, error: '子程序輸出不是 JSON' }; }
+  if (j.is_error || typeof j.result !== 'string') return { ok: false, ms, costUsd: j.total_cost_usd, error: 'is_error 或沒有 result' + (j.subtype ? '（' + j.subtype + '）' : '') };
+  return { ok: true, ms, costUsd: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null, result: j.result };
+}
+
 function runChild(P, run, prompt) {
   const sys = lib.readText(PROMPT_FILE);
   if (sys === null) return { ok: false, error: '找不到 learn-reflector-prompt.md' };
   const sb = buildSandbox(P, run);
-  const t0 = Date.now();
   try {
-    const bin = findClaude();
     const fullPrompt = prompt.replace('=== 沙箱檔案清單（可用 Read／Grep／Glob 讀）===\n(空)', '=== 沙箱檔案清單（可用 Read／Grep／Glob 讀）===\n' + (sb.files.join('\n') || '(空)'));
-    let args = ['-p', '--model', MODEL, '--tools', 'Read,Grep,Glob', '--permission-mode', 'default', '--setting-sources', 'local', '--strict-mcp-config',
-      '--disable-slash-commands', '--no-session-persistence', '--output-format', 'json',
-      '--max-budget-usd', String(MAX_BUDGET_USD), '--system-prompt', sys];
-    if (bin.shell) args = args.map((a) => '"' + a.replace(/\r?\n/g, ' ').replace(/"/g, "'") + '"');
-    const env = Object.assign({}, process.env, { HARNESS_LEARN_CHILD: '1' });
-    delete env.CLAUDECODE; delete env.CLAUDE_CODE_ENTRYPOINT;
-    const r = spawnSync(bin.cmd, bin.pre.concat(args), { input: fullPrompt, cwd: sb.dir, encoding: 'utf8', timeout: CHILD_TIMEOUT,
-      maxBuffer: 32 * 1024 * 1024, env, windowsHide: true, shell: bin.shell });
-    const ms = Date.now() - t0;
-    if (r.error) return { ok: false, ms, error: (r.error.code === 'ETIMEDOUT' ? '逾時' : '啟動失敗') + '：' + r.error.message };
-    if (r.status !== 0) return { ok: false, ms, error: 'exit ' + r.status + ' ' + String(r.stderr || r.stdout || '').slice(0, 300) };
-    let j;
-    try { j = JSON.parse(r.stdout); } catch { return { ok: false, ms, error: '子程序輸出不是 JSON' }; }
-    if (j.is_error || typeof j.result !== 'string') return { ok: false, ms, costUsd: j.total_cost_usd, error: 'is_error 或沒有 result' + (j.subtype ? '（' + j.subtype + '）' : '') };
-    return { ok: true, ms, costUsd: typeof j.total_cost_usd === 'number' ? j.total_cost_usd : null, result: j.result };
+    return callClaude({ dir: sb.dir, sys, prompt: fullPrompt });
   } finally {
     try { fs.rmSync(sb.dir, { recursive: true, force: true }); } catch {}
   }
@@ -351,8 +361,10 @@ function main(argv) {
       .sort((a, b) => String(a[1].updatedAt || '').localeCompare(String(b[1].updatedAt || '')));
     if (failed.length) runOne(P, { transcript: failed[0][0], session: failed[0][1].session || null, trigger: 'catch-up' });
     if (fs.existsSync(key)) runOne(P, { transcript: key, session, trigger });
-    return 0;
   } finally { lib.release(lockPath); }
+  // 篩選失敗不影響反思結果；原因記在 learning/last-screen.json，開場回報帶出
+  require('./learn-screen.js').screen(P.root);
+  return 0;
 }
 
 // ── --self-test：在暫存目錄跑一次完整反思（假 claude），逐項驗 ──
@@ -364,7 +376,7 @@ function selfTest() {
   try {
     const hooks = path.join(tmp, '.claude', 'hooks');
     fs.mkdirSync(hooks, { recursive: true });
-    for (const f of ['learn-lib.js', 'learn-reflect.js', 'learn-promote.js', 'learn-reflector-prompt.md']) {
+    for (const f of ['learn-lib.js', 'learn-reflect.js', 'learn-promote.js', 'learn-screen.js', 'learn-screener-prompt.md', 'learn-reflector-prompt.md']) {
       const src = path.join(__dirname, f);
       check('複製 ' + f, fs.existsSync(src), src);
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(hooks, f));
@@ -400,6 +412,8 @@ function selfTest() {
     fs.writeFileSync(fake, [
       "const fs = require('fs');",
       "let input = ''; try { input = fs.readFileSync(0, 'utf8'); } catch {}",
+      // 第二種呼叫是篩選：對每一筆回「要問使用者」
+      "if (input.includes('=== 要篩的項目 ===')) { const ids = [...new Set(input.match(/p-\\d{8}-\\d+/g) || [])]; process.stdout.write(JSON.stringify({ result: JSON.stringify(ids.map((id) => ({ id, verdict: 'ask', reason: '自我檢查', what_happened: '自我檢查用的說明', rule: { file: 'CLAUDE.md', where: '檔尾', text: '- 測試前先核對資料庫主機' } }))), total_cost_usd: 0, is_error: false })); process.exit(0); }",
       'fs.writeFileSync(' + JSON.stringify(log) + ', JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), child: process.env.HARNESS_LEARN_CHILD || null, claudecode: process.env.CLAUDECODE || null, inputHasSegment: input.includes(\'L3 [工具錯誤]\') }));',
       "const name = (input.match(/檔名 (\\S+\\.jsonl)/) || [])[1];",
       'const proposals = JSON.parse(fs.readFileSync(' + JSON.stringify(propMap) + ", 'utf8'))[name] || [];",
@@ -428,12 +442,12 @@ function selfTest() {
     check('MEMORY.md 多一行索引', idx.split('\n').filter(Boolean).length === 2 && idx.includes('](selftest-db-target.md)'), JSON.stringify(idx.split('\n').slice(-2)[0]));
     let pd = null; try { pd = JSON.parse(rd(path.join(learn, 'pending.json'))); } catch {}
     const redItem = pd && pd.items.find((x) => x.type === 'proposal');
-    check('紅區沒寫、只進 pending.json', !!redItem && redItem.level === 'red' && redItem.status === 'pending' && !fs.existsSync(path.join(hooks, 'guard-test-preconditions.js')),
+    check('紅區沒寫、篩過並補上規則全文才等使用者回答', !!redItem && redItem.level === 'red' && redItem.status === 'pending' && !!redItem.screen && redItem.content === '- 測試前先核對資料庫主機' && !fs.existsSync(path.join(hooks, 'guard-test-preconditions.js')),
       redItem ? redItem.id + ' ' + redItem.target : '找不到紅區項目');
     const ledger = (rd(path.join(learn, 'ledger.jsonl')) || '').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const rej = ledger.find((x) => x.action === 'reject');
     check('拒收的那筆有理由', !!rej && rej.reasonClass === 'secret' && !!rej.reason, rej ? rej.reasonClass + '：' + rej.reason : '沒有 reject 紀錄');
-    check('ledger 有三筆', ledger.length === 3, ledger.map((x) => x.action).join(','));
+    check('ledger 有四筆（三筆落地、一筆篩選）', ledger.length === 4 && ledger[3].action === 'screen-ask', ledger.map((x) => x.action).join(','));
     check('拒收的帳密內容沒有寫進任何檔', !fs.existsSync(path.join(mem, 'selftest-secret.md')) && !(rd(path.join(learn, 'pending.json')) || '').includes('Hunter2Secret99')
       && !(rd(path.join(learn, 'ledger.jsonl')) || '').includes('Hunter2Secret99'), '');
     let lr = null; try { lr = JSON.parse(rd(path.join(learn, 'last-run.json'))); } catch {}
@@ -481,7 +495,7 @@ function selfTest() {
   return { fail, lines };
 }
 
-module.exports = { extractArray, readSegment, findClaude, selfTest };
+module.exports = { extractArray, callClaude, buildSandbox, readSegment, findClaude, selfTest };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);

@@ -35,7 +35,7 @@ function isNonHook(f) {
 // 不可豁免的檢查：沒有誤判空間，要修檔
 const UNWAIVABLE = new Set(['V09-hook-syntax', 'V10-settings-json', 'V12-secrets', 'V19-hooks-commonjs']);
 // 學習迴路的檔與接線（事件 → 必須接的 hook）
-const LEARN_FILES = ['learn-lib.js', 'learn-trigger.js', 'learn-reflect.js', 'learn-promote.js', 'learn-session-report.js', 'learn-pending.js', 'learn-usage.js', 'learn-approve.js', 'learn-reflector-prompt.md'];
+const LEARN_FILES = ['learn-lib.js', 'learn-trigger.js', 'learn-reflect.js', 'learn-promote.js', 'learn-screen.js', 'learn-session-report.js', 'learn-pending.js', 'learn-usage.js', 'learn-approve.js', 'learn-reflector-prompt.md', 'learn-screener-prompt.md'];
 // matcher 空字串、沒寫或 * 等於全部工具；否則以 | 切開逐一比對工具名
 function matcherCovers(m, tools) {
   const t = String(m == null ? '' : m).trim();
@@ -417,7 +417,7 @@ const EXPECTED_WIRING = {
     if (usage && !matcherCovers(usage.matcher, ['Read', 'Skill', 'Bash', 'PowerShell'])) hits.push('learn-usage.js 的 PreToolUse matcher 要含 Read、Skill、Bash、PowerShell 四個（shell 讀檔也算讀取）');
     const trig = commands.find((c) => c.ev === 'PreToolUse' && c.cmd.includes('learn-trigger.js'));
     if (trig && !['', '*'].includes(String(trig.matcher == null ? '' : trig.matcher).trim())) hits.push('learn-trigger.js 的 PreToolUse matcher 要是空字串或 *（每一次工具呼叫都要數）');
-    // 開場回報叫 Claude 用 AskUserQuestion 問待核項目，選單答案靠這條接線才會生效；matcher 沒涵蓋 AskUserQuestion 等於選了也沒用
+    // Claude 用選單問使用者核可時，選單答案靠這條接線才會生效；matcher 沒涵蓋 AskUserQuestion 等於選了也沒用
     const ask = commands.find((c) => c.ev === 'PostToolUse' && c.cmd.includes('learn-approve.js'));
     if (ask && !matcherCovers(ask.matcher, ['AskUserQuestion'])) hits.push('learn-approve.js 的 PostToolUse matcher 要含 AskUserQuestion');
     const team = A.Q4 && A.Q4.data && A.Q4.data.team;

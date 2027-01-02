@@ -7,12 +7,13 @@
 //     "command": "node \"<專案絕對路徑>/.claude/hooks/learn-session-report.js\"", "timeout": 15, "statusMessage": "學習迴路：整理上次反思的結果" }] }]
 //
 // 輸出（SessionStart 的純文字 stdout 會進 context）：有東西才印一行，例如
-//   [learn] 上次反思（10/09 14:20）寫入 2 筆（db-login-lockout：連庫前先確認帳號；…）、待你看 1 筆、待核 3 筆（含升格提案 1 筆）、
+//   [learn] 上次反思（10/09 14:20）寫入 2 筆（db-login-lockout：連庫前先確認帳號；…）、篩掉 4 筆、有 3 個建議要問你、
 //   被拒 1 筆（格式 1）、淘汰候選 2 筆——清單：node .claude/hooks/learn-pending.js list；核可或駁回直接講就好，Claude 會代登記（也可以輸入「核可 <編號>」「駁回 <編號>」）
-// 待你看／待核不為 0 時改印「本回合先用 AskUserQuestion 逐項問使用者」的指示，後面每項一行「編號｜類型｜主題｜摘要」，
-// 最後一行保留提示列輸入的替代寫法；使用者點選的答案由 learn-approve.js（PostToolUse matcher AskUserQuestion）執行。
+// 有篩過、寫好全文的建議（learn-screen.js 判 ask）時，一次最多帶 ASK_MAX 筆，連同規則全文交給 Claude：先做使用者交代的事，
+// 回覆最後用白話問，使用者回「要」或「不要」，由 Claude 附原話代登記。同一筆問過 ASK_AGAIN_DAYS 天內不再帶出來。
+// 還沒篩的不列給使用者看；篩不出來（滿次數仍不合格）的只報筆數。黃區寫入直接生效，舊版留下的 pending 黃區在這裡一次轉掉。
 // - 上次 run 失敗（子程序錯、解析失敗）也印；反思暫停中印一次「反思暫停到 <日期>」——反沉默。
-// - 上次 run 的結果只印一次（印過就把 last-run.json 的 reported 設 true）；待你看／待核／淘汰候選只要不是 0 每次都印。
+// - 上次 run 與上次篩選的結果只印一次（印過就把 last-run.json／last-screen.json 的 reported 設 true）；淘汰候選只要不是 0 每次都印。
 // - 全部為 0 且上次 run 已回報過 → 不印任何東西。
 // 順手做（設計稿 2.7、5 節）：
 // - 登記：memory 目錄、`.claude/skills/*/`、兩支規則引擎 RULES／CHECKS 陣列裡的規則 id，沒登記過的補登記（試用期從登記起算）。
@@ -36,11 +37,13 @@ const path = require('path');
 const TRIAL_REQUESTS = 200;
 // 一行回報最多逐筆列幾筆綠區寫入（其餘寫「…等 N 筆」）。
 const SHOW_WRITES = 3;
+// 一次最多帶幾個建議去問使用者；問過幾天內不再問同一個。
+const ASK_MAX = 3;
+const ASK_AGAIN_DAYS = 3;
 // ────────────────────────────────────────────────────────────────────────────
 
 const REASON_TEXT = { format: '格式', secret: '帳密', injection: '注入', exfil: '外洩', evidence: '出處', clue: '線索', verbatim: '抄原文',
-  conflict: '矛盾未調和', 'over-limit': '超量', target: '目標不合法', io: '寫入失敗' };
-const TYPE_TEXT = { 'write-review': '待你看', proposal: '待核', promotion: '升格提案' };
+  conflict: '矛盾未調和', 'over-limit': '超量', target: '目標不合法', declined: '你不要過', io: '寫入失敗' };
 
 try {
   if (process.env.HARNESS_LEARN_CHILD || process.env.COMPACT_HANDOFF_CHILD) process.exit(0);
@@ -85,13 +88,32 @@ try {
       for (const n of last.notes || []) parts.push(n);
     }
   }
-  const pd = lib.readJson(P.pending, lib.emptyPending());
-  const items = pd.items || [];
-  const review = items.filter((x) => x.type === 'write-review' && x.status === 'pending').length;
-  const red = items.filter((x) => (x.type === 'proposal' || x.type === 'promotion') && x.status === 'pending');
-  const promos = red.filter((x) => x.type === 'promotion').length;
-  if (review) parts.push('待你看 ' + review + ' 筆');
-  if (red.length) parts.push('待核 ' + red.length + ' 筆' + (promos ? '（含升格提案 ' + promos + ' 筆）' : ''));
+  const ls = lib.readJson(P.lastScreen, null);
+  if (ls && ls.reported === false) {
+    if (ls.dropped) parts.push('篩掉 ' + ls.dropped + ' 筆不必問你的建議（清單：learn-pending.js list --screened）');
+    if (ls.written) parts.push('補寫之前擱置的筆記 ' + ls.written + ' 筆');
+    if (ls.note) parts.push(ls.note);
+    if (ls.error) parts.push('上次篩選失敗：' + String(ls.error).slice(0, 80));
+  }
+  // 讀改寫在同一把鎖裡：挑這次要問的並記下 askedAt；取不到鎖就只讀不記（頂多下次再問一次）
+  let ask = [], stuck = 0, waiting = 0;
+  const pick = (pd) => {
+    const items = pd.items || [];
+    for (const x of items) if (x.type === 'write-review' && x.status === 'pending') { x.status = 'accepted'; x.decidedAt = lib.nowIso(); x.decisionNote = 'auto:黃區直接生效（開場轉換）'; }
+    const ready = items.filter((x) => x.status === 'pending' && x.screen && x.screen.verdict === 'ask');
+    const open = items.filter((x) => (x.status === 'unscreened' || x.status === 'pending') && !x.screen);
+    waiting = open.filter(lib.needsScreen).length; stuck = open.length - waiting;
+    const before = Date.now() - ASK_AGAIN_DAYS * 86400000;
+    // 沒問過的先問，再來是最久以前問的：前幾個一直沒回答也不會擋住後面的
+    ask = ready.filter((x) => !(Date.parse(x.askedAt) > before)).sort((a, b) => (Date.parse(a.askedAt) || 0) - (Date.parse(b.askedAt) || 0)).slice(0, ASK_MAX);
+    for (const x of ask) x.askedAt = lib.nowIso();
+  };
+  if (lib.readText(P.pending) !== null) {
+    try { lib.updateJson(P.learn, 'pending.json', lib.emptyPending(), pick); }
+    catch (e) { if (!(e && e.code === 'ELOCKED')) throw e; pick(lib.readJson(P.pending, lib.emptyPending())); }
+  }
+  if (ask.length) parts.push('有 ' + ask.length + ' 個建議要問使用者');
+  if (stuck) parts.push(stuck + ' 筆建議篩了幾次都篩不出結果，健檢時人工看（learn-pending.js list）');
 
   const pause = lib.readJson(P.pause, null);
   const pauseActive = pause && pause.until && pause.until > lib.today();
@@ -100,18 +122,18 @@ try {
   const nCand = cand.items.length + cand.rules.length;
   if (nCand) parts.push('淘汰候選 ' + nCand + ' 筆' + (cand.rules.length ? '（含規則候選降級 ' + cand.rules.length + ' 筆）' : ''));
 
-  // 有待你看／待核時叫 Claude 本回合就用 AskUserQuestion 逐項問（2026-10-17）：只印一句「請在提示列輸入核可 <編號>」
-  // 實際上沒有人照打，黃區寫入擱著沒人審。使用者點選的答案由 learn-approve.js（PostToolUse）執行；提示列輸入仍可用。
-  const open = items.filter((x) => x.status === 'pending' && TYPE_TEXT[x.type]);
-  if (parts.length && open.length) {
-    console.log('[learn] ' + parts.join('、') + '——本回合先用 AskUserQuestion 把下列項目逐項問使用者（一項一題，題目寫「編號｜類型｜主題｜摘要」，'
-      + '選項三個：「核可 <編號>」「駁回 <編號>」「稍後」；一次最多 4 題，超過分批問）。使用者選完由 learn-approve.js 照 learn-pending.js 的規則執行，'
-      + '使用者若用一般的話決定，由你代登記：node .claude/hooks/learn-pending.js approve|reject <編號> … --quote \'<他的原話>\'（沒明講同意哪些就先問）：');
-    for (const x of open) console.log('  ' + x.id + '｜' + TYPE_TEXT[x.type] + '｜' + (x.topic || '-') + '｜' + x.summary);
-    console.log('（替代：使用者也可以直接在提示列輸入「核可 <編號>」「駁回 <編號>」；詳細內容：node .claude/hooks/learn-pending.js list）');
-  } else if (parts.length) {
-    console.log('[learn] ' + parts.join('、') + '——清單：node .claude/hooks/learn-pending.js list；核可或駁回直接講就好，Claude 會代登記（也可以輸入「核可 <編號>」「駁回 <編號>」）');
+  const tail = '——清單：node .claude/hooks/learn-pending.js list';
+  if (parts.length) console.log('[learn] ' + parts.join('、') + tail);
+  if (ask.length) {
+    console.log('下面 ' + ask.length + ' 個建議已經篩過（不重複、現有規則沒管到）。先把使用者這次交代的事做完，在那則回覆的最後問他，不要打斷工作、不要用 AskUserQuestion。'
+      + '每個建議用白話講發生過什麼、照貼規則全文、講加在哪個檔，編上 1、2、3，請他回「要」或「不要」；不必提編號 p-…，也不必請他去看板。'
+      + '他回答之後由你登記：node .claude/hooks/learn-pending.js approve|reject <編號> … --quote \'<他的原話>\'，同意的接著照全文寫進那個檔。他沒回這件事就不要追問、也不要當成同意。');
+    for (const x of ask) {
+      console.log('◆ ' + x.id + '\n  發生過什麼：' + x.summary + '\n  為什麼要加：' + x.screen.reason + '\n  加在：' + x.target + '（' + x.screen.where + '）\n  規則全文：');
+      for (const l of String(x.content).split('\n')) console.log('    ' + l);
+    }
   }
+  if (ls && ls.reported === false) { try { lib.updateJson(P.learn, 'last-screen.json', {}, (o) => { if (o.at === ls.at) o.reported = true; }); } catch {} }
   if (last && last.run && !last.reported) {
     try {
       lib.updateJson(P.learn, 'last-run.json', {}, (o) => { if (o.run === last.run) o.reported = true; });

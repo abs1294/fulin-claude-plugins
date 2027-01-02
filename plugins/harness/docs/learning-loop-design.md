@@ -55,7 +55,8 @@
 | `hooks/templates/learn-reflect.js` | 腳本（背景） | 組輸入、起 `claude -p` 反思子程序、解析提案、交給落地 | C2 |
 | `hooks/templates/learn-reflector-prompt.md` | 提示詞 | 反思指示 | C2 |
 | `hooks/templates/learn-promote.js` | 腳本 | 確定性落地：驗證 → 分級 → 寫入／待看／待核 → ledger、run 帳本 | C3、C4 |
-| `hooks/templates/learn-session-report.js` | hook | SessionStart 開場一行回報（含淘汰候選） | C5、C9 |
+| `hooks/templates/learn-screen.js`、`learn-screener-prompt.md` | 腳本（背景） | 問使用者之前先篩、寫出規則全文（2027-01-02 加，見 4.6） | C6 |
+| `hooks/templates/learn-session-report.js` | hook | SessionStart 開場一行回報（含淘汰候選）、帶最多 3 個要問使用者的建議 | C5、C9 |
 | `hooks/templates/learn-pending.js` | CLI | 待核處理：list／approve／reject／revert（在 Claude 的工具裡執行時 approve 拒絕，見 4.5） | C6 |
 | `hooks/templates/learn-approve.js` | hook（UserPromptSubmit＋PostToolUse matcher `AskUserQuestion`） | 使用者在提示列打「核可 p-…」「駁回 p-…」，或在 AskUserQuestion 選單上點選，才改狀態——核可只認使用者本人的動作（審查 R14；選單路徑 2026-10-17 加） | C6 |
 | `hooks/templates/learn-usage.js` | hook | Read／Skill 計 view／use（Bash／PowerShell 用讀檔動詞讀同一批檔也計 view）；Stop 計 request | C8 |
@@ -79,7 +80,8 @@
     ledger.jsonl               append-only 落地紀錄
     runs/<run_id>.json         每次反思的 run 帳本
     last-run.json              最近一次 run 的摘要（開場回報讀它）
-    pending.json               待你看（黃區）與待核（紅區、升格提案）清單
+    pending.json               提案清單（狀態見 4.6）
+    last-screen.json           上次篩選的結果與當天叫模型的次數
     backups/<run_id>/…         寫入前的原檔（還原用）
     usage.json                 view／use／request／規則觸發計數
     health-baseline.json       健檢 request 基準
@@ -338,8 +340,22 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 
 - **核可只認使用者原話（審查 R14）**：`learn-pending.js approve|reject|revert` 偵測到 `CLAUDECODE` 環境變數（Claude Code 的工具執行的；已實測 Bash 子程序帶 `CLAUDECODE=1`）時，沒附得到核對的使用者原話就拒絕執行（怎麼附見下一條）。`learn-approve.js`（UserPromptSubmit hook）讀使用者這一則訊息的原文，比對「核可|同意|approve <id>」「駁回|拒絕|reject <id>」「還原|revert <id>」，命中才執行同一套動作，並用 `additionalContext` 告訴 Claude 結果（紅區核可時附上要執行的建議內容）。`list` 不受限。
 - **代登記（2027-01-02 使用者裁定；之前是一律拒絕）**：使用者用一般的話同意後，Claude 跑 `learn-pending.js approve|reject|revert <id> [<id> …] --quote '<使用者原話>'`（單引號：雙引號裡的 `$` 會被 shell 展開）。程式以 `CLAUDE_CODE_SESSION_ID` 找到這個對話的紀錄檔，核對那句話是使用者送出的訊息、做事途中插的話，或 AskUserQuestion 的答案（點選的答案或另外打的附註，要整段相同）；背景通知、排程、別的對話或小秘書代傳、其他工具結果、引用、有標籤的貼上文字都不算；手寫的引用或程式碼（行首 `>`、縮排四格、三個反引號或 `~~~`）不解析到哪裡結束，第一個記號之後整段都不算（寧可誤拒），訊息的來源欄位缺了也不算（插話例外：使用者插的話本來就沒有 `origin`，別的代理或通知插的會帶 `origin` 或 `isMeta`，有帶就不算），而且說在該筆 `createdAt` 之後；引文少於 6 字時要等於整則訊息。通過才執行，ledger 的 `reason` 記 `claude-proxy`、原話與出處。沒附原話或對不上照舊拒絕；背景反思（`HARNESS_LEARN_CHILD`）一律拒絕。引文或它所在的那則訊息（選單是整次回覆；含引用與貼上的部分）有像帳密的內容就拒絕、不寫進帳本；只引了訊息的一部分時帳本標「節錄」。限制：看板與 `claude -p` 啟動的對話來源都是 `sdk`，分不出是不是別的程式替使用者送的；沒標籤的貼上文字分不出來；也核對不了「這句話是不是在同意這幾筆」，由 Claude 負責，沒明講就先問。
+- **2027-01-02 起開場不再逐項叫 Claude 開選單**（見 4.6）；下面的選單路徑保留，Claude 用選單問時照樣有效。
 - **選單路徑也算使用者本人動作（2026-10-17）**：實際上沒有人照開場那一行去提示列打「核可 <編號>」，黃區擱著沒人審。改成開場回報在待你看／待核不為 0 時，叫 Claude 本回合用 AskUserQuestion 逐項問（每項一題，選項「核可 <編號>」「駁回 <編號>」「稍後」）；`learn-approve.js` 另接 PostToolUse matcher `AskUserQuestion`，讀 `tool_response.answers`（題目原文 → 答案原文）執行同一套動作。答案是「核可|駁回|還原 <id>」照答案裡的 id；答案只有動作詞時題目裡恰好一個 id 才算；「稍後」、多個 id、其他工具一律不動作。選單答案是使用者在 UI 上點的（或在「其他」自己打的），不是模型產生的文字，所以不違反 R14；Claude 在回覆或工具參數裡寫「核可 p-…」不會觸發任何事件，`learn-pending.js` 在 Claude 的工具裡沒附原話照舊拒絕。
 - 結束碼：0 成功；1 找不到 id／狀態不允許／hash 不符／在 Claude 工具裡沒附原話或原話核對不到（多筆時有一筆失敗就是 1，其餘照做）；2 用法錯。每個動作都寫 ledger。
+
+
+### 4.6 問使用者之前先篩（`learn-screen.js`，2027-01-02）
+
+起因：一個裝了學習迴路的專案積了 76 筆「等你核可」，使用者說「放在這邊我都不會看」。逐筆檢視：26 筆紅區只有 6 筆值得加規則，其餘是重複、已經有規則、同一件事算兩次；另外 50 筆只是因為 MEMORY.md 放滿而沒寫。清單越長越沒有人看，所以改成「不值得問的不問」。**本節與前面各節寫法不同時以本節為準。**
+
+- **狀態**：紅區提案與升格先記 `unscreened`；篩過要問的才是 `pending`（換成目標檔、規則全文、白話說明，原本的提案留在 `original`）；淘汰的是 `screened-out`（`screen` 欄記原因類別、理由、依據）。看板與其他工具只認 `pending`，所以還沒篩的不會出現在「等你核可」。
+- **誰判、誰把關**：另開只能讀檔的 Claude（沙箱多放現有規則、hook、skill 與每個出處前後的對話）逐筆回判定，由程式核對才算數：說「已經有規則」要引得出檔案裡的原文、說「使用者不要過」要指得到真的駁回的那一筆、留下的要有專案內的目標檔與全文且全文還不在那個檔裡、不含帳密／注入／外洩樣式。不合格的維持 `unscreened`，滿 3 次停止自動篩並在開場講出來。
+- **不再問第二次**：同主題或同一份筆記駁回過的紅區提案（含帶破壞性指令的筆記）與升格不再收；同主題或同檔還原過的寫入（含擱置時就駁回的筆記）不再寫（拒收原因 `declined`）。換了標籤的由篩選時對照駁回清單判。被篩掉的升格，再多發生 2 次才重新提一次。
+- **怎麼問**：開場回報最多帶 3 筆（含全文）給 Claude，要它先做完使用者交代的事、在回覆最後用白話問「要／不要」；同一筆 3 天內不重問。代登記的原話要說在內容寫定（`screen.at`）之後。
+- **黃區直接生效**：記 `accepted`、`decisionNote` 以 `auto:` 開頭，健檢用 `list --auto` 複審；明講核可時索引照樣升 ⭐⭐⭐。
+- **MEMORY.md 放滿**：索引行改寫 `MEMORY-tier2.md` 的「學習迴路自動加入」一節，MEMORY.md 補一行指過去；補那一行反而超過上限時，把最後面的條目移到第二層。舊版擱置的（flags `index-full`）由篩選比對一次，不重複的補寫。代價：第二層不會自動載入，要靠那一行指路去搜尋。
+- **成本**：沒有要篩的就不叫模型；一批 6 筆、背景一天最多 3 批、每批上限 1.5 美元。
 
 ## 5. 開場回報、用量與淘汰（C5、C8、C9）
 

@@ -30,7 +30,7 @@ function world(name) {
   w.proj = name || 'C--work-demo';
   w.tdir = path.join(w.home, '.claude', 'projects', w.proj); fs.mkdirSync(w.tdir, { recursive: true });
   w.usage = path.join(w.home, '.claude', 'usage-data'); w.records = path.join(w.usage, 'records'); w.detail = path.join(w.usage, 'cc-statusline-usage-detail.json');
-  const env = { ...process.env, HOME: w.home, USERPROFILE: w.home };
+  const env = { ...process.env, HOME: w.home, USERPROFILE: w.home, CC_USAGE_NO_CHECK: '1' };   // 不起背景對帳：它會跟測試搶同一個假家目錄
   w.a = (id, ts, u, o) => {
     const r = { type: 'assistant', timestamp: ts, entrypoint: 'cli', cwd: w.root, message: { id, model: (o && o.model) || 'claude-opus-5-5', role: 'assistant', usage: usage(u), content: (o && o.blocks) || [{ type: 'text', text: 'x' }] } };
     if (o && 'cwd' in o) { r.cwd = o.cwd; if (r.cwd == null) delete r.cwd; }
@@ -414,6 +414,6 @@ try {
     const j = w.run(), s = j.flagged[0];
     check(s && s.scannedCost === 0.5 && s.scannedTokens.cacheCreate5m === 100000 && s.startCtx === 100000, 'usage-not-read-from-transcripts', `scanned=${s && s.scannedCost} ${JSON.stringify(s && s.scannedTokens)}`);
   }
-} finally { for (const d of worlds) fs.rmSync(d, { recursive: true, force: true }); }
+} finally { for (const d of worlds) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`（暫存沒刪掉：${d}｜${e.code}）`); } }
 console.log(`合計 PASS ${pass} / FAIL ${fail}`);
 process.exit(fail ? 1 : 0);

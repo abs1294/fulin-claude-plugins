@@ -53,11 +53,11 @@
       "expect": "SILENT"
     },
     {
-      "label": "上次反思已回報過，但還有 1 筆待核 → 每次都印",
+      "label": "還沒篩過的紅區建議 → 不印（等背景篩選，不拿原始提案問使用者）",
       "setup": {
         "files": {
           ".claude/harness/learning/last-run.json": "{\"run\":\"r-20261009-101500-ab12\",\"startedAt\":\"2026-10-09T02:00:00.000Z\",\"endedAt\":\"2026-10-09T02:01:00.000Z\",\"trigger\":\"stop-threshold\",\"skipped\":null,\"child\":{\"called\":true,\"ok\":true,\"ms\":1000,\"costUsd\":0.01,\"error\":null},\"parse\":{\"ok\":true,\"error\":null,\"proposals\":2},\"results\":{\"written\":1,\"pendingReview\":0,\"pendingApproval\":0,\"rejected\":1,\"promotions\":0},\"rejectReasons\":{\"format\":1},\"greenWrites\":[{\"topic\":\"db-login-lockout\",\"summary\":\"連庫前先確認帳號\"}],\"notes\":[],\"reported\":true}",
-          ".claude/harness/learning/pending.json": "{\"version\":1,\"items\":[{\"id\":\"p-20261009-01\",\"level\":\"red\",\"type\":\"proposal\",\"status\":\"pending\",\"target\":\"CLAUDE.md\",\"summary\":\"s\"}]}"
+          ".claude/harness/learning/pending.json": "{\"version\":1,\"items\":[{\"id\":\"p-20261009-01\",\"level\":\"red\",\"type\":\"proposal\",\"status\":\"unscreened\",\"kind\":\"rule\",\"target\":\"CLAUDE.md\",\"topic\":\"db-host\",\"summary\":\"連錯資料庫\",\"content\":\"- 連資料庫前先印出實際主機\"}]}"
         },
         "env": {
           "HARNESS_MEMORY_DIR": "{PROJECT_DIR}/mem",
@@ -69,7 +69,46 @@
       "payload": {
         "hook_event_name": "SessionStart"
       },
-      "expect": "NOTE"
+      "expect": "SILENT"
+    },
+    {
+      "label": "篩過要問的建議 → 印白話說明與規則全文，交代做完事再問",
+      "setup": {
+        "files": {
+          ".claude/harness/learning/last-run.json": "{\"run\":\"r-20261009-101500-ab12\",\"startedAt\":\"2026-10-09T02:00:00.000Z\",\"endedAt\":\"2026-10-09T02:01:00.000Z\",\"trigger\":\"stop-threshold\",\"skipped\":null,\"child\":{\"called\":true,\"ok\":true,\"ms\":1000,\"costUsd\":0.01,\"error\":null},\"parse\":{\"ok\":true,\"error\":null,\"proposals\":2},\"results\":{\"written\":1,\"pendingReview\":0,\"pendingApproval\":0,\"rejected\":1,\"promotions\":0},\"rejectReasons\":{\"format\":1},\"greenWrites\":[{\"topic\":\"db-login-lockout\",\"summary\":\"連庫前先確認帳號\"}],\"notes\":[],\"reported\":true}",
+          ".claude/harness/learning/pending.json": "{\"version\":1,\"items\":[{\"id\":\"p-20261009-01\",\"level\":\"red\",\"type\":\"proposal\",\"status\":\"pending\",\"kind\":\"rule\",\"target\":\"CLAUDE.md\",\"topic\":\"db-host\",\"summary\":\"連錯資料庫\",\"content\":\"- 連資料庫前先印出實際主機\",\"screen\":{\"verdict\":\"ask\",\"at\":\"2026-10-08T00:00:00.000Z\",\"reason\":\"現有規則沒提到\",\"where\":\"檔尾\"}}]}"
+        },
+        "env": {
+          "HARNESS_MEMORY_DIR": "{PROJECT_DIR}/mem",
+          "HARNESS_LEARN_CHILD": null,
+          "COMPACT_HANDOFF_CHILD": null,
+          "HARNESS_TODAY": "2026-10-09"
+        }
+      },
+      "payload": {
+        "hook_event_name": "SessionStart"
+      },
+      "expect": "NOTE",
+      "output_match": "有 1 個建議要問使用者[\\s\\S]*先把使用者這次交代的事做完[\\s\\S]*連錯資料庫[\\s\\S]*現有規則沒提到[\\s\\S]*CLAUDE\\.md（檔尾）[\\s\\S]*連資料庫前先印出實際主機"
+    },
+    {
+      "label": "同一個建議 3 天內問過 → 不再印",
+      "setup": {
+        "files": {
+          ".claude/harness/learning/last-run.json": "{\"run\":\"r-20261009-101500-ab12\",\"startedAt\":\"2026-10-09T02:00:00.000Z\",\"endedAt\":\"2026-10-09T02:01:00.000Z\",\"trigger\":\"stop-threshold\",\"skipped\":null,\"child\":{\"called\":true,\"ok\":true,\"ms\":1000,\"costUsd\":0.01,\"error\":null},\"parse\":{\"ok\":true,\"error\":null,\"proposals\":2},\"results\":{\"written\":1,\"pendingReview\":0,\"pendingApproval\":0,\"rejected\":1,\"promotions\":0},\"rejectReasons\":{\"format\":1},\"greenWrites\":[{\"topic\":\"db-login-lockout\",\"summary\":\"連庫前先確認帳號\"}],\"notes\":[],\"reported\":true}",
+          ".claude/harness/learning/pending.json": "{\"version\":1,\"items\":[{\"id\":\"p-20261009-01\",\"level\":\"red\",\"type\":\"proposal\",\"status\":\"pending\",\"kind\":\"rule\",\"target\":\"CLAUDE.md\",\"topic\":\"db-host\",\"summary\":\"連錯資料庫\",\"content\":\"- 連資料庫前先印出實際主機\",\"screen\":{\"verdict\":\"ask\",\"at\":\"2026-10-08T00:00:00.000Z\",\"reason\":\"現有規則沒提到\",\"where\":\"檔尾\"},\"askedAt\":\"2099-01-01T00:00:00.000Z\"}]}"
+        },
+        "env": {
+          "HARNESS_MEMORY_DIR": "{PROJECT_DIR}/mem",
+          "HARNESS_LEARN_CHILD": null,
+          "COMPACT_HANDOFF_CHILD": null,
+          "HARNESS_TODAY": "2026-10-09"
+        }
+      },
+      "payload": {
+        "hook_event_name": "SessionStart"
+      },
+      "expect": "SILENT"
     },
     {
       "label": "待處理都已處理完（approved／reverted／綠區 accepted）→ 不印",
@@ -316,7 +355,7 @@
       "expect": "NOTE"
     },
     {
-      "label": "有待你看 → 開場指示本回合先用 AskUserQuestion 逐項問，每項一行，並保留提示列替代寫法",
+      "label": "舊版留下的黃區待看 → 開場直接轉成生效，不印、不問",
       "setup": {
         "files": {
           ".claude/harness/learning/pending.json": "{\"version\":1,\"items\":[{\"id\":\"p-20261009-01\",\"level\":\"yellow\",\"type\":\"write-review\",\"status\":\"pending\",\"target\":\"memory/fix-rule.md\",\"topic\":\"fix-rule\",\"summary\":\"改用新規則\"},{\"id\":\"p-20261009-02\",\"level\":\"green\",\"type\":\"write\",\"status\":\"accepted\",\"target\":\"memory/x.md\",\"topic\":\"x\",\"summary\":\"綠區不列\"}]}"
@@ -331,9 +370,7 @@
       "payload": {
         "hook_event_name": "SessionStart"
       },
-      "expect": "NOTE",
-      "output_match": "待你看 1 筆——本回合先用 AskUserQuestion[\\s\\S]*p-20261009-01｜待你看｜fix-rule｜改用新規則[\\s\\S]*提示列輸入「核可 <編號>」",
-      "output_not_match": "綠區不列"
+      "expect": "SILENT"
     },
     {
       "label": "只有上次反思結果、沒有待處理 → 維持原本一行，不叫 Claude 開 AskUserQuestion",

@@ -37,9 +37,11 @@ const QA_KNOWLEDGE_PATH = 'tests/Project_Detail/PROJECT.md';
 //   "The first 200 lines of MEMORY.md, or the first 25KB, whichever comes first, are loaded"
 // 兩個維度任一先到即截斷：位元組（UTF-8，不是 .length 的 UTF-16 字元——中文索引一字 3 位元組，用字元量會低估 45%：
 // 2026-10-18 實量 15,459 字元＝22,528 位元組，紅藍對抗 R3 R3A-9）與行數。learn-promote 寫索引行前先量 indexUsage()，
-// 加本筆後任一維度超過就整筆不寫、留待核；任一維度 ≥80% 在 run 帳本 notes 記一句，開場回報帶出。
+// 加本筆後任一維度超過就把索引行改寫到 MEMORY_TIER2；任一維度 ≥80% 在 run 帳本 notes 記一句，開場回報帶出。
 const MEMORY_INDEX_BYTES = 25 * 1024;
 const MEMORY_INDEX_LINES = 200;
+// 索引第二層：MEMORY.md 放不下的索引行寫這裡（不自動載入）。
+const MEMORY_TIER2 = 'MEMORY-tier2.md';
 // 量 MEMORY.md 用量：bytes＝UTF-8 位元組；lines＝split(/\r?\n/) 的段數，結尾那個換行不另算一行（"a\nb\n" 是 2 行、空檔 0 行）。
 // 官方沒寫行的定義，這裡取最自然的一種；兩種算法只差 1 行，遠小於字元／位元組那 45% 的誤差。
 function indexUsage(text) {
@@ -77,6 +79,7 @@ function paths(root) {
     pause: path.join(learn, 'pause.json'),
     daily: path.join(learn, 'daily.json'),
     candidates: path.join(learn, 'candidates.json'),
+    lastScreen: path.join(learn, 'last-screen.json'),
     runs: path.join(learn, 'runs'),
     backups: path.join(learn, 'backups'),
     answers: path.join(harness, 'init-answers.json'),
@@ -155,7 +158,7 @@ function readJson(p, dflt) {
 function writeAtomic(p, text) {
   ensureDir(path.dirname(p));
   const tmp = path.join(path.dirname(p), '.' + path.basename(p) + '.' + process.pid + '.' + crypto.randomBytes(3).toString('hex') + '.tmp');
-  fs.writeFileSync(tmp, text, 'utf8');
+  try { fs.writeFileSync(tmp, text, 'utf8'); } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
   for (let i = 0; ; i++) {
     try { fs.renameSync(tmp, p); return; } catch (e) {
       if (i < 40 && e && (e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES')) { sleepMs(25); continue; }
@@ -163,6 +166,22 @@ function writeAtomic(p, text) {
       throw e;
     }
   }
+}
+// 把改過的檔放回原狀。list＝照寫入順序的 [{ path, old }]，old 是寫入前的內容（Buffer 或字串），null＝原本沒有這個檔。
+// 從最後寫的往前放，放不回去就停：寫入一律「筆記先、索引後」，停在索引就不會刪筆記，不留指向空檔的索引行。
+// 全部放回回傳 ''；否則回傳一句說明哪些檔沒放回。
+function restoreFiles(list) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const w = list[i];
+    try {
+      const cur = fs.existsSync(w.path) ? fs.readFileSync(w.path) : null;
+      if (w.old === null) { if (cur !== null) fs.unlinkSync(w.path); }
+      else if (cur === null || !cur.equals(Buffer.from(w.old))) writeAtomic(w.path, w.old);
+    } catch (e) {
+      return '沒有放回原狀，請人工檢查 ' + list.slice(0, i + 1).map((x) => path.basename(x.path)).join('、') + '（' + e.message + '）';
+    }
+  }
+  return '';
 }
 function writeJson(p, obj) { writeAtomic(p, JSON.stringify(obj, null, 2) + '\n'); }
 function sha1(text) { return crypto.createHash('sha1').update(text === null ? '' : text, 'utf8').digest('hex'); }
@@ -198,14 +217,17 @@ function withLock(learnDir, name, fn, opts) {
   }
   try { return fn(); } finally { release(lockPath); }
 }
-// 讀改寫一份 learning/ 底下的 JSON：mut(obj) 直接改 obj，回傳值原樣傳回
-function updateJson(learnDir, file, dflt, mut) {
+// 讀改寫一份 learning/ 底下的 JSON：mut(obj) 直接改 obj，回傳值原樣傳回。
+// mut 裡順便動了別的檔時給 onFail(e)：沒存成就在放掉鎖之前叫它收回，免得蓋掉別的程序接著寫的內容。
+function updateJson(learnDir, file, dflt, mut, onFail) {
   return withLock(learnDir, file, () => {
     const p = path.join(learnDir, file);
     const obj = readJson(p, dflt);
-    const ret = mut(obj);
-    writeJson(p, obj);
-    return ret;
+    try {
+      const ret = mut(obj);
+      writeJson(p, obj);
+      return ret;
+    } catch (e) { if (onFail) onFail(e); throw e; }
   });
 }
 
@@ -383,24 +405,61 @@ function nextPendingId(items) {
   for (const it of items) if (it.id && it.id.startsWith(pre)) { const n = parseInt(it.id.slice(pre.length), 10); if (n > max) max = n; }
   return pre + pad(max + 1);
 }
-// 移除檔案裡第一個與 line 完全相同的行；整行比對不到、且給了 linkName（memory 檔名）時，退而找第一個含 `](<檔名>)` 連結的行
-// （MEMORY.md 被人整併改寫後原句就不在了，只刪原句會留下懸空連結、檔案卻已刪——紅藍對抗 R2 R7-13）。
-// 回傳 { how: 'exact' | 'link' | null, others }：others＝連結比對命中時，檔內另外還有幾行也指向該檔（只刪第一行，其餘不動）。
-function removeLine(p, line, linkName) {
-  const t = readText(p);
-  if (t === null) return { how: null, others: 0 };
-  const arr = t.split('\n');
-  let i = arr.indexOf(line), how = 'exact', others = 0;
-  if (i < 0 && linkName) {
-    const hits = arr.map((l, k) => (l.includes('](' + linkName + ')') ? k : -1)).filter((k) => k >= 0);
-    if (hits.length) { i = hits[0]; how = 'link'; others = hits.length - 1; }
-  }
-  if (i < 0) return { how: null, others: 0 };
-  arr.splice(i, 1);
-  writeAtomic(p, arr.join('\n'));
-  return { how, others };
+// ── 索引檔裡的連結 ──
+// 不解析 Markdown，只認字面的 `](檔名)`（可帶 ./、#錨點）。索引常把幾份筆記併成一行，所以分兩種問法：
+// - mentionLines：有提到它的行。判斷「要不要留」用，多認無妨。
+// - findIndexLine：要刪行或改行時用。兩層索引合起來找得到原句就用原句；原句被改寫過，就要兩層合起來只有一行提到它、
+//   而且那一行只有這一個連結。併成一行的、別處也提到的都不動，交給人處理。
+// 每一行是不是範例或註解（圍起來的程式碼區塊、<!-- --> 多行註解）：裡面的連結與標題都不是真的
+function inertLines(lines) {
+  let fence = null, comment = false;
+  return lines.map((l) => {
+    if (fence) { const c = l.match(/^\s*(`{3,}|~{3,})\s*$/); if (c && c[1][0] === fence[0] && c[1].length >= fence.length) fence = null; return true; }
+    if (comment) { if (l.includes('-->')) comment = false; return true; }
+    const f = l.match(/^\s*(`{3,}(?!.*`)|~{3,})/);
+    if (f) { fence = f[1]; return true; }
+    if (/^\s*<!--/.test(l)) { comment = !l.includes('-->'); return true; }
+    return false;
+  });
 }
-// 還原一筆已寫入的項目（黃區或綠區）；回傳 { ok, text }
+// 回傳行號（從 0 起）
+function mentionLines(text, name) {
+  const arr = String(text || '').split('\n'), inert = inertLines(arr);
+  const re = new RegExp('\\]\\(\\s*<?(?:\\./)*' + String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:#[^)]*)?>?(?:\\s[^)]*)?\\)', 'i');
+  return arr.map((l, k) => (!inert[k] && re.test(l) ? k : -1)).filter((k) => k >= 0);
+}
+// 找某一行：{ path, arr（整份各行）, i, how: 'exact' | 'link' }；找不到回 null
+function findLine(p, line) {
+  const t = readText(p), arr = t === null ? [] : t.split('\n'), i = arr.indexOf(line);
+  return i < 0 ? null : { path: p, arr, i, how: 'exact' };
+}
+// 兩層索引檔，改索引與判斷星等都從這裡拿路徑；少於兩份就是有一份沒看，「沒找到」要當成不知道，不能當成沒有。索引檔本身是捷徑的不算（不管指到哪、目標還在不在）：寫入會把捷徑換成一般檔，讀也可能讀到別處
+const isLink = (f) => { try { return fs.lstatSync(f).isSymbolicLink(); } catch (e) { if (e && e.code === 'ENOENT') return false; throw e; } };
+const indexFiles = (p) => [p, otherIndex(p)].filter((f) => !isLink(f));
+// 兩層索引裡提到 name 的每一行
+function indexMentions(p, name) {
+  const hits = [];
+  for (const f of indexFiles(p)) { const t = readText(f); if (t !== null) { const arr = t.split('\n'); for (const i of mentionLines(t, name)) hits.push({ path: f, arr, i, how: 'link' }); } }
+  return hits;
+}
+// 有一份沒看時，凡是講「沒找到／只有這幾行」的回報都要接這一句
+const unseenNote = (p) => (indexFiles(p).length < 2 ? '有一份索引檔是捷徑、沒有看' : '');
+const whereText = (hits) => hits.map((h) => path.basename(h.path) + ' 第 ' + (h.i + 1) + ' 行').join('、');
+// 索引行可能後來被移到另一層，兩層都找
+function findIndexLine(p, line, name) {
+  for (const f of indexFiles(p)) { const hit = findLine(f, line); if (hit) return hit; }
+  if (!name || indexFiles(p).length < 2) return null;
+  const hits = indexMentions(p, name);
+  return hits.length === 1 && hits[0].arr[hits[0].i].split('](').length === 2 ? hits[0] : null;
+}
+// 拿掉找到的那一行；回傳它，沒找到回 null
+function dropLine(hit) {
+  if (!hit) return null;
+  hit.arr.splice(hit.i, 1);
+  writeAtomic(hit.path, hit.arr.join('\n'));
+  return hit;
+}
+// 還原一筆已寫入的項目（黃區或綠區）；回傳 { ok, text, undo }，undo 給呼叫端在清單存不進去時放回原狀
 function revertItem(P, it) {
   // targetPath 正常是絕對路徑；相對路徑以專案根解析（cases 造狀態時用）
   if (!it.targetPath) return { ok: false, text: '這一筆沒有記錄寫入的檔案路徑，無法還原。' };
@@ -420,19 +479,43 @@ function revertItem(P, it) {
   if (cur !== it.afterHash) {
     return { ok: false, text: '目標檔 ' + it.target + ' 在寫入之後又被改過（hash 不符），不動檔；請人工比對備份 learning/' + (it.backup || '(新建，無備份)') + ' 後處理。' };
   }
-  if (backupAbs) fs.copyFileSync(backupAbs, target);
-  else fs.unlinkSync(target);
+  // 先把會動到的檔（目標、各層索引、變更紀錄）都讀起來：讀不到就一個都不動；動到一半失敗就全部放回去，不留「檔沒了、清單還說在」
+  const touched = new Set([target]);
+  for (const x of it.addedLines || []) {
+    const at = path.resolve(P.root, x.path);
+    (isIndexFile(at) ? indexFiles(at) : [at]).forEach((f) => touched.add(f));
+  }
+  let undo;
+  try { undo = [...touched.keys()].map((f) => ({ path: f, old: fs.existsSync(f) ? fs.readFileSync(f) : null })).reverse(); }
+  catch (e) { return { ok: false, text: '還原前讀不到要一起改的檔，不動檔：' + e.message }; }
+  // undo 照寫入順序排（索引先、目標檔最後），放回時就是先救回目標檔、再放回指向它的索引行
+  try { return Object.assign(revertFiles(P, it, target, backupAbs), { undo: () => restoreFiles(undo) }); } catch (e) {
+    return { ok: false, text: '還原到一半失敗（' + e.message + '），' + (restoreFiles(undo) || '已放回原狀') + '。' };
+  }
+}
+const isIndexFile = (p) => /^MEMORY(-tier2)?\.md$/i.test(path.basename(p));
+const otherIndex = (p) => path.join(path.dirname(p), /^MEMORY\.md$/i.test(path.basename(p)) ? MEMORY_TIER2 : 'MEMORY.md');
+function revertFiles(P, it, target, backupAbs) {
   // 附帶的索引行／變更紀錄行：原句比對；MEMORY.md 原句被改寫時退而用本筆 memory 檔名的連結找。刪不到的要明講留了什麼，不能只報「已還原」
   const name = path.basename(String(it.targetPath || it.target || ''));
   const exact = [], linked = [], left = [];
   for (const x of it.addedLines || []) {
     const base = path.basename(x.path);
-    const isIndex = /^MEMORY\.md$/i.test(base);
-    const r = removeLine(path.resolve(P.root, x.path), x.line, isIndex && name ? name : null);
-    if (r.how === 'exact') exact.push(base);
-    else if (r.how === 'link') linked.push(base + ' 裡指向 ' + name + ' 的索引行（原句已被改寫，以檔名連結比對' + (r.others ? '；另有 ' + r.others + ' 行也指向它，未動' : '') + '）');
-    else left.push(isIndex ? base + ' 索引行未移除（原句已被改寫、也找不到指向 ' + name + ' 的連結），請人工清掉懸空連結' : base + ' 裡當次加上的那一行未移除（原句已被改寫），請人工清理');
+    const isIndex = isIndexFile(base);
+    const at = path.resolve(P.root, x.path);
+    const r = isIndex ? dropLine(findIndexLine(at, x.line, name)) : dropLine(findLine(at, x.line));
+    // 照實際動到的那一份講，再講還有哪幾行提到它
+    const done = r && path.basename(r.path), rest = isIndex && name ? indexMentions(at, name) : [];
+    if (r && r.how === 'exact') exact.push(done);
+    else if (r) linked.push(done + ' 裡指向 ' + name + ' 的索引行（原句已被改寫，以檔名連結比對）');
+    if (rest.length) left.push((r ? '索引還有 ' : '索引行未移除：原句已被改寫，有 ') + rest.length + ' 行提到 ' + name + '（' + whereText(rest) + '），請人工清掉'
+      + (rest.some((h) => h.arr[h.i].split('](').length > 2) ? '（同一行還有別份筆記時只拿掉這一個連結，別整行刪）' : ''));
+    if (isIndex && unseenNote(at)) left.push(unseenNote(at) + '，請自己確認裡面還有沒有提到 ' + name);
+    else if (!r && !rest.length) left.push(isIndex ? base + ' 索引行未移除：原句已被改寫，索引裡也沒有連到 ' + name + ' 的行' : base + ' 裡當次加上的那一行未移除（原句已被改寫），請人工清理');
   }
+  // 目標檔最後動：前面任何一步失敗，筆記都還在
+  if (backupAbs) writeAtomic(target, fs.readFileSync(backupAbs));
+  else fs.unlinkSync(target);
   return { ok: true, text: (it.backup ? '已還原 ' + it.target + '（備份 learning/' + it.backup + '）' : '已刪除新建的 ' + it.target)
     + (exact.length ? '，並移除 ' + exact.join('、') + ' 裡當次加上的那一行' : '')
     + (linked.length ? '，並移除 ' + linked.join('、') : '')
@@ -440,27 +523,29 @@ function revertItem(P, it) {
 }
 // 黃區 memory correction 被使用者核可時，把 MEMORY.md 該列 ⭐⭐ 升為 ⭐⭐⭐：寫入當下未經人審只給 ⭐⭐（learn-promote STARS），
 // 核可這一刻才是「使用者明文裁定」。只動指向本筆檔名的那一行、且只在它剛好兩顆星時升（舊版已寫 ⭐⭐⭐ 或被手改過星等的不碰）。
-// 升完同步改 addedLines 的記錄，之後駁回／還原時 removeLine 才比對得到。回傳接在回報句尾的一段話，沒動回 ''。
+// 升完同步改 addedLines 的記錄，之後駁回／還原時 findIndexLine 才比對得到。回傳接在回報句尾的一段話，沒動回 ''。
 function promoteStarOnApprove(P, it) {
   if (it.kind !== 'memory' || it.category !== 'correction') return '';
-  const idx = (it.addedLines || []).find((x) => x && x.path && /(^|[\\/])MEMORY\.md$/i.test(x.path));
+  const idx = (it.addedLines || []).find((x) => x && x.path && isIndexFile(x.path));
   if (!idx) return '';
+  const name = path.basename(String(it.targetPath || it.target || ''));
+  let file = path.basename(idx.path);
   try {
-    const abs = path.resolve(P.root, idx.path);
-    if (!realInside(abs, [P.memoryDir])) return '（MEMORY.md 不在 memory 目錄內，星等未調整）';
-    const t = readText(abs);
-    if (t === null) return '（找不到 MEMORY.md，星等未調整）';
-    const arr = t.split('\n');
-    const name = path.basename(String(it.targetPath || it.target || ''));
-    let i = arr.indexOf(idx.line);
-    if (i < 0 && name) i = arr.findIndex((l) => l.includes('](' + name + ')'));
-    if (i < 0) return '（MEMORY.md 找不到這筆的索引行，星等未調整）';
+    let abs = path.resolve(P.root, idx.path);
+    if (!realInside(abs, [P.memoryDir])) return '（' + file + ' 不在 memory 目錄內，星等未調整）';
+    const unseen = unseenNote(abs) && '；' + unseenNote(abs);
+    if (!indexFiles(abs).some((f) => fs.existsSync(f))) return '（找不到 ' + file + unseen + '，星等未調整）';
+    const at = findIndexLine(abs, idx.line, name), seen = at || !name ? [] : indexMentions(abs, name);
+    if (seen.length) return '（索引有 ' + seen.length + ' 行提到它：' + whereText(seen) + (unseen ? unseen + '，無法確定是不是只有這幾行' : '，沒有只屬於它的一行可改') + '，星等未調整；要升請人工改成 ⭐⭐⭐）';
+    if (!at) return '（' + file + ' 找不到這筆的索引行' + unseen + '，星等未調整）';
+    const { arr, i } = at;
+    if (at.path !== abs) { abs = at.path; file = path.basename(abs); idx.path = abs; }
     if (!/^- ⭐⭐ /.test(arr[i])) return '';
     const recorded = arr[i] === idx.line;
     arr[i] = arr[i].replace(/^- ⭐⭐ /, '- ⭐⭐⭐ ');
     writeAtomic(abs, arr.join('\n'));
     if (recorded) idx.line = arr[i];
-    return '，MEMORY.md 索引行由 ⭐⭐ 升為 ⭐⭐⭐';
+    return '，' + file + ' 索引行由 ⭐⭐ 升為 ⭐⭐⭐';
   } catch (e) {
     // 星等是附帶動作：失敗不能讓核可本身失敗（使用者還得重下一次指令）
     return '（星等調整失敗：' + ((e && e.message) || e) + '）';
@@ -571,24 +656,41 @@ function findUserQuote(sid, quote) {
   return { error: '這個對話裡找不到使用者說過「' + quote + '」（要照抄原話；少於 ' + QUOTE_MIN + ' 字、或是選單答案時，要等於整則；同一則有引用或貼上時，短句不算；引用、程式碼與它後面的文字不算）' };
 }
 
+// 紅區還能由使用者裁定的狀態：還沒篩、等他回答、篩選淘汰（他想翻案時）
+const OPEN_RED = ['unscreened', 'pending', 'screened-out'];
+// 篩選（learn-screen.js）與開場回報共用：要篩的有新的（unscreened）、舊版留下還沒篩的 pending 紅區、以前因索引放滿擱置的筆記。
+// 判定不合格滿 SCREEN_MAX_TRIES 次就不再自動篩。
+const SCREEN_MAX_TRIES = 3;
+const isStuckNote = (it) => (it.flags || []).includes('index-full') && it.kind === 'memory';
+const isRedItem = (it) => it.level === 'red' && (it.type === 'proposal' || it.type === 'promotion');
+// 使用者不要的寫入：還原過的，或還沒寫就駁回的（以前因索引放滿擱置的筆記）
+const refusedWrite = (items, topic, target, exceptId) => (items || []).find((x) => x.id !== exceptId
+  && (x.status === 'reverted' || (x.status === 'rejected' && !isRedItem(x))) && ((topic && x.topic === topic) || (target && x.target === target)));
+const needsScreen = (it) => (it.screenTries || 0) < SCREEN_MAX_TRIES && !it.screen
+  && (it.status === 'unscreened' || (it.status === 'pending' && (isRedItem(it) || isStuckNote(it))));
 const LEVEL_TEXT = { green: '綠區', yellow: '黃區', red: '紅區' };
 // action: approve | reject | revert；回傳 { code, text, item }。code 0 成功、1 找不到／狀態不允許／hash 不符
 // proof（代登記才有）：findUserQuote 的結果；使用者說那句話時這一筆還不存在，就不能拿來當同意
 function pendingAction(root, action, id, by, proof) {
   const P = paths(root);
+  let undo = null;
   const res = updateJson(P.learn, 'pending.json', emptyPending(), (pd) => {
     const it = (pd.items || []).find((x) => x.id === id);
     if (!it) return { code: 1, text: '找不到待處理項目 ' + id + '（用 node .claude/hooks/learn-pending.js list --all 看全部）。' };
     if (proof && Number.isNaN(Date.parse(it.createdAt))) return { code: 1, text: id + ' 沒有記錄提出時間，無法確認使用者那句話是在它之後說的，不能代登記；請使用者在提示列輸入。' };
+    // 篩選會把內容改寫成規則全文：使用者同意的要是改寫後的版本
+    if (proof && it.screen && !(Date.parse(proof.at) > Date.parse(it.screen.at))) return { code: 1, text: id + ' 的內容在使用者說那句話之後才寫定，不能用那句話代登記。' };
     if (proof && !(Date.parse(proof.at) > Date.parse(it.createdAt))) return { code: 1, text: id + ' 是在使用者說那句話之後才提出的，不能用那句話代登記。' };
     const isWrite = it.type === 'write' || it.type === 'write-review';
     const isRed = it.type === 'proposal' || it.type === 'promotion';
     let out;
     if (action === 'approve') {
-      if (it.type === 'write-review' && it.status === 'pending') {
+      if (it.type === 'write-review' && (it.status === 'pending' || (it.status === 'accepted' && /^auto:/.test(String(it.decisionNote || ''))))) {
+        // 升星會改索引：清單存不進去時一起放回
+        try { const was = indexFiles(path.join(P.memoryDir, 'MEMORY.md')).filter((f) => fs.existsSync(f)).map((f) => ({ path: f, old: fs.readFileSync(f) })); undo = () => restoreFiles(was); } catch {}
         it.status = 'accepted';
         out = { code: 0, text: id + ' 已核可：保留寫入（' + it.target + '）' + promoteStarOnApprove(P, it) + '。' };
-      } else if (isRed && it.status === 'pending') {
+      } else if (isRed && OPEN_RED.includes(it.status)) {
         it.status = 'approved';
         out = { code: 0, text: '使用者已核可 ' + id + '：請 Claude 依 05 §1 執行：' + it.summary + '（建議內容見 .claude/harness/learning/pending.json 的 ' + id + '）'
           + (it.content ? '\n建議內容：\n' + it.content : '') };
@@ -597,15 +699,15 @@ function pendingAction(root, action, id, by, proof) {
       if (isWrite && (it.status === 'pending' || it.status === 'accepted')) {
         const r = revertItem(P, it);
         if (!r.ok) out = { code: 1, text: r.text };
-        else { it.status = 'reverted'; out = { code: 0, text: id + ' 已' + (action === 'reject' ? '駁回並還原' : '還原') + '：' + r.text }; }
-      } else if (action === 'reject' && isRed && it.status === 'pending') {
+        else { undo = r.undo; it.status = 'reverted'; out = { code: 0, text: id + ' 已' + (action === 'reject' ? '駁回並還原' : '還原') + '：' + r.text }; }
+      } else if (action === 'reject' && isRed && OPEN_RED.includes(it.status)) {
         it.status = 'rejected'; out = { code: 0, text: id + ' 已駁回（紅區提案，沒有改任何檔）。' };
       } else out = { code: 1, text: id + ' 目前狀態是 ' + it.status + '（' + (it.type) + '），不能' + (action === 'revert' ? '還原' : '駁回') + '。' };
     } else out = { code: 2, text: '不認得的動作：' + action };
     if (out.code === 0) { it.decidedAt = nowIso(); it.decisionNote = (by || 'cli') + ':' + action; }
     out.item = it;
     return out;
-  });
+  }, (e) => { if (undo) e.message += '；清單存不進去，' + (undo() || '檔案已放回原狀'); });
   if (res.code === 0) {
     const it = res.item;
     appendLedger(P, { run: it.run, action: action === 'approve' ? 'approve' : (action === 'reject' && (it.type === 'proposal' || it.type === 'promotion') ? 'user-reject' : 'revert'),
@@ -635,17 +737,22 @@ function ruleIdsOf(file, arrayName) {
   return ids;
 }
 const RULE_ENGINES = [['guard-risky-command', 'RULES'], ['guard-test-preconditions', 'CHECKS']];
+// 幾顆星：提到它的各行裡，連在一起的 ⭐ 最多幾顆（一行併多份筆記時每份都算；寧可多留，不誤列成淘汰候選）
 function memoryStars(memDir, file) {
-  const t = readText(path.join(memDir, 'MEMORY.md'));
-  if (!t) return 0;
-  for (const l of t.split('\n')) if (l.includes('](' + file + ')')) return (l.match(/⭐/g) || []).length;
-  return 0;
+  let max = 0;
+  const files = indexFiles(path.join(memDir, 'MEMORY.md'));
+  if (files.length < 2) return 3;   // 看不全就當成有星
+  for (const f of files) {
+    const t = readText(f) || '', arr = t.split('\n');
+    for (const k of mentionLines(t, file)) for (const m of arr[k].match(/(?:⭐)+/g) || []) max = Math.max(max, [...m].length);
+  }
+  return max;
 }
 // 登記沒登記過的 memory、專案 skill、規則 id（registeredAtRequest＝當下 request 數），回傳更新後的 usage
 function registerAll(root) {
   const P = paths(root);
   let mem = [];
-  try { mem = fs.readdirSync(P.memoryDir).filter((f) => /\.md$/i.test(f) && f.toLowerCase() !== 'memory.md'); } catch {}
+  try { mem = fs.readdirSync(P.memoryDir).filter((f) => /\.md$/i.test(f) && !['memory.md', MEMORY_TIER2.toLowerCase()].includes(f.toLowerCase())); } catch {}
   let skills = [];
   try { skills = fs.readdirSync(path.join(root, '.claude', 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch {}
   const rules = [];
@@ -668,7 +775,7 @@ function computeCandidates(root, usage, trial) {
     if ((it.view || 0) + (it.use || 0) > 0) continue;
     if (it.kind === 'memory') {
       const f = key.slice('memory:'.length);
-      if (!fs.existsSync(path.join(P.memoryDir, f))) continue;
+      if (f.toLowerCase() === MEMORY_TIER2.toLowerCase() || !fs.existsSync(path.join(P.memoryDir, f))) continue;
       if (memoryStars(P.memoryDir, f) >= 2) continue;
     } else if (!fs.existsSync(path.join(root, '.claude', 'skills', key.slice('skill:'.length)))) continue;
     items.push(key);
@@ -698,16 +805,17 @@ function isChildEnv() { return !!(process.env.HARNESS_LEARN_CHILD || process.env
 
 module.exports = {
   readLineBatches,
-  GLOSSARY_CANDIDATES, FLOWS_PATH, QA_KNOWLEDGE_PATH, MEMORY_INDEX_BYTES, MEMORY_INDEX_LINES, indexUsage,
+  GLOSSARY_CANDIDATES, FLOWS_PATH, QA_KNOWLEDGE_PATH, MEMORY_INDEX_BYTES, MEMORY_INDEX_LINES, MEMORY_TIER2, indexUsage,
   rootOf, memoryDir, paths, normPath, isInside, realPathOf, realInside, readTextInside, IS_WIN,
   today, addDays, nowIso, newRunId, localDate, pad,
   sleepMs, ensureDir, readText, readJson, writeAtomic, writeJson, sha1, fileHash,
   withLock, updateJson, acquire, release,
   appendLedger, readLedger,
+  needsScreen, isStuckNote, isRedItem, refusedWrite, restoreFiles, inertLines, mentionLines, indexFiles,
   emptyUsage, bumpUsage, touchItem, recordRuleHits,
   readAnswers, knowledgeRel, changelogOf, isTeam,
   scanSecrets, scanInjection, scanExfil, scanDestructive,
   extractEntries, KIND_LABEL, normalizeText, shingles, hasVerbatim,
-  emptyPending, nextPendingId, removeLine, revertItem, promoteStarOnApprove, pendingAction, findUserQuote, LEVEL_TEXT,
+  emptyPending, nextPendingId, findIndexLine, revertItem, promoteStarOnApprove, pendingAction, findUserQuote, LEVEL_TEXT,
   ruleIdsOf, registerAll, computeCandidates, memoryStars, cleanup, isChildEnv,
 };

@@ -318,6 +318,21 @@ try {
     check(!!jf && show(first) === show(['A.jsonl:4:true']) && jf.summary.sessions === 2 && jf.summary.userTurns === 2,
       '19b 分叉後再派工不算新的首次派工；使用者發言 2 則、session 2 個', jf ? '首次派工 ' + show(first) + '；sessions ' + jf.summary.sessions + '；userTurns ' + jf.summary.userTurns : 'exit ' + rf.status + ' ' + (rf.stderr || '').slice(0, 200));
   } finally { try { fs.rmSync(tdirF, { recursive: true, force: true }); } catch {} }
+  // ── 20 學習迴路：沒篩過的舊紅區與擱置的筆記算「還沒篩」；第二層索引的星等也算 ──
+  {
+    const ld = path.join(root, '.claude', 'harness', 'learning');
+    const L = { level: 'red', type: 'proposal', status: 'pending' };
+    put(path.join(ld, 'pending.json'), JSON.stringify({ items: [{ id: 'a', ...L }, { id: 'b', ...L, screen: { verdict: 'ask' } }, { id: 'c', ...L, status: 'unscreened' }, { id: 'd', ...L, level: 'green', flags: ['index-full'] }] }));
+    put(path.join(ld, 'usage.json'), JSON.stringify({ requests: 500, items: { 'memory:star.md': { kind: 'memory' }, 'memory:plain.md': { kind: 'memory' } } }));
+    put(path.join(tdir, 'memory', 'MEMORY-tier2.md'), '- ⭐⭐ [s](star.md) — x\n- ⭐ [p](plain.md) — x\n');
+    const go = () => { const o = path.join(ld, 'o.json'); const r = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdir, '--out', o], { encoding: 'utf8' }); return r.status === 0 ? JSON.parse(fs.readFileSync(o, 'utf8')).J : { err: r.stderr }; };
+    const ids = (x) => (x || []).map((i) => i.id).join('');
+    const before = go();
+    put(path.join(root, '.claude', 'hooks', 'learn-screen.js'), '');
+    const after = go();
+    check(ids(before.pendingApproval) === 'ab' && ids(after.pendingApproval) === 'b' && ids(after.unscreened) === 'acd', '20 J 還沒篩的與等使用者回答的分開（沒有篩選的舊專案照舊）', ids(before.pendingApproval) + '→' + ids(after.pendingApproval) + '／' + ids(after.unscreened) + (after.err || ''));
+    check(show((after.usage || {}).retireCandidates) === show(['memory:plain.md']), '20b J 第二層索引的 ⭐⭐ 不列淘汰候選', show((after.usage || {}).retireCandidates));
+  }
 } finally {
   for (const d of [root, tdir]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
 }

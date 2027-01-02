@@ -61,7 +61,7 @@ const LEARN_HOOKS = [
   ['learn-session-report.js', 'SessionStart', ''], ['learn-approve.js', 'UserPromptSubmit', ''],
   ['learn-approve.js', 'PostToolUse', 'AskUserQuestion'],
 ];
-const LEARN_EXTRA = ['learn-lib.js', 'learn-reflect.js', 'learn-promote.js', 'learn-pending.js', 'learn-reflector-prompt.md'];
+const LEARN_EXTRA = ['learn-lib.js', 'learn-reflect.js', 'learn-promote.js', 'learn-screen.js', 'learn-pending.js', 'learn-reflector-prompt.md', 'learn-screener-prompt.md'];
 
 // 一個 {{…}} 的內容要換成什麼：條件段落（若有…加、沒有…時…）整段刪；日期、專案名照填；驗證指令給真的；其餘填示範值
 function fillOne(inner) {

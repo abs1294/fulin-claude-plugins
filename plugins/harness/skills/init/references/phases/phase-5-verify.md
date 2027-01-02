@@ -121,6 +121,6 @@ cd <目標> && claude -p "<探針 prompt>" --output-format text
 - 任一 FAIL → 回 Phase 4 修（常見原因：settings 接線路徑錯、`$CLAUDE_PROJECT_DIR` 沒展開、hook 檔名不一致、agent 名單沒填對），修完**整組重跑**，不是只重跑失敗那項。
 - 探針的原始輸出貼進收尾回報（證據紀律：只寫「探針通過」不算）。
 
-**P6（學習迴路，有裝時做；不用開新 session）**：在 `<落點>/.claude/hooks/` 跑 `node learn-reflect.js --self-test`。它在系統暫存目錄建一個假專案（複製這裡的學習迴路檔、寫一份假對話紀錄、建暫存 memory 目錄），自己產生一支假的 claude 執行檔（回固定的一筆綠區、一筆紅區、一筆該被拒收的提案），照正式流程跑一次反思與落地，逐項印 PASS／FAIL：綠區的 memory 寫進暫存 memory 目錄且 MEMORY.md 多一行、紅區的沒有寫入只進待核清單（pending.json）、拒收那筆有理由、ledger 有三筆、last-run.json 存在。全部 PASS 且 exit 0 才算過；不碰落點本身、不叫真的模型、不花用量。原始輸出貼進收尾回報。
+**P6（學習迴路，有裝時做；不用開新 session）**：在 `<落點>/.claude/hooks/` 跑 `node learn-reflect.js --self-test`。它在系統暫存目錄建一個假專案（複製這裡的學習迴路檔、寫一份假對話紀錄、建暫存 memory 目錄），自己產生一支假的 claude 執行檔（回固定的一筆綠區、一筆紅區、一筆該被拒收的提案），照正式流程跑一次反思與落地，逐項印 PASS／FAIL：綠區的 memory 寫進暫存 memory 目錄且 MEMORY.md 多一行、紅區的沒有寫入、篩過並補上規則全文才等使用者回答（pending.json）、拒收那筆有理由、ledger 有四筆（三筆落地、一筆篩選）、last-run.json 存在。全部 PASS 且 exit 0 才算過；不碰落點本身、不叫真的模型、不花用量。原始輸出貼進收尾回報。
 
 **出關**：`init-verify.js` exit 0、語意項都做完、P1～P7 前提成立的都 PASS，跑 `init-flow.js advance <目標> 6`（腳本會再跑一次 `init-verify.js`，沒過就不讓進 Phase 6）。

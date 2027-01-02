@@ -11,9 +11,9 @@
  *
  * 等級（不信模型，由 kind＋action＋目標實況判定；設計稿第 4 節）：
  *   綠＝memory 新檔（目標不存在、category 不是 correction）／知識筆記 append（單人模式）→ 驗證過就寫入
- *   黃＝memory correction、memory update 或目標已存在、知識筆記 update、團隊模式的知識筆記 append → 寫入（先備份），進「待你看」
+ *   黃＝memory correction、memory update 或目標已存在、知識筆記 update、團隊模式的知識筆記 append → 寫入（先備份）、直接生效，健檢時複審
  *   紅＝kind 是 rule／hook／agent／claude-md／settings、目標落在 CLAUDE.md／.claude/harness/0*.md／.claude/hooks/／
- *       .claude/agents/／.claude/settings*.json、或內容命中破壞性指令樣式 → 不寫入，保存 content 進「待核」
+ *       .claude/agents/／.claude/settings*.json、或內容命中破壞性指令樣式 → 不寫入，保存 content 等篩選，篩過才問使用者
  *   拒收＝格式、帳密、注入、外洩、出處、線索、抄原文、矛盾未調和、超量、目標不合法、寫入失敗
  *
  * 自行決定的細節（設計稿沒寫到，選風險最小的做法）：
@@ -24,8 +24,11 @@
  * - 知識筆記 update 不跑條目格式檢查（content 是替換片段，不一定是完整條目）；memory update 對替換後的整份檔跑格式檢查。
  * - memory 新建（綠或黃）都在 MEMORY.md 補索引行（只補綠區的話，黃區新檔不會被自動載入，等於沒寫）。
  *   補之前先量（lib.indexUsage）：MEMORY.md 加本筆索引行後位元組 > lib.MEMORY_INDEX_BYTES 或行數 > lib.MEMORY_INDEX_LINES
- *   任一成立就整筆不寫（memory 檔也不建），留成 flags 帶 index-full 的待核 proposal，notes 記「已達上限 n/25600 位元組、m/200 行」
- *   由開場回報帶出；整併索引後再核可或重跑。量的是位元組與行（官方載入上限的單位），不是字元。
+ *   任一成立就把索引行改寫到第二層 MEMORY-tier2.md（不自動載入、要用時 Grep），MEMORY.md 只留一行指過去；memory 檔照寫。
+ *   舊做法是整筆不寫、留待核等使用者整併，實際上沒有人整併（一個專案積了 50 筆）。量的是位元組與行（官方載入上限的單位），不是字元。
+ * - 黃區寫入直接生效（status accepted、decisionNote 以 auto: 開頭），不逐筆問使用者；健檢時用 learn-pending.js list --auto 複審，
+ *   駁回照樣還原。要問使用者的只有紅區，而且先記成 unscreened，由 learn-screen.js 篩過、寫出規則全文才變成 pending。
+ * - 使用者不要過的不再提：紅區（規則提案、升格、含破壞性指令的筆記）駁回過，就不再收同主題或同一份筆記的紅區提案與升格；同主題或同檔的寫入被還原過（或擱置時就駁回），就不再寫。
  * - 知識筆記的變更紀錄檔不存在就不補（不建檔），在 run 帳本 notes 記一句。
  * - 「第 2 次」計數：以「主題相同或目標 memory 檔相同」為同一件事；每筆 ledger 紀錄的出處集合跟先前已計的
  *   紀錄有任何重疊就不算新的一次（同一段被重讀、或一筆提案同時引兩行，都只算一次）。設計稿寫「不同出處數」，
@@ -55,7 +58,9 @@ const QA_SECTIONS = ['操作規則', '測試坑', '設計知識'];
 // correction 只給 ⭐⭐：星等判準把 ⭐⭐⭐ 留給使用者明文裁定的鐵則，黃區寫入還沒經人審，不能自評為鐵則
 // （⭐⭐ 以上又不進淘汰候選，自給 ⭐⭐⭐ 等於自發免死金牌）。使用者核可那一刻由 learn-lib.pendingAction 升為 ⭐⭐⭐。
 const STARS = { correction: '⭐⭐', 'tool-pitfall': '⭐⭐', workaround: '⭐⭐', fact: '⭐' };
-const REASONS = ['format', 'secret', 'injection', 'exfil', 'evidence', 'clue', 'verbatim', 'conflict', 'over-limit', 'target', 'io'];
+const REASONS = ['format', 'secret', 'injection', 'exfil', 'evidence', 'clue', 'verbatim', 'conflict', 'over-limit', 'target', 'declined', 'io'];
+// 篩選淘汰過的升格，要再多出現幾次才重新提一次（使用者駁回過的永遠不再提）。
+const RESURFACE_AFTER = 2;
 
 function redPath(t) {
   const s = String(t || '').replace(/\\/g, '/').replace(/^\.\//, '');
@@ -84,6 +89,61 @@ function insertBlock(text, heading, block, blankBefore) {
   const after = lines.slice(k);
   if (after.length && after[0].trim()) ins.push('');
   return lines.slice(0, k).concat(ins, after).join(eol);
+}
+
+// ── 索引行要寫到哪（MEMORY.md 放不下就寫第二層）──
+// 回傳要寫的檔 [{ path, next, line }]；line＝還原時要拿掉的那一行（MEMORY.md 裡指向第二層的那一行不隨個別筆記還原，line 為 null）。
+const TIER2 = lib.MEMORY_TIER2;
+const TIER2_POINTER = '- 放不進這份的筆記列在 [' + TIER2 + '](' + TIER2 + ')（不會自動載入；查坑、做沒做過的流程前先 Grep 它）';
+const TIER2_HEAD = '# Memory Index 第二層（不自動載入，要用時 Grep）\n';
+const TIER2_SECTION = '## 學習迴路自動加入';
+const NO_POINTER = 'MEMORY.md 放滿了，而且沒有條目可以移走，新筆記只列在 ' + TIER2 + '、MEMORY.md 沒有指過去；請整理 MEMORY.md，留一行連到 ' + TIER2;
+function planIndex(realDir, line) {
+  const main = path.join(realDir, 'MEMORY.md'), second = path.join(realDir, TIER2);
+  if (lib.indexFiles(main).length < 2) throw new Error('MEMORY.md 或 ' + TIER2 + ' 是捷徑，不寫（寫入會把捷徑換成一般檔）');
+  const cur = lib.readText(main);
+  const next = (cur === null ? '' : cur.replace(/\n*$/, cur.trim() ? '\n' : '')) + line + '\n';
+  // 要有連到第二層的連結才算已經指過去；只是提到檔名、或那一行帶註解（載入時看不到註解）不算。認錯成沒有只是多一行，沒關係
+  const pointed = cur !== null && lib.mentionLines(cur, TIER2).some((k) => !cur.split('\n')[k].includes('<!--'));
+  const use = lib.indexUsage(next);
+  if (use.bytes <= lib.MEMORY_INDEX_BYTES && use.lines <= lib.MEMORY_INDEX_LINES) return [{ path: main, next, line }];
+  let t = lib.readText(second);
+  if (t === null) t = TIER2_HEAD;
+  if (!t.split(/\r?\n/).includes(TIER2_SECTION)) t = t.replace(/\s*$/, '\n\n') + TIER2_SECTION + '\n';
+  const put = (l) => { t = insertBlock(t, new RegExp('^' + TIER2_SECTION + '\\s*$'), l, false); };
+  put(line);
+  const out = [{ path: second, next: null, line }];
+  const t0 = t;
+  if (!pointed) {
+    // 插在第一個標題後面：一定落在會載入的範圍內
+    const arr = (cur === null ? '' : cur).split('\n');
+    const inert0 = lib.inertLines(arr), h = arr.findIndex((l, i) => !inert0[i] && /^# /.test(l));
+    arr.splice(h + 1, 0, TIER2_POINTER);
+    while (arr.length && !arr[arr.length - 1].trim()) arr.pop();
+    const full = () => { const u = lib.indexUsage(arr.join('\n') + '\n'); return u.bytes > lib.MEMORY_INDEX_BYTES || u.lines > lib.MEMORY_INDEX_LINES; };
+    // 補這一行反而超過上限時，把最後面的條目移到第二層：超過的部分本來就不會被載入
+    while (full()) {
+      // 有連到筆記的清單行，底下縮排的補充內容跟著一起搬；補充裡有程式碼區塊或註解的不搬，免得切成兩半
+      const inert = lib.inertLines(arr);
+      const size = (i) => { let n = 1; for (let j = i + 1; j < arr.length && (!arr[j].trim() || /^\s/.test(arr[j])); j++) if (arr[j].trim()) n = j - i + 1; return n; };
+      const k = arr.findLastIndex((l, i) => l !== TIER2_POINTER && /^- .*\]\([^)]+\.md[^)]*\)/.test(l) && !inert.slice(i, i + size(i)).includes(true));
+      if (k < 0) break;
+      const n = size(k);
+      put(arr.splice(k, n).map((l) => l.replace(/\r$/, '')).join('\n'));
+    }
+    // 全搬光還是放不下（都是一般文字）：主索引不動，免得把原本載得到的內容擠到上限外；由呼叫端請人整理
+    if (full()) { t = t0; out[0].noPointer = true; } else out.push({ path: main, next: arr.join('\n') + '\n', line: null });
+  }
+  out[0].next = t;
+  return out;
+}
+function indexLineOf(name, text, category, summary) {
+  const desc = (text.match(/^description:[ \t]*(.*?)\s*$/m) || [])[1] || name;
+  // 自己寫的索引行只會有一個連結：標題與摘要裡的連結、註解寫法拆開，截短剩一個的反引號拿掉
+  const plain = (s) => s.replace(/\]\(/g, '] (').replace(/<!--/g, '<! --');
+  let title = plain([...desc].slice(0, 40).join(''));
+  if ((title.match(/`/g) || []).length % 2) title = title.replace(/`(?=[^`]*$)/, '');
+  return '- ' + STARS[category] + ' [' + title + '](' + name + ') — ' + plain(summary);
 }
 
 // ── 各類格式（回傳錯誤說明陣列；空陣列＝通過）──
@@ -187,6 +247,11 @@ function promote(o) {
     };
     const encRel = (abs) => path.relative(P.root, abs).replace(/[\\/]/g, '__').replace(/^(\.\.__)+/, 'ext__');
 
+    // 使用者駁回過同一件事的那一筆（同主題，或同一份 memory）。篩選改寫過的項目目標已經換成規則檔，比對要用原本的目標
+    const origTarget = (it) => (it.original || it).target;
+    const refusedRed = (topic, memT) => pd.items.find((it) => it.status === 'rejected' && lib.isRedItem(it)
+      && ((topic && it.topic === topic) || (memT && origTarget(it) === memT)));
+
     const maybePromote = (p) => {
       const topic = topicOf(p);
       const memT = p.kind === 'memory' ? display(p) : null;
@@ -204,20 +269,21 @@ function promote(o) {
         if (!overlap) occ.push(ev[0]);
       }
       if (occ.length < 2) return;
-      const dup = pd.items.some((it) => it.type === 'promotion' && (it.status === 'pending' || it.status === 'approved')
-        && ((topic && it.topic === topic) || (memT && it.target === memT)));
-      if (dup) return;
+      if (refusedRed(topic, memT)) return;
+      // 在排隊、核可過的不再提；篩選淘汰的，之後又多出現 RESURFACE_AFTER 次才重新提一次
+      const prior = pd.items.filter((it) => it.type === 'promotion' && ((topic && it.topic === topic) || (memT && origTarget(it) === memT)));
+      if (prior.some((it) => it.status !== 'screened-out' || occ.length < (it.occurrences || 2) + RESURFACE_AFTER)) return;
       const id = lib.nextPendingId(pd.items);
       const label = topic || memT;
-      const item = { id, run, level: 'red', type: 'promotion', status: 'pending', target: memT || label, topic: topic || null,
+      const item = { id, run, level: 'red', type: 'promotion', status: 'unscreened', target: memT || label, topic: topic || null, occurrences: occ.length,
         summary: '主題 ' + label + ' 已出現 ' + occ.length + ' 次，依 05 §6 提議升格為條款／機械閘',
-        content: '最近一次的提案摘要：' + String(p.summary || ''), evidence: occ.slice(0, 2), backup: null, afterHash: null,
+        content: '最近一次的提案摘要：' + String(p.summary || ''), evidence: occ, backup: null, afterHash: null,
         createdAt: lib.nowIso(), decidedAt: null, decisionNote: null };
       pd.items.push(item);
       res.promotions++;
       lib.appendLedger(P, { run, action: 'promotion-proposal', target: item.target, level: 'red', result: 'ok', reason: item.summary,
         reasonClass: '-', evidence: item.evidence, topic: item.topic, item: id });
-      runRollbacks.push({ id, target: item.target, rollback: () => {} });
+      runRollbacks.push({ id, target: item.target, rollback: () => '' });
     };
 
     try {
@@ -264,15 +330,22 @@ function promote(o) {
             const ok = want && list.some((q, j) => j !== idx && j < MAX_PROPOSALS && q && typeof q === 'object' && basenameOf(q) === want);
             if (!ok) return reject(p, 'conflict', '與 ' + p.conflicts_with + ' 矛盾，但同一批沒有改舊條款的提案');
           }
-          // 9. 紅區
+          // 9. 使用者不要過的不再提（見檔頭）；紅區看駁回、寫入看還原，兩者不互相影響
+          const topic = topicOf(p);
+          const memT = p.kind === 'memory' ? display(p) : null;
           const destructive = lib.scanDestructive(p.content + '\n' + p.summary);
           const targetRed = p.kind === 'memory' || RED_KINDS.has(p.kind) ? redPath(p.target) : false;
-          if (RED_KINDS.has(p.kind) || targetRed || destructive) {
+          const red = RED_KINDS.has(p.kind) || targetRed || destructive;
+          const no = red ? refusedRed(topic, memT)
+            : lib.refusedWrite(pd.items, topic, memT);
+          if (no) return reject(p, 'declined', '使用者' + (no.status === 'rejected' ? '駁回' : '還原') + '過同一件事（' + no.id + '），不再提');
+          // 10. 紅區
+          if (red) {
             let checks = null;
             if (p.kind === 'memory') checks = checkMemory(p.content, memName(p).replace(/\.md$/, ''));
             else if (KNOWLEDGE.has(p.kind) && p.action !== 'update') checks = checkEntry(p.kind, p.content, p.section);
             const id = lib.nextPendingId(pd.items);
-            pd.items.push({ id, run, level: 'red', type: 'proposal', status: 'pending', kind: p.kind, action: p.action,
+            pd.items.push({ id, run, level: 'red', type: 'proposal', status: 'unscreened', kind: p.kind, action: p.action,
               target: display(p), topic: topicOf(p), category: p.category || null, summary: p.summary, content: p.content,
               replaces: typeof p.replaces === 'string' ? p.replaces : null, section: p.section || null,
               evidence: sources(p), flags: destructive ? ['destructive'] : [], checks,
@@ -286,11 +359,11 @@ function promote(o) {
             return;
           }
 
-          // 10. 目標與寫入
-          let level, abs, newText, encName, addedLines = [], indexInfo = null, changelogInfo = null;
+          // 11. 目標與寫入
+          let level, abs, newText, encName, addedLines = [], indexPlan = null, changelogInfo = null;
           if (p.kind === 'memory') {
             const name = memName(p);
-            if (!/^[a-z0-9][a-z0-9-]{0,80}\.md$/.test(name) || name.toLowerCase() === 'memory.md') return reject(p, 'target', 'memory 檔名不合法');
+            if (!/^[a-z0-9][a-z0-9-]{0,80}\.md$/.test(name) || ['memory.md', TIER2.toLowerCase()].includes(name.toLowerCase())) return reject(p, 'target', 'memory 檔名不合法');
             let realDir;
             try { realDir = fs.realpathSync(P.memoryDir); if (!fs.statSync(realDir).isDirectory()) throw new Error('not dir'); }
             catch { return reject(p, 'target', 'memory 目錄不存在'); }
@@ -312,11 +385,7 @@ function promote(o) {
             if (errs.length) return reject(p, 'format', 'memory 格式：' + errs.join('；'));
             level = (p.action === 'create' && !exists && p.category !== 'correction') ? 'green' : 'yellow';
             encName = 'memory__' + name;
-            if (!exists) {
-              const desc = (newText.match(/^description:[ \t]*(.*?)\s*$/m) || [])[1] || name;
-              const head = [...desc].slice(0, 40).join('');
-              indexInfo = { path: path.join(realDir, 'MEMORY.md'), line: '- ' + STARS[p.category] + ' [' + head + '](' + name + ') — ' + p.summary };
-            }
+            if (!exists) indexPlan = planIndex(realDir, indexLineOf(name, newText, p.category, p.summary));
           } else {
             const rel = lib.knowledgeRel(P, p.kind);
             abs = path.join(P.root, rel);
@@ -352,60 +421,38 @@ function promote(o) {
             } else res.notes.push(cl.rel + ' 不存在，' + rel + ' 的變更紀錄沒補');
           }
 
-          // MEMORY.md 上限（05 §3 第 1 條）在寫入前量：現長度＋本筆索引行會超過就整筆不寫（memory 檔與索引行都不寫），
-          // 留成待核的 proposal（flags 帶 index-full；approve／reject 走紅區那套，不另立狀態），notes 記一句讓開場回報帶出。
-          // 先寫再記一句的舊做法（紅藍對抗 R2 R6-13）等於上限不存在：索引超過載入上限是靜默截斷，後面的條目整個 session 載不進來。
-          let indexNext = null;
-          if (indexInfo) {
-            const cur = lib.readText(indexInfo.path);
-            indexNext = (cur === null ? '' : cur.replace(/\n*$/, cur.trim() ? '\n' : '')) + indexInfo.line + '\n';
-            const nextUse = lib.indexUsage(indexNext);
-            if (nextUse.bytes > lib.MEMORY_INDEX_BYTES || nextUse.lines > lib.MEMORY_INDEX_LINES) {
-              const now = lib.indexUsage(cur === null ? '' : cur);
-              const id = lib.nextPendingId(pd.items);
-              const note = 'MEMORY.md 已達上限 ' + now.bytes + '/' + lib.MEMORY_INDEX_BYTES + ' 位元組、' + now.lines + '/' + lib.MEMORY_INDEX_LINES
-                + ' 行（加本筆索引行會到 ' + nextUse.bytes + ' 位元組、' + nextUse.lines + ' 行），'
-                + display(p) + ' 暫不寫入、留在待核 ' + id + '；整併索引後再核可或重跑反思';
-              pd.items.push({ id, run, level, type: 'proposal', status: 'pending', kind: p.kind, action: p.action,
-                target: display(p), topic: topicOf(p), category: p.category || null, summary: p.summary, content: p.content,
-                replaces: typeof p.replaces === 'string' ? p.replaces : null, section: null,
-                evidence: sources(p), flags: ['index-full'], checks: null,
-                backup: null, afterHash: null, createdAt: lib.nowIso(), decidedAt: null, decisionNote: null });
-              res.pendingApproval++;
-              res.notes.push(note);
-              lib.appendLedger(P, { run, action: 'pending-approval', target: display(p), level, result: 'ok',
-                reason: note, reasonClass: '-', evidence: sources(p), topic: topicOf(p), item: id });
-              runRollbacks.push({ id, target: display(p), rollback: () => {} });
-              maybePromote(p);
-              return;
-            }
-          }
-
           // 寫入（先備份）；任何一步失敗，已寫的檔全部回復到寫入前（新建的刪掉），不留半套
           let backup, afterHash;
           const written = [];
           const rollback = () => {
-            for (const w of written.reverse()) {
-              try { if (w.backup) fs.copyFileSync(path.join(P.learn, w.backup), w.path); else fs.unlinkSync(w.path); }
-              catch (e2) { res.notes.push('回復 ' + path.basename(w.path) + ' 失敗：' + e2.message); }
-            }
+            const left = lib.restoreFiles(written);
+            if (left) res.notes.push(left);
+            return left;
           };
+          // 先記下原內容再寫，寫到一半失敗也放得回去
+          const keep = (f) => written.push({ path: f, old: fs.existsSync(f) ? fs.readFileSync(f) : null });
           try {
             backup = backupOf(abs, encName);
-            written.push({ path: abs, backup });
+            keep(abs);
             lib.writeAtomic(abs, newText);
             afterHash = lib.sha1(newText);
-            if (indexInfo) {
-              written.push({ path: indexInfo.path, backup: backupOf(indexInfo.path, 'memory__MEMORY.md') });
-              lib.writeAtomic(indexInfo.path, indexNext);
-              addedLines.push({ path: indexInfo.path, line: indexInfo.line });
-              const use = lib.indexUsage(lib.readText(indexInfo.path));
+            for (const x of indexPlan || []) {
+              backupOf(x.path, 'memory__' + path.basename(x.path));
+              keep(x.path);
+              lib.writeAtomic(x.path, x.next);
+              if (x.line) addedLines.push({ path: x.path, line: x.line });
+            }
+            if (indexPlan && indexPlan[0].noPointer) res.notes.push(NO_POINTER);
+            else if (indexPlan && indexPlan.length > 1) res.notes.push('MEMORY.md 放滿了，之後的新筆記改列在 ' + TIER2 + '（MEMORY.md 有一行指過去），不必處理');
+            else if (indexPlan && path.basename(indexPlan[0].path) === 'MEMORY.md') {
+              const use = lib.indexUsage(indexPlan[0].next);
               if (use.pctBytes >= 80 || use.pctLines >= 80) res.notes.push('MEMORY.md 已到上限的 ' + Math.max(use.pctBytes, use.pctLines) + '%（'
                 + use.bytes + '/' + lib.MEMORY_INDEX_BYTES + ' 位元組、' + use.lines + '/' + lib.MEMORY_INDEX_LINES + ' 行）');
             }
             if (changelogInfo) {
               const cur = lib.readText(changelogInfo.path);
-              written.push({ path: changelogInfo.path, backup: backupOf(changelogInfo.path, encRel(changelogInfo.path)) });
+              backupOf(changelogInfo.path, encRel(changelogInfo.path));
+              keep(changelogInfo.path);
               let next = changelogInfo.section
                 ? insertBlock(cur, new RegExp('^## ' + changelogInfo.section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$'), changelogInfo.line, false)
                 : null;
@@ -414,21 +461,20 @@ function promote(o) {
               addedLines.push({ path: changelogInfo.path, line: changelogInfo.line });
             }
           } catch (e) {
-            rollback();
-            return reject(p, 'io', '寫入失敗（已回復寫入前狀態）：' + e.message);
+            return reject(p, 'io', '寫入失敗（' + (rollback() || '已回復寫入前狀態') + '）：' + e.message);
           }
           const id = lib.nextPendingId(pd.items);
           try {
             lib.appendLedger(P, { run, action: level === 'green' ? 'write' : 'pending-review', target: display(p), level, result: 'ok',
-              reason: level === 'green' ? '綠區寫入' : '黃區寫入，待你看', reasonClass: '-', evidence: sources(p), topic: topicOf(p), item: id });
+              reason: level === 'green' ? '綠區寫入' : '黃區寫入，直接生效（健檢複審）', reasonClass: '-', evidence: sources(p), topic: topicOf(p), item: id });
           } catch (e) {
             rollback();   // 沒有紀錄的寫入不留
             throw e;
           }
-          pd.items.push({ id, run, level, type: level === 'green' ? 'write' : 'write-review', status: level === 'green' ? 'accepted' : 'pending',
+          pd.items.push({ id, run, level, type: level === 'green' ? 'write' : 'write-review', status: 'accepted',
             kind: p.kind, action: p.action, target: display(p), targetPath: abs, topic: topicOf(p), category: p.category || null,
             summary: p.summary, evidence: sources(p), backup, afterHash, addedLines,
-            createdAt: lib.nowIso(), decidedAt: null, decisionNote: null });
+            createdAt: lib.nowIso(), decidedAt: level === 'green' ? null : lib.nowIso(), decisionNote: level === 'green' ? null : 'auto:黃區直接生效' });
           runRollbacks.push({ id, target: display(p), rollback });
           if (level === 'green') { res.written++; res.greenWrites.push({ topic: topicOf(p), summary: p.summary }); }
           else res.pendingReview++;
@@ -442,8 +488,8 @@ function promote(o) {
     } catch (e) {
       // 中途丟出例外（取不到鎖、ledger 或待處理清單寫不進去）：這次寫入的檔都無從還原或核可，整批回復到寫入前，ledger 補記（盡力）
       for (const w of runRollbacks.reverse()) {
-        w.rollback();
-        try { lib.appendLedger(P, { run, action: 'rollback', target: w.target, level: null, result: 'ok', reason: '落地中途失敗，已回復寫入前狀態：' + (e && e.message), reasonClass: 'io', evidence: [], topic: null, item: w.id }); } catch {}
+        const left = w.rollback();
+        try { lib.appendLedger(P, { run, action: 'rollback', target: w.target, level: null, result: left ? 'failed' : 'ok', reason: '落地中途失敗，' + (left || '已回復寫入前狀態') + '：' + (e && e.message), reasonClass: 'io', evidence: [], topic: null, item: w.id }); } catch {}
       }
       throw e;
     }
@@ -451,7 +497,45 @@ function promote(o) {
   return res;
 }
 
-module.exports = { promote, checkMemory, checkEntry, insertBlock, redPath, MAX_PROPOSALS, VERBATIM_MIN };
+// 把以前因 MEMORY.md 滿了而沒寫的 memory 提案（flags 帶 index-full）補寫；呼叫端已持有 pending.json 的鎖、負責存回 it。
+// 回傳 { ok, text, undo }；寫到一半失敗會回復，undo 給呼叫端在清單存不進去時用（放掉鎖之前叫，全部放回回傳 ''）。同名筆記已經存在、或使用者還原、駁回過同一件事就不寫。
+// o.items＝整份清單（查還原與駁回）；o.dry＝只檢查不寫，給一個 Set 記這次試跑已經排定要寫的檔名。
+function landMemory(P, it, run, o) {
+  const name = path.basename(String(it.target || ''));
+  if (it.kind !== 'memory' || !/^[a-z0-9][a-z0-9-]{0,80}\.md$/.test(name) || ['memory.md', TIER2.toLowerCase()].includes(name)) return { ok: false, text: 'memory 檔名不合法' };
+  let realDir;
+  try { realDir = fs.realpathSync(P.memoryDir); } catch { return { ok: false, text: 'memory 目錄不存在' }; }
+  const abs = path.join(realDir, name);
+  const dry = o && o.dry;
+  if (fs.existsSync(abs) || (dry && dry.has(name))) return { ok: false, exists: true, text: '同名筆記已經存在' };
+  const no = lib.refusedWrite(o && o.items, it.topic, it.target, it.id);
+  if (no) return { ok: false, refused: no.id, text: '使用者' + (no.status === 'rejected' ? '駁回' : '還原') + '過同一件事（' + no.id + '）' };
+  const text = String(it.content || '').replace(/\r\n/g, '\n').replace(/\n*$/, '\n');
+  const errs = checkMemory(text, name.replace(/\.md$/, ''));
+  if (errs.length) return { ok: false, text: 'memory 格式：' + errs.join('；') };
+  if (dry) dry.add(name);
+  if (dry) return { ok: true, text: '會寫入 ' + it.target };
+  const undo = [];
+  const rollback = () => lib.restoreFiles(undo);
+  const addedLines = [];
+  let note = '';
+  try {
+    const plan = planIndex(realDir, indexLineOf(name, text, STARS[it.category] ? it.category : 'fact', it.summary));
+    if (plan[0].noPointer) note = NO_POINTER;
+    undo.push({ path: abs, old: null });
+    lib.writeAtomic(abs, text);
+    for (const x of plan) { undo.push({ path: x.path, old: lib.readText(x.path) }); lib.writeAtomic(x.path, x.next); if (x.line) addedLines.push({ path: x.path, line: x.line }); }
+    lib.appendLedger(P, { run, action: 'land', target: it.target, level: it.level, result: 'ok', reason: '補寫之前因索引放滿而擱置的筆記', reasonClass: '-',
+      evidence: it.evidence || [], topic: it.topic, item: it.id });
+  } catch (e) {
+    return { ok: false, text: '寫入失敗（' + (rollback() || '已回復') + '）：' + e.message };
+  }
+  Object.assign(it, { type: it.level === 'yellow' ? 'write-review' : 'write', status: 'accepted', targetPath: abs, backup: null, afterHash: lib.sha1(text), addedLines,
+    decidedAt: lib.nowIso(), decisionNote: it.level === 'yellow' ? 'auto:黃區直接生效' : null });
+  return { ok: true, text: '已寫入 ' + it.target, note, undo: rollback };
+}
+
+module.exports = { promote, landMemory, planIndex, checkMemory, checkEntry, insertBlock, redPath, MAX_PROPOSALS, VERBATIM_MIN };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

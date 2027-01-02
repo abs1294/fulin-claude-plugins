@@ -244,7 +244,7 @@
       "col": 2,
       "type": "messagebus",
       "label": "learn-promote",
-      "sublabel": "照等級寫入或待核",
+      "sublabel": "寫入後由 learn-screen 篩",
       "width": 140
     },
     {

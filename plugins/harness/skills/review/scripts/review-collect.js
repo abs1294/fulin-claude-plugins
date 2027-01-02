@@ -1121,8 +1121,14 @@ out.I.hooksDifferentFromCurrentTemplate = hookDiff;
   else {
     const pending = (rj(path.join(ld, 'pending.json')) || {}).items || [];
     const open = pending.filter((x) => x.status === 'pending');
-    out.J.pendingReview = open.filter((x) => x.level === 'yellow').map((x) => ({ id: x.id, topic: x.topic, target: x.target, createdAt: x.createdAt }));
-    out.J.pendingApproval = open.filter((x) => x.level === 'red').map((x) => ({ id: x.id, type: x.type, topic: x.topic, target: x.target, evidence: x.evidence, createdAt: x.createdAt }));
+    const brief = (x) => ({ id: x.id, type: x.type, topic: x.topic, target: x.target, evidence: x.evidence, createdAt: x.createdAt });
+    out.J.pendingReview = pending.filter((x) => x.type === 'write-review' && (x.status === 'pending' || (x.status === 'accepted' && /^auto:/.test(String(x.decisionNote || ''))))).map(brief);
+    // 有篩選的版本：篩過的才是等使用者回答；沒篩的（含舊版留下的紅區與索引放滿擱置的筆記）另列
+    const canScreen = fs.existsSync(path.join(root, '.claude', 'hooks', 'learn-screen.js'));
+    const toScreen = (x) => x.status === 'unscreened' || (canScreen && x.status === 'pending' && !x.screen && (x.level === 'red' || (x.flags || []).includes('index-full')));
+    out.J.pendingApproval = open.filter((x) => x.level === 'red' && !toScreen(x)).map(brief);
+    out.J.unscreened = pending.filter(toScreen).map((x) => Object.assign(brief(x), { tries: x.screenTries || 0, why: x.screenError || null }));
+    out.J.screenedOut = pending.filter((x) => x.status === 'screened-out').map((x) => Object.assign(brief(x), { code: x.screen && x.screen.code, reason: x.screen && x.screen.reason }));
     out.J.promotions = out.J.pendingApproval.filter((x) => x.type === 'promotion');
     const runsDir = path.join(ld, 'runs');
     const runs = (fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter((f) => f.endsWith('.json')) : []).map((f) => rj(path.join(runsDir, f))).filter(Boolean);
@@ -1144,8 +1150,9 @@ out.I.hooksDifferentFromCurrentTemplate = hookDiff;
       const trial = trialM ? Number(trialM[1]) : 200;
       const items = Object.entries(usage.items || {}).map(([k, v]) => ({ key: k, kind: v.kind, view: v.view || 0, use: v.use || 0, since: v.registeredAtRequest || 0 }));
       // ⭐⭐ 以上的 memory 靠自動載入的索引行起作用、不會有 Read，不列淘汰候選
-      const memIndex = read(path.join(tdir, 'memory', 'MEMORY.md')) || '';
-      const starred = (k) => { const f = k.replace(/^memory:/, ''); return memIndex.split('\n').some((l) => l.includes('(' + f + ')') && /⭐⭐/.test(l)); };
+      // 哪一行算那份筆記的條目，跟學習迴路用同一個判讀
+      const learnLib = require('../../../hooks/templates/learn-lib.js');
+      const starred = (k) => { try { return learnLib.memoryStars(path.join(tdir, 'memory'), k.replace(/^memory:/, '')) >= 2; } catch { return true; } };   // 索引讀不到就不列，健檢其餘照做
       out.J.usage = {
         requests: usage.requests || 0, trialRequests: trial,
         top: items.sort((a, b) => (b.view + b.use) - (a.view + a.use)).slice(0, 10),
@@ -1170,7 +1177,7 @@ out.summary = {
   secrets: `指令裡直接寫了金鑰、密碼或權杖 ${agg.secretCmds.length} 處`,
   userSignals: `糾正 ${agg.corrections.length} 次、打斷 ${agg.interrupts} 次；跨 session 重複交代的片語候選 ${out.G.repeatedInstructions.length} 條（全部歷史；逐條回原文判）`,
   versionGap: Object.entries(out.I.features).filter(([, v]) => !v).map(([k]) => k),
-  learning: out.J.note || `反思 ${out.J.runs.total} 次（叫模型 ${out.J.runs.calledModel}、子程序失敗 ${out.J.runs.childFailed}、解析失敗 ${out.J.runs.parseFailed}、花費 ${out.J.runs.costUsd} 美元）；寫入 ${out.J.runs.written} 筆、拒收 ${out.J.runs.rejected} 筆；待你看 ${out.J.pendingReview.length} 筆、待核 ${out.J.pendingApproval.length} 筆（升格提案 ${out.J.promotions.length}）`
+  learning: out.J.note || `反思 ${out.J.runs.total} 次（叫模型 ${out.J.runs.calledModel}、子程序失敗 ${out.J.runs.childFailed}、解析失敗 ${out.J.runs.parseFailed}、花費 ${out.J.runs.costUsd} 美元）；寫入 ${out.J.runs.written} 筆、拒收 ${out.J.runs.rejected} 筆；黃區自動生效待複審 ${out.J.pendingReview.length} 筆、等使用者回答 ${out.J.pendingApproval.length} 筆、還沒篩 ${out.J.unscreened.length} 筆、篩掉 ${out.J.screenedOut.length} 筆`
     + (out.J.usage ? `；淘汰候選 ${out.J.usage.retireCandidates.length} 筆、從未觸發的規則 ${out.J.usage.rulesNeverHit.length} 條（request 數 ${out.J.usage.requests}，試用期 ${out.J.usage.trialRequests}）` : '；沒有用量紀錄'),
 };
 
